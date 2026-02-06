@@ -3,6 +3,7 @@ use std::rc::Rc;
 
 use mlua::{Lua, Result as LuaResult, Table, Value};
 
+use crate::scripting::api_unit;
 use crate::types::UnitTypeId;
 use crate::unit_type::UnitType;
 use crate::world::World;
@@ -69,6 +70,63 @@ pub fn register(lua: &Lua) -> LuaResult<()> {
 
             let assigned_id = world.unit_types.register(ut);
             Ok(assigned_id.0 as i64)
+        })?,
+    )?;
+
+    // UnitType.get_traits(unit_id_int) -> array of trait strings
+    // Takes a *unit* ID (not a unit type ID), looks up the unit's type
+    // and returns its traits.
+    ut_table.set(
+        "get_traits",
+        lua.create_function(|lua, uid_int: i64| {
+            let world = lua
+                .app_data_ref::<Rc<RefCell<World>>>()
+                .ok_or_else(|| mlua::Error::external("world not initialized"))?
+                .clone();
+            let world = world.borrow();
+            let uid = api_unit::lua_to_unit_id(uid_int);
+            let idx = match world.units.get(uid) {
+                Some(i) => i,
+                None => return Ok(Value::Nil),
+            };
+            let type_id = world.units.unit_type[idx];
+            let ut = match world.unit_types.get(type_id) {
+                Some(t) => t,
+                None => return Ok(Value::Nil),
+            };
+            let result = lua.create_table()?;
+            for (i, trait_name) in ut.traits.iter().enumerate() {
+                result.set(i + 1, trait_name.as_str())?;
+            }
+            Ok(Value::Table(result))
+        })?,
+    )?;
+
+    // UnitType.get(unit_type_name, field) -> value | nil
+    // Looks up a unit type by name and returns the requested field.
+    ut_table.set(
+        "get",
+        lua.create_function(|lua, (name, field): (String, String)| {
+            let world = lua
+                .app_data_ref::<Rc<RefCell<World>>>()
+                .ok_or_else(|| mlua::Error::external("world not initialized"))?
+                .clone();
+            let world = world.borrow();
+            let ut = match world.unit_types.get_by_name(&name) {
+                Some(t) => t,
+                None => return Ok(Value::Nil),
+            };
+            let val: Value = match field.as_str() {
+                "name" => Value::String(lua.create_string(&ut.name)?),
+                "attack" => Value::Integer(ut.attack as i64),
+                "defense" => Value::Integer(ut.defense as i64),
+                "movement" => Value::Integer(ut.movement as i64),
+                "max_hp" => Value::Integer(ut.max_hp as i64),
+                "cost" => Value::Integer(ut.cost as i64),
+                "category" => Value::String(lua.create_string(&ut.category)?),
+                _ => Value::Nil,
+            };
+            Ok(val)
         })?,
     )?;
 
@@ -202,6 +260,106 @@ mod tests {
             .eval()
             .unwrap();
         assert_eq!(id, 0); // first type registered gets id 0
+    }
+
+    #[test]
+    fn test_get_traits_warrior_empty() {
+        let engine = setup();
+        let mod_dir = ScriptEngine::find_mod_dir("base");
+        engine.load_mod(&mod_dir).unwrap();
+
+        // Spawn a warrior
+        let uid_lua = {
+            let world = engine
+                .lua
+                .app_data_ref::<Rc<RefCell<World>>>()
+                .unwrap()
+                .clone();
+            let mut world = world.borrow_mut();
+            let wid = world.unit_types.get_by_name("warrior").unwrap().id;
+            let template = world.unit_types.get(wid).unwrap().clone();
+            let uid = world.units.spawn(
+                wid,
+                crate::types::PlayerId(0),
+                crate::types::TileCoord { x: 0, y: 0 },
+                &template,
+            );
+            api_unit::unit_id_to_lua(uid)
+        };
+
+        engine.lua.globals().set("test_uid", uid_lua).unwrap();
+        let count: i64 = engine
+            .lua
+            .load("return #UnitType.get_traits(test_uid)")
+            .eval()
+            .unwrap();
+        assert_eq!(count, 0, "warrior has no traits");
+    }
+
+    #[test]
+    fn test_get_traits_settler_has_found_city() {
+        let engine = setup();
+        let mod_dir = ScriptEngine::find_mod_dir("base");
+        engine.load_mod(&mod_dir).unwrap();
+
+        // Spawn a settler
+        let uid_lua = {
+            let world = engine
+                .lua
+                .app_data_ref::<Rc<RefCell<World>>>()
+                .unwrap()
+                .clone();
+            let mut world = world.borrow_mut();
+            let sid = world.unit_types.get_by_name("settler").unwrap().id;
+            let template = world.unit_types.get(sid).unwrap().clone();
+            let uid = world.units.spawn(
+                sid,
+                crate::types::PlayerId(0),
+                crate::types::TileCoord { x: 0, y: 0 },
+                &template,
+            );
+            api_unit::unit_id_to_lua(uid)
+        };
+
+        engine.lua.globals().set("test_uid", uid_lua).unwrap();
+        let trait_name: String = engine
+            .lua
+            .load("return UnitType.get_traits(test_uid)[1]")
+            .eval()
+            .unwrap();
+        assert_eq!(trait_name, "found_city");
+    }
+
+    #[test]
+    fn test_unit_type_get_by_name() {
+        let engine = setup();
+        let mod_dir = ScriptEngine::find_mod_dir("base");
+        engine.load_mod(&mod_dir).unwrap();
+
+        let attack: i64 = engine
+            .lua
+            .load(r#"return UnitType.get("warrior", "attack")"#)
+            .eval()
+            .unwrap();
+        assert_eq!(attack, 1);
+
+        let cost: i64 = engine
+            .lua
+            .load(r#"return UnitType.get("settler", "cost")"#)
+            .eval()
+            .unwrap();
+        assert_eq!(cost, 30);
+    }
+
+    #[test]
+    fn test_unit_type_get_nonexistent_returns_nil() {
+        let engine = setup();
+        let is_nil: bool = engine
+            .lua
+            .load(r#"return UnitType.get("nonexistent", "attack") == nil"#)
+            .eval()
+            .unwrap();
+        assert!(is_nil);
     }
 
     #[test]
