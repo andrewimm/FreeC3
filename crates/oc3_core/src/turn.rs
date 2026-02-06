@@ -47,6 +47,11 @@ impl TurnStateMachine {
         self.phase == TurnPhase::WaitingForPlayer(player)
     }
 
+    /// Returns the number of players in the turn order.
+    pub fn player_count(&self) -> usize {
+        self.player_order.len()
+    }
+
     /// Advances to the next player, or wraps to a new turn if all players
     /// have taken their turn. Returns the transition that occurred.
     pub fn advance_player(&mut self) -> TurnTransition {

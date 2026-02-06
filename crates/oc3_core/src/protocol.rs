@@ -69,6 +69,12 @@ pub enum Event {
         unit_id: UnitId,
         at: TileCoord,
     },
+    PlayerEliminated {
+        player: PlayerId,
+    },
+    GameOver {
+        winner: PlayerId,
+    },
 }
 
 /// Errors returned when a command cannot be executed.
@@ -355,6 +361,12 @@ mod tests {
             Event::UnitDestroyed {
                 unit_id: id1,
                 at: TileCoord { x: 3, y: 3 },
+            },
+            Event::PlayerEliminated {
+                player: PlayerId(1),
+            },
+            Event::GameOver {
+                winner: PlayerId(0),
             },
         ];
         for event in events {

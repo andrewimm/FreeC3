@@ -264,47 +264,62 @@ impl Engine {
         // Fire on_turn_end hook
         self.fire_hook_simple("on_turn_end", &[("player_id", player.0 as i64)]);
 
-        // Advance turn state
-        let transition = self.turn_state.advance_player();
-        let (next_player, turn) = match transition {
-            TurnTransition::NextPlayer(p) => (p, self.turn_state.turn_number),
-            TurnTransition::NewTurn(t) => (self.turn_state.current_player(), t),
-        };
+        // Advance turn state, skipping eliminated players
+        let num_players = self.turn_state.player_count();
+        let mut skipped = 0;
+        loop {
+            let transition = self.turn_state.advance_player();
+            let (next_player, turn) = match transition {
+                TurnTransition::NextPlayer(p) => (p, self.turn_state.turn_number),
+                TurnTransition::NewTurn(t) => (self.turn_state.current_player(), t),
+            };
 
-        // Update world turn tracking
-        {
-            let mut world = self.world.borrow_mut();
-            world.current_player = next_player;
-            world.turn = turn;
+            // If this player is alive, proceed normally
+            if self.is_player_alive(next_player) {
+                // Update world turn tracking
+                {
+                    let mut world = self.world.borrow_mut();
+                    world.current_player = next_player;
+                    world.turn = turn;
+                }
+
+                // Fire on_turn_start hook
+                self.fire_hook_simple(
+                    "on_turn_start",
+                    &[("player_id", next_player.0 as i64), ("turn", turn as i64)],
+                );
+
+                // Fire on_turn_start_unit for each unit belonging to the new player
+                let unit_ids: Vec<i64> = {
+                    let world = self.world.borrow();
+                    world
+                        .units
+                        .iter_alive()
+                        .filter(|&(_, idx)| world.units.owner[idx] == next_player)
+                        .map(|(uid, _)| crate::scripting::api_unit::unit_id_to_lua(uid))
+                        .collect()
+                };
+                for uid_lua in unit_ids {
+                    self.fire_hook_simple(
+                        "on_turn_start_unit",
+                        &[("unit_id", uid_lua), ("player_id", next_player.0 as i64)],
+                    );
+                }
+
+                events.push(Event::TurnStarted {
+                    player: next_player,
+                    turn,
+                });
+                break;
+            }
+
+            // Skip eliminated player
+            skipped += 1;
+            if skipped >= num_players {
+                // All players eliminated — shouldn't happen normally
+                break;
+            }
         }
-
-        // Fire on_turn_start hook
-        self.fire_hook_simple(
-            "on_turn_start",
-            &[("player_id", next_player.0 as i64), ("turn", turn as i64)],
-        );
-
-        // Fire on_turn_start_unit for each unit belonging to the new player
-        let unit_ids: Vec<i64> = {
-            let world = self.world.borrow();
-            world
-                .units
-                .iter_alive()
-                .filter(|&(_, idx)| world.units.owner[idx] == next_player)
-                .map(|(uid, _)| crate::scripting::api_unit::unit_id_to_lua(uid))
-                .collect()
-        };
-        for uid_lua in unit_ids {
-            self.fire_hook_simple(
-                "on_turn_start_unit",
-                &[("unit_id", uid_lua), ("player_id", next_player.0 as i64)],
-            );
-        }
-
-        events.push(Event::TurnStarted {
-            player: next_player,
-            turn,
-        });
 
         CommandResult::with_events(events)
     }
@@ -722,7 +737,46 @@ impl Engine {
         self.update_visibility(attacker_owner);
         self.update_visibility(defender_owner);
 
+        // Check if the loser's owner has been eliminated
+        let loser_owner = if attacker_won {
+            defender_owner
+        } else {
+            attacker_owner
+        };
+        self.check_elimination(loser_owner, &mut events);
+
         CommandResult::with_events(events)
+    }
+
+    /// Checks if a player has been eliminated (0 units left).
+    /// If so, marks them as dead and emits events.
+    fn check_elimination(&self, player: PlayerId, events: &mut Vec<Event>) {
+        let mut world = self.world.borrow_mut();
+        let has_units = world
+            .units
+            .iter_alive()
+            .any(|(_, idx)| world.units.owner[idx] == player);
+        if !has_units {
+            if let Some(p) = world.players.get_mut(player.0 as usize) {
+                if p.alive {
+                    p.alive = false;
+                    drop(world);
+                    events.push(Event::PlayerEliminated { player });
+
+                    // Check if only one player remains
+                    let world = self.world.borrow();
+                    let alive: Vec<PlayerId> = world
+                        .players
+                        .iter()
+                        .filter(|p| p.alive)
+                        .map(|p| p.id)
+                        .collect();
+                    if alive.len() == 1 {
+                        events.push(Event::GameOver { winner: alive[0] });
+                    }
+                }
+            }
+        }
     }
 
     /// Calculates movement cost by firing the Lua hook. Returns the cost,
@@ -2314,5 +2368,105 @@ mod tests {
             }),
             "should not include commands for other player's units"
         );
+    }
+
+    // ── Elimination tests (Phase 5.6) ───────────────────────────────
+
+    #[test]
+    fn test_elimination_last_unit_killed() {
+        // Use a specific seed where we can control the outcome
+        let mut engine = Engine::new_game(&test_config()).unwrap();
+        let attacker = spawn_warrior(&engine, PlayerId(0), TileCoord { x: 5, y: 5 });
+        let defender = spawn_warrior(&engine, PlayerId(1), TileCoord { x: 5, y: 6 });
+
+        // Give attacker overwhelming advantage to ensure they win
+        {
+            let mut world = engine.world.borrow_mut();
+            let idx = world.units.get(attacker).unwrap();
+            world.units.hp[idx] = 100;
+            world.units.max_hp[idx] = 100;
+        }
+
+        let result = engine.submit_command(PlayerId(0), Command::AttackUnit { attacker, defender });
+        assert!(result.is_ok());
+
+        // Should have PlayerEliminated and GameOver events
+        let has_eliminated = result
+            .events
+            .iter()
+            .any(|e| matches!(e, Event::PlayerEliminated { player } if *player == PlayerId(1)));
+        let has_game_over = result
+            .events
+            .iter()
+            .any(|e| matches!(e, Event::GameOver { winner } if *winner == PlayerId(0)));
+        assert!(has_eliminated, "should have PlayerEliminated for player 1");
+        assert!(has_game_over, "should have GameOver with player 0 winning");
+        assert_eq!(engine.is_game_over(), Some(PlayerId(0)));
+    }
+
+    #[test]
+    fn test_elimination_with_multiple_units() {
+        let mut engine = Engine::new_game(&test_config()).unwrap();
+        let attacker = spawn_warrior(&engine, PlayerId(0), TileCoord { x: 5, y: 5 });
+        let d1 = spawn_warrior(&engine, PlayerId(1), TileCoord { x: 5, y: 6 });
+        let _d2 = spawn_warrior(&engine, PlayerId(1), TileCoord { x: 8, y: 8 });
+
+        // Make attacker very strong
+        {
+            let mut world = engine.world.borrow_mut();
+            let idx = world.units.get(attacker).unwrap();
+            world.units.hp[idx] = 100;
+            world.units.max_hp[idx] = 100;
+        }
+
+        let result = engine.submit_command(PlayerId(0), Command::AttackUnit { attacker, defender: d1 });
+        assert!(result.is_ok());
+
+        // Should NOT have PlayerEliminated — player 1 still has d2
+        let has_eliminated = result
+            .events
+            .iter()
+            .any(|e| matches!(e, Event::PlayerEliminated { .. }));
+        assert!(
+            !has_eliminated,
+            "should not eliminate player 1 when they still have units"
+        );
+        assert!(engine.is_game_over().is_none());
+    }
+
+    #[test]
+    fn test_eliminated_player_skipped_in_turns() {
+        // 3 players, eliminate player 1, verify turns skip them
+        let config = GameConfig {
+            world: WorldConfig {
+                width: 10,
+                height: 10,
+                wrap_x: true,
+                num_players: 3,
+                seed: 42,
+            },
+            mod_paths: vec!["base".to_string()],
+            units_per_player: vec![],
+            max_turns: None,
+        };
+        let mut engine = Engine::new_game(&config).unwrap();
+
+        // Eliminate player 1 by marking them dead
+        {
+            let mut world = engine.world.borrow_mut();
+            world.players[1].alive = false;
+        }
+
+        assert_eq!(engine.current_player(), PlayerId(0));
+
+        // Player 0 ends turn -> should skip player 1, go to player 2
+        let result = engine.submit_command(PlayerId(0), Command::EndTurn);
+        assert!(result.is_ok());
+        assert_eq!(engine.current_player(), PlayerId(2));
+
+        // Player 2 ends turn -> should skip player 1, go to player 0 (new turn)
+        let result = engine.submit_command(PlayerId(2), Command::EndTurn);
+        assert!(result.is_ok());
+        assert_eq!(engine.current_player(), PlayerId(0));
     }
 }
