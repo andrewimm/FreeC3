@@ -91,11 +91,7 @@ impl Engine {
     /// Submits a command on behalf of a player.
     /// Validates turn order, dispatches to the appropriate handler,
     /// and logs the command.
-    pub fn submit_command(
-        &mut self,
-        player: PlayerId,
-        command: Command,
-    ) -> CommandResult {
+    pub fn submit_command(&mut self, player: PlayerId, command: Command) -> CommandResult {
         // Validate turn
         if !self.turn_state.is_player_turn(player) {
             return CommandResult::err(GameError::NotYourTurn);
@@ -157,10 +153,7 @@ impl Engine {
         for uid_lua in unit_ids {
             self.fire_hook_simple(
                 "on_turn_start_unit",
-                &[
-                    ("unit_id", uid_lua),
-                    ("player_id", next_player.0 as i64),
-                ],
+                &[("unit_id", uid_lua), ("player_id", next_player.0 as i64)],
             );
         }
 
@@ -308,10 +301,7 @@ impl Engine {
         }
 
         // Fire on_unit_fortified hook
-        self.fire_hook_simple(
-            "on_unit_fortified",
-            &[("unit_id", unit_id_to_lua(unit_id))],
-        );
+        self.fire_hook_simple("on_unit_fortified", &[("unit_id", unit_id_to_lua(unit_id))]);
 
         CommandResult::ok(Event::UnitFortified { unit_id })
     }
@@ -333,8 +323,11 @@ impl Engine {
             _ => 1,
         };
 
-        let result = self.scripts.lua.load(format!(
-            r#"
+        let result = self
+            .scripts
+            .lua
+            .load(format!(
+                r#"
             local ctx = {{
                 unit_id = {unit_id_lua},
                 from_x = {from_x},
@@ -350,14 +343,14 @@ impl Engine {
             if ctx.blocked then return -1 end
             return ctx.cost
             "#,
-            from_x = from.x,
-            from_y = from.y,
-            to_x = to.x,
-            to_y = to.y,
-            road_level = road_level,
-            blocked = if default_cost < 0 { "true" } else { "false" },
-        ))
-        .eval::<i64>();
+                from_x = from.x,
+                from_y = from.y,
+                to_x = to.x,
+                to_y = to.y,
+                road_level = road_level,
+                blocked = if default_cost < 0 { "true" } else { "false" },
+            ))
+            .eval::<i64>();
 
         match result {
             Ok(v) => v as i32,
@@ -375,15 +368,10 @@ impl Engine {
         // First, downgrade all Visible tiles to Revealed
         for y in 0..height {
             for x in 0..width {
-                if world.tiles.get_visibility(player, x, y)
-                    == crate::tile::Visibility::Visible
-                {
-                    world.tiles.set_visibility(
-                        player,
-                        x,
-                        y,
-                        crate::tile::Visibility::Revealed,
-                    );
+                if world.tiles.get_visibility(player, x, y) == crate::tile::Visibility::Visible {
+                    world
+                        .tiles
+                        .set_visibility(player, x, y, crate::tile::Visibility::Revealed);
                 }
             }
         }
@@ -406,12 +394,9 @@ impl Engine {
         // Set tiles within sight range to Visible
         for (pos, range) in sight_data {
             // Set the unit's own tile as visible
-            world.tiles.set_visibility(
-                player,
-                pos.x,
-                pos.y,
-                crate::tile::Visibility::Visible,
-            );
+            world
+                .tiles
+                .set_visibility(player, pos.x, pos.y, crate::tile::Visibility::Visible);
 
             // Set tiles within sight range
             self.set_visible_in_range(&mut world, player, pos, range);
@@ -462,9 +447,7 @@ impl Engine {
             .map(|(k, v)| format!("{k} = {v}"))
             .collect::<Vec<_>>()
             .join(", ");
-        let code = format!(
-            r#"fire_hook("{hook_name}", {{ {fields} }})"#,
-        );
+        let code = format!(r#"fire_hook("{hook_name}", {{ {fields} }})"#,);
         // Ignore errors from hooks — they shouldn't crash the engine
         let _ = self.scripts.lua.load(code).exec();
     }
@@ -601,10 +584,7 @@ mod tests {
         let mut engine = Engine::new_game(&test_config()).unwrap();
         let uid = spawn_warrior(&engine, PlayerId(0), TileCoord { x: 5, y: 5 });
 
-        let result = engine.submit_command(
-            PlayerId(0),
-            Command::FortifyUnit { unit_id: uid },
-        );
+        let result = engine.submit_command(PlayerId(0), Command::FortifyUnit { unit_id: uid });
         assert!(result.is_ok());
 
         match &result.events[0] {
@@ -622,11 +602,495 @@ mod tests {
         let mut engine = Engine::new_game(&test_config()).unwrap();
         let uid = spawn_warrior(&engine, PlayerId(1), TileCoord { x: 5, y: 5 });
 
+        let result = engine.submit_command(PlayerId(0), Command::FortifyUnit { unit_id: uid });
+        assert!(!result.is_ok());
+        assert_eq!(result.errors[0], GameError::InvalidUnit);
+    }
+
+    // ── Movement tests ──────────────────────────────────────────────
+
+    #[test]
+    fn test_move_warrior_on_grassland_costs_1() {
+        let mut engine = Engine::new_game(&test_config()).unwrap();
+        let uid = spawn_warrior(&engine, PlayerId(0), TileCoord { x: 5, y: 5 });
+
         let result = engine.submit_command(
             PlayerId(0),
-            Command::FortifyUnit { unit_id: uid },
+            Command::MoveUnit {
+                unit_id: uid,
+                destination: TileCoord { x: 5, y: 6 },
+            },
+        );
+        assert!(result.is_ok());
+
+        match &result.events[0] {
+            Event::UnitMoved {
+                unit_id,
+                from,
+                to,
+                movement_left,
+            } => {
+                assert_eq!(*unit_id, uid);
+                assert_eq!(*from, TileCoord { x: 5, y: 5 });
+                assert_eq!(*to, TileCoord { x: 5, y: 6 });
+                assert_eq!(*movement_left, 0); // warrior has 1 movement, cost 1
+            }
+            other => panic!("expected UnitMoved, got {:?}", other),
+        }
+
+        // Verify position updated
+        let world = engine.world.borrow();
+        let idx = world.units.get(uid).unwrap();
+        assert_eq!(world.units.position[idx], TileCoord { x: 5, y: 6 });
+        assert_eq!(world.units.movement[idx], 0);
+        assert!(world.units.has_moved[idx]);
+    }
+
+    #[test]
+    fn test_move_warrior_onto_hill_costs_2() {
+        let mut engine = Engine::new_game(&test_config()).unwrap();
+        // Set destination terrain to Hill
+        {
+            let mut world = engine.world.borrow_mut();
+            let idx = world.tiles.idx(5, 6);
+            world.tiles.terrain[idx] = crate::tile::Terrain::Hill;
+        }
+        let uid = spawn_warrior(&engine, PlayerId(0), TileCoord { x: 5, y: 5 });
+
+        // Warrior has 1 movement, hill costs 2 -> not enough
+        let result = engine.submit_command(
+            PlayerId(0),
+            Command::MoveUnit {
+                unit_id: uid,
+                destination: TileCoord { x: 5, y: 6 },
+            },
+        );
+        assert!(!result.is_ok());
+        assert_eq!(result.errors[0], GameError::NotEnoughMovement);
+    }
+
+    #[test]
+    fn test_move_onto_mountain_blocked() {
+        let mut engine = Engine::new_game(&test_config()).unwrap();
+        {
+            let mut world = engine.world.borrow_mut();
+            let idx = world.tiles.idx(5, 6);
+            world.tiles.terrain[idx] = crate::tile::Terrain::Mountain;
+        }
+        let uid = spawn_warrior(&engine, PlayerId(0), TileCoord { x: 5, y: 5 });
+
+        let result = engine.submit_command(
+            PlayerId(0),
+            Command::MoveUnit {
+                unit_id: uid,
+                destination: TileCoord { x: 5, y: 6 },
+            },
+        );
+        assert!(result.is_ok()); // MoveBlocked is an event, not an error
+        match &result.events[0] {
+            Event::MoveBlocked { unit_id, reason } => {
+                assert_eq!(*unit_id, uid);
+                assert!(reason.contains("mountain"));
+            }
+            other => panic!("expected MoveBlocked, got {:?}", other),
+        }
+
+        // Position should not have changed
+        let world = engine.world.borrow();
+        let idx = world.units.get(uid).unwrap();
+        assert_eq!(world.units.position[idx], TileCoord { x: 5, y: 5 });
+    }
+
+    #[test]
+    fn test_move_with_zero_movement_blocked() {
+        let mut engine = Engine::new_game(&test_config()).unwrap();
+        let uid = spawn_warrior(&engine, PlayerId(0), TileCoord { x: 5, y: 5 });
+
+        // Set movement to 0
+        {
+            let mut world = engine.world.borrow_mut();
+            let idx = world.units.get(uid).unwrap();
+            world.units.movement[idx] = 0;
+        }
+
+        let result = engine.submit_command(
+            PlayerId(0),
+            Command::MoveUnit {
+                unit_id: uid,
+                destination: TileCoord { x: 5, y: 6 },
+            },
+        );
+        assert!(!result.is_ok());
+        assert_eq!(result.errors[0], GameError::NotEnoughMovement);
+    }
+
+    #[test]
+    fn test_move_onto_road_reduces_cost() {
+        let mut engine = Engine::new_game(&test_config()).unwrap();
+        // Set road on destination
+        {
+            let mut world = engine.world.borrow_mut();
+            let idx = world.tiles.idx(5, 6);
+            world.tiles.road_level[idx] = 1;
+        }
+        let uid = spawn_warrior(&engine, PlayerId(0), TileCoord { x: 5, y: 5 });
+
+        let result = engine.submit_command(
+            PlayerId(0),
+            Command::MoveUnit {
+                unit_id: uid,
+                destination: TileCoord { x: 5, y: 6 },
+            },
+        );
+        assert!(result.is_ok());
+
+        match &result.events[0] {
+            Event::UnitMoved { movement_left, .. } => {
+                assert_eq!(*movement_left, 0); // 1 movement - 1 road cost = 0
+            }
+            other => panic!("expected UnitMoved, got {:?}", other),
+        }
+    }
+
+    #[test]
+    fn test_move_updates_position() {
+        let mut engine = Engine::new_game(&test_config()).unwrap();
+        let uid = spawn_warrior(&engine, PlayerId(0), TileCoord { x: 3, y: 3 });
+
+        engine.submit_command(
+            PlayerId(0),
+            Command::MoveUnit {
+                unit_id: uid,
+                destination: TileCoord { x: 4, y: 3 },
+            },
+        );
+
+        let world = engine.world.borrow();
+        let idx = world.units.get(uid).unwrap();
+        assert_eq!(world.units.position[idx], TileCoord { x: 4, y: 3 });
+    }
+
+    #[test]
+    fn test_move_updates_fog_of_war() {
+        let mut engine = Engine::new_game(&test_config()).unwrap();
+        let uid = spawn_warrior(&engine, PlayerId(0), TileCoord { x: 5, y: 5 });
+
+        // Initial: set up visibility around starting position
+        engine.update_visibility(PlayerId(0));
+
+        // Move the unit
+        engine.submit_command(
+            PlayerId(0),
+            Command::MoveUnit {
+                unit_id: uid,
+                destination: TileCoord { x: 5, y: 6 },
+            },
+        );
+
+        let world = engine.world.borrow();
+        // New position and neighbors should be Visible
+        assert_eq!(
+            world.tiles.get_visibility(PlayerId(0), 5, 6),
+            crate::tile::Visibility::Visible
+        );
+        // Tiles around new position
+        assert_eq!(
+            world.tiles.get_visibility(PlayerId(0), 5, 7),
+            crate::tile::Visibility::Visible
+        );
+        assert_eq!(
+            world.tiles.get_visibility(PlayerId(0), 4, 6),
+            crate::tile::Visibility::Visible
+        );
+    }
+
+    #[test]
+    fn test_move_non_adjacent_rejected() {
+        let mut engine = Engine::new_game(&test_config()).unwrap();
+        let uid = spawn_warrior(&engine, PlayerId(0), TileCoord { x: 5, y: 5 });
+
+        // Try to move 2 tiles away
+        let result = engine.submit_command(
+            PlayerId(0),
+            Command::MoveUnit {
+                unit_id: uid,
+                destination: TileCoord { x: 5, y: 7 },
+            },
+        );
+        assert!(!result.is_ok());
+        assert_eq!(result.errors[0], GameError::InvalidTarget);
+    }
+
+    #[test]
+    fn test_move_invalid_unit_rejected() {
+        let mut engine = Engine::new_game(&test_config()).unwrap();
+        let invalid_uid = GenId {
+            index: 999,
+            generation: 0,
+        };
+
+        let result = engine.submit_command(
+            PlayerId(0),
+            Command::MoveUnit {
+                unit_id: invalid_uid,
+                destination: TileCoord { x: 5, y: 6 },
+            },
         );
         assert!(!result.is_ok());
         assert_eq!(result.errors[0], GameError::InvalidUnit);
+    }
+
+    #[test]
+    fn test_move_enemy_unit_rejected() {
+        let mut engine = Engine::new_game(&test_config()).unwrap();
+        let uid = spawn_warrior(&engine, PlayerId(1), TileCoord { x: 5, y: 5 });
+
+        let result = engine.submit_command(
+            PlayerId(0),
+            Command::MoveUnit {
+                unit_id: uid,
+                destination: TileCoord { x: 5, y: 6 },
+            },
+        );
+        assert!(!result.is_ok());
+        assert_eq!(result.errors[0], GameError::InvalidUnit);
+    }
+
+    // ── Fog of war / visibility tests ───────────────────────────────
+
+    #[test]
+    fn test_visibility_unit_at_5_5_makes_surrounding_visible() {
+        let engine = Engine::new_game(&test_config()).unwrap();
+        let _uid = spawn_warrior(&engine, PlayerId(0), TileCoord { x: 5, y: 5 });
+        engine.update_visibility(PlayerId(0));
+
+        let world = engine.world.borrow();
+        // Sight range 1: tiles (4,4) through (6,6) should all be Visible
+        for dy in -1i32..=1 {
+            for dx in -1i32..=1 {
+                let x = (5 + dx) as u32;
+                let y = (5 + dy) as u32;
+                assert_eq!(
+                    world.tiles.get_visibility(PlayerId(0), x, y),
+                    crate::tile::Visibility::Visible,
+                    "tile ({x}, {y}) should be visible"
+                );
+            }
+        }
+        // Tile outside range should still be Unseen
+        assert_eq!(
+            world.tiles.get_visibility(PlayerId(0), 3, 5),
+            crate::tile::Visibility::Unseen
+        );
+    }
+
+    #[test]
+    fn test_visibility_old_tiles_become_revealed_after_move() {
+        let mut engine = Engine::new_game(&test_config()).unwrap();
+        let uid = spawn_warrior(&engine, PlayerId(0), TileCoord { x: 5, y: 5 });
+        engine.update_visibility(PlayerId(0));
+
+        // Give the warrior extra movement so it can move twice
+        {
+            let mut world = engine.world.borrow_mut();
+            let idx = world.units.get(uid).unwrap();
+            world.units.movement[idx] = 10;
+        }
+
+        // Move south to (5,6), then further south to (5,7)
+        engine.submit_command(
+            PlayerId(0),
+            Command::MoveUnit {
+                unit_id: uid,
+                destination: TileCoord { x: 5, y: 6 },
+            },
+        );
+        engine.submit_command(
+            PlayerId(0),
+            Command::MoveUnit {
+                unit_id: uid,
+                destination: TileCoord { x: 5, y: 7 },
+            },
+        );
+
+        let world = engine.world.borrow();
+        // Old position (5,5) should now be Revealed (not Unseen, not Visible)
+        // unless it's still in range of (5,7) which it isn't (range 1)
+        assert_eq!(
+            world.tiles.get_visibility(PlayerId(0), 5, 5),
+            crate::tile::Visibility::Revealed,
+            "(5,5) should be Revealed after unit moved away"
+        );
+        // New position should be Visible
+        assert_eq!(
+            world.tiles.get_visibility(PlayerId(0), 5, 7),
+            crate::tile::Visibility::Visible
+        );
+    }
+
+    #[test]
+    fn test_visibility_two_units_union() {
+        let engine = Engine::new_game(&test_config()).unwrap();
+        let _uid1 = spawn_warrior(&engine, PlayerId(0), TileCoord { x: 2, y: 2 });
+        let _uid2 = spawn_warrior(&engine, PlayerId(0), TileCoord { x: 7, y: 7 });
+        engine.update_visibility(PlayerId(0));
+
+        let world = engine.world.borrow();
+        // Both unit neighborhoods should be visible
+        assert_eq!(
+            world.tiles.get_visibility(PlayerId(0), 2, 2),
+            crate::tile::Visibility::Visible
+        );
+        assert_eq!(
+            world.tiles.get_visibility(PlayerId(0), 7, 7),
+            crate::tile::Visibility::Visible
+        );
+        assert_eq!(
+            world.tiles.get_visibility(PlayerId(0), 3, 3),
+            crate::tile::Visibility::Visible
+        );
+        assert_eq!(
+            world.tiles.get_visibility(PlayerId(0), 8, 8),
+            crate::tile::Visibility::Visible
+        );
+    }
+
+    #[test]
+    fn test_visibility_destroyed_unit_downgrades_on_recalc() {
+        let engine = Engine::new_game(&test_config()).unwrap();
+        let uid = spawn_warrior(&engine, PlayerId(0), TileCoord { x: 5, y: 5 });
+        engine.update_visibility(PlayerId(0));
+
+        // Verify visible
+        {
+            let world = engine.world.borrow();
+            assert_eq!(
+                world.tiles.get_visibility(PlayerId(0), 5, 5),
+                crate::tile::Visibility::Visible
+            );
+        }
+
+        // Destroy the unit
+        {
+            let mut world = engine.world.borrow_mut();
+            world.units.destroy(uid);
+        }
+
+        // Recalculate visibility
+        engine.update_visibility(PlayerId(0));
+
+        let world = engine.world.borrow();
+        // Tiles should be Revealed, not Visible (no units left to see them)
+        assert_eq!(
+            world.tiles.get_visibility(PlayerId(0), 5, 5),
+            crate::tile::Visibility::Revealed
+        );
+    }
+
+    // ── Turn lifecycle tests ─────────────────────────────────────────
+
+    #[test]
+    fn test_turn_lifecycle_resets_movement() {
+        let mut engine = Engine::new_game(&test_config()).unwrap();
+        let uid = spawn_warrior(&engine, PlayerId(0), TileCoord { x: 5, y: 5 });
+
+        // Move the warrior, using up its movement
+        let result = engine.submit_command(
+            PlayerId(0),
+            Command::MoveUnit {
+                unit_id: uid,
+                destination: TileCoord { x: 5, y: 6 },
+            },
+        );
+        assert!(result.is_ok());
+
+        // Verify movement is 0
+        {
+            let world = engine.world.borrow();
+            let idx = world.units.get(uid).unwrap();
+            assert_eq!(world.units.movement[idx], 0);
+            assert!(world.units.has_moved[idx]);
+        }
+
+        // Player 0 ends turn
+        engine.submit_command(PlayerId(0), Command::EndTurn);
+        // Player 1 ends turn -> back to player 0, new turn
+        engine.submit_command(PlayerId(1), Command::EndTurn);
+
+        // Movement should be reset to max_movement (1)
+        let world = engine.world.borrow();
+        let idx = world.units.get(uid).unwrap();
+        assert_eq!(
+            world.units.movement[idx], 1,
+            "movement should be reset after turn cycle"
+        );
+        assert!(
+            !world.units.has_moved[idx],
+            "has_moved should be reset after turn cycle"
+        );
+    }
+
+    #[test]
+    fn test_turn_lifecycle_only_resets_current_player_units() {
+        let mut engine = Engine::new_game(&test_config()).unwrap();
+        let uid0 = spawn_warrior(&engine, PlayerId(0), TileCoord { x: 3, y: 3 });
+        let uid1 = spawn_warrior(&engine, PlayerId(1), TileCoord { x: 7, y: 7 });
+
+        // Drain movement on both units
+        {
+            let mut world = engine.world.borrow_mut();
+            let idx0 = world.units.get(uid0).unwrap();
+            world.units.movement[idx0] = 0;
+            world.units.has_moved[idx0] = true;
+            let idx1 = world.units.get(uid1).unwrap();
+            world.units.movement[idx1] = 0;
+            world.units.has_moved[idx1] = true;
+        }
+
+        // Player 0 ends turn -> Player 1's turn starts
+        engine.submit_command(PlayerId(0), Command::EndTurn);
+
+        // Player 1's unit should have movement reset (it's their turn start)
+        let world = engine.world.borrow();
+        let idx1 = world.units.get(uid1).unwrap();
+        assert_eq!(
+            world.units.movement[idx1], 1,
+            "p1 unit movement should be reset"
+        );
+        assert!(
+            !world.units.has_moved[idx1],
+            "p1 unit has_moved should be reset"
+        );
+
+        // Player 0's unit should NOT be reset yet (it was reset when p0's turn started)
+        // Since we drained it AFTER turn start, it stays drained
+        let idx0 = world.units.get(uid0).unwrap();
+        assert_eq!(world.units.movement[idx0], 0);
+    }
+
+    #[test]
+    fn test_visibility_hill_gives_extra_sight_range() {
+        let engine = Engine::new_game(&test_config()).unwrap();
+        // Place unit on a hill
+        {
+            let mut world = engine.world.borrow_mut();
+            let idx = world.tiles.idx(5, 5);
+            world.tiles.terrain[idx] = crate::tile::Terrain::Hill;
+        }
+        let _uid = spawn_warrior(&engine, PlayerId(0), TileCoord { x: 5, y: 5 });
+        engine.update_visibility(PlayerId(0));
+
+        let world = engine.world.borrow();
+        // Sight range 2: tile 2 away should be visible
+        assert_eq!(
+            world.tiles.get_visibility(PlayerId(0), 5, 7),
+            crate::tile::Visibility::Visible,
+            "hill unit should see 2 tiles away"
+        );
+        assert_eq!(
+            world.tiles.get_visibility(PlayerId(0), 3, 3),
+            crate::tile::Visibility::Visible,
+            "hill unit should see diagonally 2 tiles"
+        );
     }
 }

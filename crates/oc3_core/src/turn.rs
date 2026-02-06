@@ -104,13 +104,19 @@ mod tests {
         let mut tsm = TurnStateMachine::new(vec![PlayerId(0), PlayerId(1)]);
 
         // Turn 1: P0 -> P1
-        assert_eq!(tsm.advance_player(), TurnTransition::NextPlayer(PlayerId(1)));
+        assert_eq!(
+            tsm.advance_player(),
+            TurnTransition::NextPlayer(PlayerId(1))
+        );
         // Turn 1: P1 -> P0, new turn 2
         assert_eq!(tsm.advance_player(), TurnTransition::NewTurn(2));
         assert_eq!(tsm.current_player(), PlayerId(0));
 
         // Turn 2: P0 -> P1
-        assert_eq!(tsm.advance_player(), TurnTransition::NextPlayer(PlayerId(1)));
+        assert_eq!(
+            tsm.advance_player(),
+            TurnTransition::NextPlayer(PlayerId(1))
+        );
         // Turn 2: P1 -> P0, new turn 3
         assert_eq!(tsm.advance_player(), TurnTransition::NewTurn(3));
         assert_eq!(tsm.turn_number, 3);

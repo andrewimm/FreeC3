@@ -277,10 +277,7 @@ mod tests {
         // Player 1's unit at (9,9) is on an Unseen tile — not included
         assert_eq!(view.known_units.len(), 1);
         assert_eq!(view.known_units[0].owner, PlayerId(0));
-        assert_eq!(
-            view.known_units[0].position,
-            TileCoord { x: 0, y: 0 }
-        );
+        assert_eq!(view.known_units[0].position, TileCoord { x: 0, y: 0 });
     }
 
     #[test]
