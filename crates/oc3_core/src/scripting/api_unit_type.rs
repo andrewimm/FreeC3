@@ -203,4 +203,28 @@ mod tests {
             .unwrap();
         assert_eq!(id, 0); // first type registered gets id 0
     }
+
+    #[test]
+    fn test_base_mod_registers_warrior_and_settler() {
+        let engine = setup();
+        let mod_dir = ScriptEngine::find_mod_dir("base");
+        engine.load_mod(&mod_dir).unwrap();
+
+        let world = engine
+            .lua
+            .app_data_ref::<Rc<RefCell<World>>>()
+            .unwrap()
+            .clone();
+        let world = world.borrow();
+
+        let warrior = world.unit_types.get_by_name("warrior").unwrap();
+        assert_eq!(warrior.attack, 1);
+        assert_eq!(warrior.defense, 1);
+        assert_eq!(warrior.max_hp, 3);
+
+        let settler = world.unit_types.get_by_name("settler").unwrap();
+        assert_eq!(settler.attack, 0);
+        assert_eq!(settler.cost, 30);
+        assert_eq!(settler.traits, vec!["found_city"]);
+    }
 }
