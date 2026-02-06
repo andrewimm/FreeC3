@@ -722,7 +722,7 @@ This is a living document. Each task has a checkbox, a short description, accept
   - `Event::CombatResolved { winner: UnitId, loser: UnitId, winner_hp: i32 }`
   - `Event::UnitDestroyed { unit_id: UnitId, at: TileCoord }`
   - AC: Types compile and serialize
-  - Commit: ___
+  - Commit: fbfc772
 
 ### 4.2 — Combat execution in engine
 - [x] **Implement attack command handler**
@@ -748,7 +748,7 @@ This is a living document. Each task has a checkbox, a short description, accept
   - Return combat events
   - AC: Attacking results in HP changes and possible unit destruction
   - Depends on: 2.2 (hooks), 2.4 (Unit API)
-  - Commit: ___
+  - Commit: fbfc772
 
 ### 4.3 — Base mod: combat resolution
 - [x] **Write `mods/base/combat.lua`**
@@ -759,7 +759,7 @@ This is a living document. Each task has a checkbox, a short description, accept
       - Use `Engine.random(1, 1000)` for rolls (seeded RNG)
     - Set `ctx.attacker_hp` and `ctx.defender_hp` to final values
   - AC: File loads, combat resolves to one side winning
-  - Commit: ___
+  - Commit: fbfc772
 
 ### 4.4 — Base mod: terrain defense bonus
 - [x] **Write terrain defense modifiers in `mods/base/combat.lua` (or a new `mods/base/terrain_combat.lua`)**
@@ -768,18 +768,18 @@ This is a living document. Each task has a checkbox, a short description, accept
     - Apply bonuses: hill +50%, forest +25%, jungle +25%
     - Multiply `ctx.defender_strength` by `(1 + bonus)`
   - AC: Defending on a hill increases effective defense
-  - Commit: ___
+  - Commit: fbfc772
 
 ### 4.5 — Base mod: fortification bonus
 - [x] **Add fortification defense bonus**
   - In the same `on_pre_combat` hook (or a separate one at priority 45):
     - If `Unit.get(defender_id, "fortified")` is true, multiply defender_strength by 1.25
   - AC: Fortified unit on grassland has 1.25x defense
-  - Commit: ___
+  - Commit: fbfc772
 
 - [x] **Update `mods/base/mod.lua` to require combat files**
   - AC: Combat hooks are active
-  - Commit: ___
+  - Commit: fbfc772
 
 ### 4.6 — Combat tests
 - [x] **Test basic combat resolution**
@@ -789,26 +789,26 @@ This is a living document. Each task has a checkbox, a short description, accept
   - Verify `UnitDestroyed` event is emitted for loser
   - Verify attacker's movement is set to 0 after combat
   - AC: Test passes deterministically with a fixed seed
-  - Commit: ___
+  - Commit: fbfc772
 
 - [x] **Test terrain defense bonus**
   - Attacker on grassland vs defender on hill
   - With known seed: verify the defender wins more often (run 100 combats, defender should win significantly more than 50%)
   - Or: with a specific seed, verify the expected outcome given the modified strengths
   - AC: Test passes
-  - Commit: ___
+  - Commit: fbfc772
 
 - [x] **Test fortification bonus**
   - Attacker vs fortified defender on grassland
   - Verify effective defense is higher than unfortified
   - AC: Test passes
-  - Commit: ___
+  - Commit: fbfc772
 
 - [x] **Test combat with unequal units**
   - Define a "swordsman" in a test mod: attack=3, defense=2, movement=1, max_hp=3
   - Swordsman attacks warrior: swordsman should win most of the time
   - AC: Test passes
-  - Commit: ___
+  - Commit: fbfc772
 
 - [x] **Test invalid combat commands**
   - Attack own unit: error
@@ -816,7 +816,7 @@ This is a living document. Each task has a checkbox, a short description, accept
   - Attack with 0 movement: error
   - Attack with dead/invalid unit ID: error
   - AC: All return appropriate GameError, no panics
-  - Commit: ___
+  - Commit: fbfc772
 
 ### 4.7 — Unit destruction cleanup
 - [x] **Verify unit destruction is clean**
@@ -826,7 +826,7 @@ This is a living document. Each task has a checkbox, a short description, accept
     - Stale UnitId returns None on all API calls
     - Fog of war recalculated (tiles only visible to destroyed unit downgrade)
   - AC: Test that creates, kills, and inspects all the above
-  - Commit: ___
+  - Commit: fbfc772
 
 ### 4.8 — Attacker movement after combat
 - [x] **Implement movement deduction after combat**
@@ -834,7 +834,7 @@ This is a living document. Each task has a checkbox, a short description, accept
   - Fire `on_post_combat` hook with `{attacker_movement_cost}` — mods can reduce cost for "blitz" etc.
   - If attacker won and defender's tile is now empty, optionally move attacker to that tile (Civ3 behavior)
   - AC: After winning combat, attacker occupies defender's former tile with 0 movement remaining
-  - Commit: ___
+  - Commit: fbfc772
 
 ### 4.9 — Combat replay test
 - [x] **Test combat through deterministic replay**
@@ -842,7 +842,7 @@ This is a living document. Each task has a checkbox, a short description, accept
   - Replay from log
   - Assert: same units alive/dead, same HP values, same positions
   - AC: Test passes — combat is fully deterministic
-  - Commit: ___
+  - Commit: fbfc772
 
 ### Phase 4 Exit Criteria
 - [x] All Phase 0–4 tests pass
