@@ -2,7 +2,8 @@ use rand::SeedableRng;
 use rand_chacha::ChaCha8Rng;
 use serde::{Deserialize, Serialize};
 
-use crate::tile::{Terrain, TileStore};
+use crate::protocol::{PlayerView, TileSnapshot, UnitSnapshot};
+use crate::tile::{Terrain, TileStore, Visibility};
 use crate::types::PlayerId;
 use crate::unit::UnitStore;
 use crate::unit_type::UnitTypeRegistry;
@@ -55,6 +56,65 @@ impl World {
         self.rng = ChaCha8Rng::seed_from_u64(self.rng_seed);
         for _ in 0..self.rng_calls {
             self.rng.next_u64();
+        }
+    }
+
+    /// Builds the view of the world visible to the given player.
+    /// Only tiles with `Revealed` or `Visible` status are included.
+    /// Only units on `Visible` tiles are included.
+    pub fn build_player_view(&self, player: PlayerId) -> PlayerView {
+        let mut visible_tiles = Vec::new();
+        let mut known_units = Vec::new();
+
+        // Collect visible/revealed tiles
+        let total = (self.tiles.width * self.tiles.height) as usize;
+        for i in 0..total {
+            let coord = self.tiles.coords(i);
+            let vis = self.tiles.get_visibility(player, coord.x, coord.y);
+            if vis == Visibility::Unseen {
+                continue;
+            }
+            visible_tiles.push(TileSnapshot {
+                coord,
+                terrain: self.tiles.terrain[i],
+                improvement: self.tiles.improvement[i],
+                road_level: self.tiles.road_level[i],
+                owner: self.tiles.owner[i],
+                visibility: vis,
+            });
+        }
+
+        // Collect units on Visible tiles
+        for (_uid, idx) in self.units.iter_alive() {
+            let pos = self.units.position[idx];
+            let vis = self.tiles.get_visibility(player, pos.x, pos.y);
+            if vis != Visibility::Visible {
+                continue;
+            }
+            let type_id = self.units.unit_type[idx];
+            let type_name = self
+                .unit_types
+                .get(type_id)
+                .map(|ut| ut.name.clone())
+                .unwrap_or_default();
+            known_units.push(UnitSnapshot {
+                id: _uid,
+                unit_type_name: type_name,
+                owner: self.units.owner[idx],
+                position: pos,
+                hp: self.units.hp[idx],
+                max_hp: self.units.max_hp[idx],
+                movement: self.units.movement[idx],
+                max_movement: self.units.max_movement[idx],
+                fortified: self.units.fortified[idx],
+            });
+        }
+
+        PlayerView {
+            player,
+            turn: self.turn,
+            visible_tiles,
+            known_units,
         }
     }
 
@@ -161,5 +221,152 @@ mod tests {
         assert_eq!(back.players.len(), 2);
         assert_eq!(back.players[0].name, "Player 0");
         assert_eq!(back.unit_types.get_by_name("warrior").unwrap().attack, 1);
+    }
+
+    #[test]
+    fn test_player_view_respects_fog_of_war() {
+        use crate::types::{TileCoord, UnitTypeId};
+        use crate::unit_type::UnitType;
+
+        let mut world = World::new(&test_config());
+
+        let warrior = UnitType {
+            id: UnitTypeId(0),
+            name: "warrior".to_string(),
+            attack: 1,
+            defense: 1,
+            movement: 1,
+            max_hp: 3,
+            cost: 10,
+            category: "melee".to_string(),
+            traits: vec![],
+            replaces: None,
+            requires_civ: None,
+        };
+        let wid = world.unit_types.register(warrior.clone());
+
+        // Player 0 has visibility around (0,0)
+        world
+            .tiles
+            .set_visibility(PlayerId(0), 0, 0, Visibility::Visible);
+        world
+            .tiles
+            .set_visibility(PlayerId(0), 1, 0, Visibility::Visible);
+        world
+            .tiles
+            .set_visibility(PlayerId(0), 0, 1, Visibility::Visible);
+
+        // Player 1's unit at (9,9) — not visible to player 0
+        let _p1_unit = world
+            .units
+            .spawn(wid, PlayerId(1), TileCoord { x: 9, y: 9 }, &warrior);
+
+        // Player 0's unit at (0,0) — visible to player 0
+        let _p0_unit = world
+            .units
+            .spawn(wid, PlayerId(0), TileCoord { x: 0, y: 0 }, &warrior);
+
+        let view = world.build_player_view(PlayerId(0));
+
+        // Should include only visible/revealed tiles
+        assert_eq!(view.visible_tiles.len(), 3);
+        assert_eq!(view.player, PlayerId(0));
+        assert_eq!(view.turn, 1);
+
+        // Should only include player 0's unit (on visible tile)
+        // Player 1's unit at (9,9) is on an Unseen tile — not included
+        assert_eq!(view.known_units.len(), 1);
+        assert_eq!(view.known_units[0].owner, PlayerId(0));
+        assert_eq!(
+            view.known_units[0].position,
+            TileCoord { x: 0, y: 0 }
+        );
+    }
+
+    #[test]
+    fn test_player_view_includes_enemy_units_on_visible_tiles() {
+        use crate::types::{TileCoord, UnitTypeId};
+        use crate::unit_type::UnitType;
+
+        let mut world = World::new(&test_config());
+
+        let warrior = UnitType {
+            id: UnitTypeId(0),
+            name: "warrior".to_string(),
+            attack: 1,
+            defense: 1,
+            movement: 1,
+            max_hp: 3,
+            cost: 10,
+            category: "melee".to_string(),
+            traits: vec![],
+            replaces: None,
+            requires_civ: None,
+        };
+        let wid = world.unit_types.register(warrior.clone());
+
+        // Player 0 can see tile (5,5)
+        world
+            .tiles
+            .set_visibility(PlayerId(0), 5, 5, Visibility::Visible);
+
+        // Player 1's unit at (5,5) — visible to player 0
+        let _p1_unit = world
+            .units
+            .spawn(wid, PlayerId(1), TileCoord { x: 5, y: 5 }, &warrior);
+
+        let view = world.build_player_view(PlayerId(0));
+        assert_eq!(view.known_units.len(), 1);
+        assert_eq!(view.known_units[0].owner, PlayerId(1));
+    }
+
+    #[test]
+    fn test_player_view_revealed_tiles_no_units() {
+        use crate::types::{TileCoord, UnitTypeId};
+        use crate::unit_type::UnitType;
+
+        let mut world = World::new(&test_config());
+
+        let warrior = UnitType {
+            id: UnitTypeId(0),
+            name: "warrior".to_string(),
+            attack: 1,
+            defense: 1,
+            movement: 1,
+            max_hp: 3,
+            cost: 10,
+            category: "melee".to_string(),
+            traits: vec![],
+            replaces: None,
+            requires_civ: None,
+        };
+        let wid = world.unit_types.register(warrior.clone());
+
+        // Tile (3,3) is Revealed (previously seen, no longer in sight)
+        world
+            .tiles
+            .set_visibility(PlayerId(0), 3, 3, Visibility::Revealed);
+
+        // Enemy unit on the Revealed tile — should NOT appear in view
+        let _p1_unit = world
+            .units
+            .spawn(wid, PlayerId(1), TileCoord { x: 3, y: 3 }, &warrior);
+
+        let view = world.build_player_view(PlayerId(0));
+
+        // Tile should be included (it's Revealed)
+        assert_eq!(view.visible_tiles.len(), 1);
+        assert_eq!(view.visible_tiles[0].visibility, Visibility::Revealed);
+
+        // But no units (not Visible, just Revealed)
+        assert_eq!(view.known_units.len(), 0);
+    }
+
+    #[test]
+    fn test_player_view_serializes() {
+        let world = World::new(&test_config());
+        let view = world.build_player_view(PlayerId(0));
+        let json = serde_json::to_string(&view).unwrap();
+        let _back: crate::protocol::PlayerView = serde_json::from_str(&json).unwrap();
     }
 }

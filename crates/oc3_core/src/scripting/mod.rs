@@ -7,6 +7,8 @@ use std::path::{Path, PathBuf};
 
 use mlua::{Lua, Result as LuaResult};
 
+pub use mlua::Error as LuaError;
+
 /// The script engine wraps a sandboxed Lua 5.4 state.
 ///
 /// Dangerous globals (`os`, `io`, `loadfile`, `dofile`) are removed during

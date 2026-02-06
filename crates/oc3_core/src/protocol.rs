@@ -1,0 +1,302 @@
+use serde::{Deserialize, Serialize};
+
+use crate::id::{CityId, UnitId};
+use crate::tile::{Terrain, Visibility};
+use crate::types::{ImprovementId, PlayerId, TileCoord};
+
+/// A command submitted by a player to the engine.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub enum Command {
+    MoveUnit {
+        unit_id: UnitId,
+        destination: TileCoord,
+    },
+    FortifyUnit {
+        unit_id: UnitId,
+    },
+    FoundCity {
+        settler_id: UnitId,
+        name: String,
+    },
+    EndTurn,
+}
+
+/// An event produced by the engine in response to a command.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub enum Event {
+    UnitMoved {
+        unit_id: UnitId,
+        from: TileCoord,
+        to: TileCoord,
+        movement_left: i32,
+    },
+    MoveBlocked {
+        unit_id: UnitId,
+        reason: String,
+    },
+    UnitFortified {
+        unit_id: UnitId,
+    },
+    TurnStarted {
+        player: PlayerId,
+        turn: u32,
+    },
+    CityFounded {
+        city_id: CityId,
+        at: TileCoord,
+        name: String,
+    },
+}
+
+/// Errors returned when a command cannot be executed.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub enum GameError {
+    NotYourTurn,
+    InvalidUnit,
+    NotEnoughMovement,
+    InvalidTarget,
+    Custom(String),
+}
+
+impl std::fmt::Display for GameError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            GameError::NotYourTurn => write!(f, "not your turn"),
+            GameError::InvalidUnit => write!(f, "invalid unit"),
+            GameError::NotEnoughMovement => write!(f, "not enough movement"),
+            GameError::InvalidTarget => write!(f, "invalid target"),
+            GameError::Custom(msg) => write!(f, "{msg}"),
+        }
+    }
+}
+
+/// The result of submitting a command to the engine.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CommandResult {
+    pub events: Vec<Event>,
+    pub errors: Vec<GameError>,
+}
+
+impl CommandResult {
+    /// Creates a result with a single event and no errors.
+    pub fn ok(event: Event) -> Self {
+        Self {
+            events: vec![event],
+            errors: Vec::new(),
+        }
+    }
+
+    /// Creates a result with a single error and no events.
+    pub fn err(error: GameError) -> Self {
+        Self {
+            events: Vec::new(),
+            errors: vec![error],
+        }
+    }
+
+    /// Creates a result with multiple events and no errors.
+    pub fn with_events(events: Vec<Event>) -> Self {
+        Self {
+            events,
+            errors: Vec::new(),
+        }
+    }
+
+    /// Returns true if the command produced no errors.
+    pub fn is_ok(&self) -> bool {
+        self.errors.is_empty()
+    }
+}
+
+/// Snapshot of a single tile as seen by a player.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TileSnapshot {
+    pub coord: TileCoord,
+    pub terrain: Terrain,
+    pub improvement: Option<ImprovementId>,
+    pub road_level: u8,
+    pub owner: Option<PlayerId>,
+    pub visibility: Visibility,
+}
+
+/// Snapshot of a single unit as seen by a player.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UnitSnapshot {
+    pub id: UnitId,
+    pub unit_type_name: String,
+    pub owner: PlayerId,
+    pub position: TileCoord,
+    pub hp: i32,
+    pub max_hp: i32,
+    pub movement: i32,
+    pub max_movement: i32,
+    pub fortified: bool,
+}
+
+/// The portion of the game state visible to a single player.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PlayerView {
+    pub player: PlayerId,
+    pub turn: u32,
+    pub visible_tiles: Vec<TileSnapshot>,
+    pub known_units: Vec<UnitSnapshot>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::id::GenId;
+
+    #[test]
+    fn test_command_serialization_roundtrip() {
+        let cmd = Command::MoveUnit {
+            unit_id: GenId {
+                index: 1,
+                generation: 0,
+            },
+            destination: TileCoord { x: 3, y: 4 },
+        };
+        let json = serde_json::to_string(&cmd).unwrap();
+        let back: Command = serde_json::from_str(&json).unwrap();
+        // Verify by re-serializing
+        assert_eq!(json, serde_json::to_string(&back).unwrap());
+    }
+
+    #[test]
+    fn test_event_serialization_roundtrip() {
+        let event = Event::UnitMoved {
+            unit_id: GenId {
+                index: 0,
+                generation: 0,
+            },
+            from: TileCoord { x: 1, y: 1 },
+            to: TileCoord { x: 2, y: 1 },
+            movement_left: 0,
+        };
+        let json = serde_json::to_string(&event).unwrap();
+        let back: Event = serde_json::from_str(&json).unwrap();
+        assert_eq!(json, serde_json::to_string(&back).unwrap());
+    }
+
+    #[test]
+    fn test_game_error_serialization_roundtrip() {
+        let errors = vec![
+            GameError::NotYourTurn,
+            GameError::InvalidUnit,
+            GameError::NotEnoughMovement,
+            GameError::InvalidTarget,
+            GameError::Custom("test error".to_string()),
+        ];
+        for err in errors {
+            let json = serde_json::to_string(&err).unwrap();
+            let back: GameError = serde_json::from_str(&json).unwrap();
+            assert_eq!(err, back);
+        }
+    }
+
+    #[test]
+    fn test_command_result_serialization_roundtrip() {
+        let result = CommandResult {
+            events: vec![Event::TurnStarted {
+                player: PlayerId(1),
+                turn: 3,
+            }],
+            errors: vec![],
+        };
+        let json = serde_json::to_string(&result).unwrap();
+        let back: CommandResult = serde_json::from_str(&json).unwrap();
+        assert_eq!(result.events.len(), back.events.len());
+        assert!(back.errors.is_empty());
+    }
+
+    #[test]
+    fn test_command_result_helpers() {
+        let ok = CommandResult::ok(Event::UnitFortified {
+            unit_id: GenId {
+                index: 0,
+                generation: 0,
+            },
+        });
+        assert!(ok.is_ok());
+        assert_eq!(ok.events.len(), 1);
+
+        let err = CommandResult::err(GameError::NotYourTurn);
+        assert!(!err.is_ok());
+        assert_eq!(err.errors.len(), 1);
+    }
+
+    #[test]
+    fn test_all_command_variants_serialize() {
+        let commands = vec![
+            Command::MoveUnit {
+                unit_id: GenId {
+                    index: 0,
+                    generation: 0,
+                },
+                destination: TileCoord { x: 1, y: 1 },
+            },
+            Command::FortifyUnit {
+                unit_id: GenId {
+                    index: 0,
+                    generation: 0,
+                },
+            },
+            Command::FoundCity {
+                settler_id: GenId {
+                    index: 0,
+                    generation: 0,
+                },
+                name: "Rome".to_string(),
+            },
+            Command::EndTurn,
+        ];
+        for cmd in commands {
+            let json = serde_json::to_string(&cmd).unwrap();
+            let _back: Command = serde_json::from_str(&json).unwrap();
+        }
+    }
+
+    #[test]
+    fn test_all_event_variants_serialize() {
+        let events = vec![
+            Event::UnitMoved {
+                unit_id: GenId {
+                    index: 0,
+                    generation: 0,
+                },
+                from: TileCoord { x: 0, y: 0 },
+                to: TileCoord { x: 1, y: 0 },
+                movement_left: 0,
+            },
+            Event::MoveBlocked {
+                unit_id: GenId {
+                    index: 0,
+                    generation: 0,
+                },
+                reason: "mountain".to_string(),
+            },
+            Event::UnitFortified {
+                unit_id: GenId {
+                    index: 0,
+                    generation: 0,
+                },
+            },
+            Event::TurnStarted {
+                player: PlayerId(0),
+                turn: 1,
+            },
+            Event::CityFounded {
+                city_id: GenId {
+                    index: 0,
+                    generation: 0,
+                },
+                at: TileCoord { x: 5, y: 5 },
+                name: "Rome".to_string(),
+            },
+        ];
+        for event in events {
+            let json = serde_json::to_string(&event).unwrap();
+            let _back: Event = serde_json::from_str(&json).unwrap();
+        }
+    }
+}

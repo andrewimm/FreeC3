@@ -1,7 +1,10 @@
 pub mod dynamic;
+pub mod engine;
 pub mod id;
+pub mod protocol;
 pub mod scripting;
 pub mod tile;
+pub mod turn;
 pub mod types;
 pub mod unit;
 pub mod unit_type;
