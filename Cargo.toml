@@ -1,0 +1,7 @@
+[workspace]
+members = [
+    "crates/oc3_core",
+    "crates/oc3_headless",
+    "crates/oc3_desktop",
+]
+resolver = "2"

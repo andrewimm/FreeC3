@@ -1,0 +1,7 @@
+[package]
+name = "oc3_desktop"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+oc3_core = { path = "../oc3_core" }
