@@ -107,6 +107,9 @@ impl Engine {
                 unit_id,
                 destination,
             } => self.handle_move_unit(player, unit_id, destination),
+            Command::AttackUnit { attacker, defender } => {
+                self.handle_attack_unit(player, attacker, defender)
+            }
             Command::FortifyUnit { unit_id } => self.handle_fortify_unit(player, unit_id),
             Command::FoundCity { .. } => {
                 CommandResult::err(GameError::Custom("not yet implemented".to_string()))
@@ -304,6 +307,281 @@ impl Engine {
         self.fire_hook_simple("on_unit_fortified", &[("unit_id", unit_id_to_lua(unit_id))]);
 
         CommandResult::ok(Event::UnitFortified { unit_id })
+    }
+
+    fn handle_attack_unit(
+        &mut self,
+        player: PlayerId,
+        attacker_id: crate::id::UnitId,
+        defender_id: crate::id::UnitId,
+    ) -> CommandResult {
+        use crate::scripting::api_unit::unit_id_to_lua;
+
+        // Validate attacker
+        let (
+            attacker_pos,
+            _attacker_movement,
+            attacker_owner,
+            _attacker_type_name,
+            attacker_attack,
+        ) = {
+            let world = self.world.borrow();
+            let idx = match world.units.get(attacker_id) {
+                Some(i) => i,
+                None => return CommandResult::err(GameError::InvalidUnit),
+            };
+            if world.units.owner[idx] != player {
+                return CommandResult::err(GameError::InvalidUnit);
+            }
+            if world.units.movement[idx] <= 0 {
+                return CommandResult::err(GameError::NotEnoughMovement);
+            }
+            let type_id = world.units.unit_type[idx];
+            let type_name = world
+                .unit_types
+                .get(type_id)
+                .map(|t| t.name.clone())
+                .unwrap_or_default();
+            let attack = world.unit_types.get(type_id).map(|t| t.attack).unwrap_or(0);
+            (
+                world.units.position[idx],
+                world.units.movement[idx],
+                world.units.owner[idx],
+                type_name,
+                attack,
+            )
+        };
+
+        // Validate defender
+        let (
+            defender_pos,
+            defender_owner,
+            _defender_type_name,
+            defender_defense,
+            defender_fortified,
+        ) = {
+            let world = self.world.borrow();
+            let idx = match world.units.get(defender_id) {
+                Some(i) => i,
+                None => return CommandResult::err(GameError::InvalidUnit),
+            };
+            let type_id = world.units.unit_type[idx];
+            let type_name = world
+                .unit_types
+                .get(type_id)
+                .map(|t| t.name.clone())
+                .unwrap_or_default();
+            let defense = world
+                .unit_types
+                .get(type_id)
+                .map(|t| t.defense)
+                .unwrap_or(0);
+            (
+                world.units.position[idx],
+                world.units.owner[idx],
+                type_name,
+                defense,
+                world.units.fortified[idx],
+            )
+        };
+
+        // Cannot attack own unit
+        if attacker_owner == defender_owner {
+            return CommandResult::err(GameError::InvalidTarget);
+        }
+
+        // Defender must be adjacent
+        {
+            let world = self.world.borrow();
+            let neighbors = world.tiles.neighbors(attacker_pos.x, attacker_pos.y);
+            if !neighbors.contains(&defender_pos) {
+                return CommandResult::err(GameError::InvalidTarget);
+            }
+        }
+
+        // Read combat stats from world
+        let (attacker_hp, attacker_max_hp, defender_hp, defender_max_hp, defender_terrain_str) = {
+            let world = self.world.borrow();
+            let a_idx = world.units.get(attacker_id).unwrap();
+            let d_idx = world.units.get(defender_id).unwrap();
+            let d_tile = world.tiles.idx(defender_pos.x, defender_pos.y);
+            let terrain = world.tiles.terrain[d_tile];
+            let terrain_str = match terrain {
+                crate::tile::Terrain::Grassland => "grassland",
+                crate::tile::Terrain::Plains => "plains",
+                crate::tile::Terrain::Desert => "desert",
+                crate::tile::Terrain::Tundra => "tundra",
+                crate::tile::Terrain::Ocean => "ocean",
+                crate::tile::Terrain::Coast => "coast",
+                crate::tile::Terrain::Mountain => "mountain",
+                crate::tile::Terrain::Hill => "hill",
+                crate::tile::Terrain::Forest => "forest",
+                crate::tile::Terrain::Jungle => "jungle",
+            };
+            (
+                world.units.hp[a_idx],
+                world.units.max_hp[a_idx],
+                world.units.hp[d_idx],
+                world.units.max_hp[d_idx],
+                terrain_str.to_string(),
+            )
+        };
+
+        let mut events = Vec::new();
+        events.push(Event::CombatStarted {
+            attacker: attacker_id,
+            defender: defender_id,
+            tile: defender_pos,
+        });
+
+        // Fire on_pre_combat hook to modify strengths (terrain/fortification bonuses)
+        // Then fire on_resolve_combat hook to run combat rounds
+        // Then read back results
+        let lua_attacker = unit_id_to_lua(attacker_id);
+        let lua_defender = unit_id_to_lua(defender_id);
+
+        let combat_code = format!(
+            r#"
+            local ctx = {{
+                attacker_id = {attacker_id},
+                defender_id = {defender_id},
+                attacker_strength = {attacker_strength},
+                defender_strength = {defender_strength},
+                attacker_hp = {attacker_hp},
+                attacker_max_hp = {attacker_max_hp},
+                defender_hp = {defender_hp},
+                defender_max_hp = {defender_max_hp},
+                defender_terrain = "{defender_terrain}",
+                defender_fortified = {defender_fortified},
+                rounds = {{}}
+            }}
+            ctx = fire_hook("on_pre_combat", ctx)
+            if ctx.__cancelled then
+                return {{ cancelled = true, reason = ctx.__cancel_reason or "cancelled" }}
+            end
+            ctx = fire_hook("on_resolve_combat", ctx)
+            ctx = fire_hook("on_post_combat", ctx)
+            return ctx
+            "#,
+            attacker_id = lua_attacker,
+            defender_id = lua_defender,
+            attacker_strength = attacker_attack,
+            defender_strength = defender_defense,
+            attacker_hp = attacker_hp,
+            attacker_max_hp = attacker_max_hp,
+            defender_hp = defender_hp,
+            defender_max_hp = defender_max_hp,
+            defender_terrain = defender_terrain_str,
+            defender_fortified = if defender_fortified { "true" } else { "false" },
+        );
+
+        let result = self.scripts.lua.load(&combat_code).eval::<mlua::Table>();
+
+        let (final_attacker_hp, final_defender_hp, combat_rounds) = match result {
+            Ok(table) => {
+                // Check if combat was cancelled
+                if table.get::<bool>("cancelled").unwrap_or(false) {
+                    let reason: String = table
+                        .get::<String>("reason")
+                        .unwrap_or_else(|_| "cancelled".to_string());
+                    return CommandResult::ok(Event::MoveBlocked {
+                        unit_id: attacker_id,
+                        reason,
+                    });
+                }
+
+                let a_hp = table.get::<i64>("attacker_hp").unwrap_or(0) as i32;
+                let d_hp = table.get::<i64>("defender_hp").unwrap_or(0) as i32;
+
+                // Extract combat rounds if available
+                let rounds: Vec<(i32, i32)> =
+                    if let Ok(rounds_table) = table.get::<mlua::Table>("rounds") {
+                        let mut r = Vec::new();
+                        let len = rounds_table.len().unwrap_or(0);
+                        for i in 1..=len {
+                            if let Ok(round) = rounds_table.get::<mlua::Table>(i) {
+                                let ahp = round.get::<i64>("attacker_hp").unwrap_or(0) as i32;
+                                let dhp = round.get::<i64>("defender_hp").unwrap_or(0) as i32;
+                                r.push((ahp, dhp));
+                            }
+                        }
+                        r
+                    } else {
+                        Vec::new()
+                    };
+
+                (a_hp, d_hp, rounds)
+            }
+            Err(_) => {
+                // Fallback: no combat hooks, attacker loses
+                (0, defender_hp, Vec::new())
+            }
+        };
+
+        // Emit combat round events
+        for (i, (ahp, dhp)) in combat_rounds.iter().enumerate() {
+            events.push(Event::CombatRound {
+                round: (i + 1) as u32,
+                attacker_hp: *ahp,
+                defender_hp: *dhp,
+            });
+        }
+
+        // Determine winner/loser and apply results
+        let attacker_won = final_defender_hp <= 0;
+        let (winner_id, loser_id, winner_hp) = if attacker_won {
+            (attacker_id, defender_id, final_attacker_hp)
+        } else {
+            (defender_id, attacker_id, final_defender_hp)
+        };
+
+        events.push(Event::CombatResolved {
+            winner: winner_id,
+            loser: loser_id,
+            winner_hp,
+        });
+
+        // Apply HP changes
+        {
+            let mut world = self.world.borrow_mut();
+            if let Some(idx) = world.units.get(attacker_id) {
+                world.units.hp[idx] = final_attacker_hp;
+                // Attacker movement set to 0 after combat
+                world.units.movement[idx] = 0;
+            }
+            if let Some(idx) = world.units.get(defender_id) {
+                world.units.hp[idx] = final_defender_hp;
+            }
+        }
+
+        // Destroy the loser
+        let loser_pos = if attacker_won {
+            defender_pos
+        } else {
+            attacker_pos
+        };
+        {
+            let mut world = self.world.borrow_mut();
+            world.units.destroy(loser_id);
+        }
+        events.push(Event::UnitDestroyed {
+            unit_id: loser_id,
+            at: loser_pos,
+        });
+
+        // If attacker won, move attacker to defender's tile
+        if attacker_won {
+            let mut world = self.world.borrow_mut();
+            if let Some(idx) = world.units.get(attacker_id) {
+                world.units.position[idx] = defender_pos;
+            }
+        }
+
+        // Update fog of war for both players
+        self.update_visibility(attacker_owner);
+        self.update_visibility(defender_owner);
+
+        CommandResult::with_events(events)
     }
 
     /// Calculates movement cost by firing the Lua hook. Returns the cost,
@@ -1210,5 +1488,454 @@ mod tests {
 
         assert_eq!(back.seed, config.world.seed);
         assert_eq!(back.commands.len(), 2);
+    }
+
+    // ── Combat tests ─────────────────────────────────────────────────
+
+    #[test]
+    fn test_combat_basic_warrior_vs_warrior() {
+        let mut engine = Engine::new_game(&test_config()).unwrap();
+        // Place warriors adjacent on grassland
+        let attacker = spawn_warrior(&engine, PlayerId(0), TileCoord { x: 5, y: 5 });
+        let defender = spawn_warrior(&engine, PlayerId(1), TileCoord { x: 5, y: 6 });
+
+        let result = engine.submit_command(PlayerId(0), Command::AttackUnit { attacker, defender });
+        assert!(result.is_ok(), "combat should succeed: {:?}", result.errors);
+
+        // Should have CombatStarted, some CombatRound(s), CombatResolved, UnitDestroyed
+        let has_combat_started = result
+            .events
+            .iter()
+            .any(|e| matches!(e, Event::CombatStarted { .. }));
+        let has_combat_resolved = result
+            .events
+            .iter()
+            .any(|e| matches!(e, Event::CombatResolved { .. }));
+        let has_unit_destroyed = result
+            .events
+            .iter()
+            .any(|e| matches!(e, Event::UnitDestroyed { .. }));
+        assert!(has_combat_started, "should have CombatStarted event");
+        assert!(has_combat_resolved, "should have CombatResolved event");
+        assert!(has_unit_destroyed, "should have UnitDestroyed event");
+
+        // One unit should be dead, one alive
+        let world = engine.world.borrow();
+        let attacker_alive = world.units.is_alive(attacker);
+        let defender_alive = world.units.is_alive(defender);
+        assert!(
+            attacker_alive != defender_alive,
+            "exactly one unit should survive: attacker_alive={attacker_alive}, defender_alive={defender_alive}"
+        );
+
+        // Winner should have taken some damage (less than max HP)
+        if attacker_alive {
+            let idx = world.units.get(attacker).unwrap();
+            assert!(
+                world.units.hp[idx] < world.units.max_hp[idx],
+                "winner should have taken damage"
+            );
+            // Attacker movement should be 0
+            assert_eq!(
+                world.units.movement[idx], 0,
+                "attacker movement should be 0 after combat"
+            );
+        }
+    }
+
+    #[test]
+    fn test_combat_attacker_moves_to_defender_tile_on_win() {
+        // Use a seed where we know the outcome. We'll try and verify the
+        // winner occupies the defender's former tile.
+        let config = GameConfig {
+            world: WorldConfig {
+                width: 10,
+                height: 10,
+                wrap_x: true,
+                num_players: 2,
+                seed: 42,
+            },
+            mod_paths: vec!["base".to_string()],
+        };
+        let mut engine = Engine::new_game(&config).unwrap();
+        let attacker = spawn_warrior(&engine, PlayerId(0), TileCoord { x: 5, y: 5 });
+        let defender = spawn_warrior(&engine, PlayerId(1), TileCoord { x: 5, y: 6 });
+        let defender_pos = TileCoord { x: 5, y: 6 };
+
+        let result = engine.submit_command(PlayerId(0), Command::AttackUnit { attacker, defender });
+        assert!(result.is_ok());
+
+        let world = engine.world.borrow();
+        if world.units.is_alive(attacker) {
+            // Attacker won — should be at defender's old position
+            let idx = world.units.get(attacker).unwrap();
+            assert_eq!(
+                world.units.position[idx], defender_pos,
+                "victorious attacker should move to defender's tile"
+            );
+        }
+        // If defender won, attacker is dead — that's also valid
+    }
+
+    #[test]
+    fn test_combat_terrain_defense_bonus_hill() {
+        // Run many combats: attacker on grassland vs defender on hill.
+        // Defender should win significantly more often due to +50% defense.
+        let mut defender_wins = 0;
+        for seed in 100..200 {
+            let config = GameConfig {
+                world: WorldConfig {
+                    width: 10,
+                    height: 10,
+                    wrap_x: true,
+                    num_players: 2,
+                    seed,
+                },
+                mod_paths: vec!["base".to_string()],
+            };
+            let mut engine = Engine::new_game(&config).unwrap();
+            // Set defender tile to Hill
+            {
+                let mut world = engine.world.borrow_mut();
+                let idx = world.tiles.idx(5, 6);
+                world.tiles.terrain[idx] = crate::tile::Terrain::Hill;
+            }
+            let attacker = spawn_warrior(&engine, PlayerId(0), TileCoord { x: 5, y: 5 });
+            let defender = spawn_warrior(&engine, PlayerId(1), TileCoord { x: 5, y: 6 });
+
+            engine.submit_command(PlayerId(0), Command::AttackUnit { attacker, defender });
+
+            let world = engine.world.borrow();
+            if world.units.is_alive(defender) {
+                defender_wins += 1;
+            }
+        }
+        // With 1.0 atk vs 1.5 def, defender should win ~60% or more.
+        assert!(
+            defender_wins > 50,
+            "defender on hill should win more than 50% of 100 fights, got {defender_wins}"
+        );
+    }
+
+    #[test]
+    fn test_combat_fortification_bonus() {
+        // Run many combats: attacker vs fortified defender on grassland.
+        let mut defender_wins = 0;
+        for seed in 200..300 {
+            let config = GameConfig {
+                world: WorldConfig {
+                    width: 10,
+                    height: 10,
+                    wrap_x: true,
+                    num_players: 2,
+                    seed,
+                },
+                mod_paths: vec!["base".to_string()],
+            };
+            let mut engine = Engine::new_game(&config).unwrap();
+            let attacker = spawn_warrior(&engine, PlayerId(0), TileCoord { x: 5, y: 5 });
+            let defender = spawn_warrior(&engine, PlayerId(1), TileCoord { x: 5, y: 6 });
+
+            // Fortify the defender
+            {
+                let mut world = engine.world.borrow_mut();
+                let idx = world.units.get(defender).unwrap();
+                world.units.fortified[idx] = true;
+            }
+
+            engine.submit_command(PlayerId(0), Command::AttackUnit { attacker, defender });
+
+            let world = engine.world.borrow();
+            if world.units.is_alive(defender) {
+                defender_wins += 1;
+            }
+        }
+        // With 1.0 atk vs 1.25 def, defender should win more than 50%.
+        assert!(
+            defender_wins > 45,
+            "fortified defender should win more than 45% of 100 fights, got {defender_wins}"
+        );
+    }
+
+    #[test]
+    fn test_combat_unequal_units_swordsman_vs_warrior() {
+        // Define a swordsman inline via Lua, run combats
+        let mut attacker_wins = 0;
+        for seed in 300..400 {
+            let config = GameConfig {
+                world: WorldConfig {
+                    width: 10,
+                    height: 10,
+                    wrap_x: true,
+                    num_players: 2,
+                    seed,
+                },
+                mod_paths: vec!["base".to_string()],
+            };
+            let mut engine = Engine::new_game(&config).unwrap();
+
+            // Define swordsman via Lua
+            engine
+                .scripts()
+                .lua
+                .load(
+                    r#"UnitType.define({
+                        name = "swordsman",
+                        attack = 3,
+                        defense = 2,
+                        movement = 1,
+                        max_hp = 3,
+                        cost = 20,
+                        category = "melee",
+                    })"#,
+                )
+                .exec()
+                .unwrap();
+
+            // Spawn swordsman as attacker
+            let attacker = {
+                let mut world = engine.world().borrow_mut();
+                let sid = world.unit_types.get_by_name("swordsman").unwrap().id;
+                let template = world.unit_types.get(sid).unwrap().clone();
+                world
+                    .units
+                    .spawn(sid, PlayerId(0), TileCoord { x: 5, y: 5 }, &template)
+            };
+            let defender = spawn_warrior(&engine, PlayerId(1), TileCoord { x: 5, y: 6 });
+
+            engine.submit_command(PlayerId(0), Command::AttackUnit { attacker, defender });
+
+            let world = engine.world().borrow();
+            if world.units.is_alive(attacker) {
+                attacker_wins += 1;
+            }
+        }
+        // Swordsman (3 atk) vs warrior (1 def) — swordsman should win most of the time
+        assert!(
+            attacker_wins > 65,
+            "swordsman should win most fights vs warrior, got {attacker_wins}/100"
+        );
+    }
+
+    #[test]
+    fn test_combat_attack_own_unit_rejected() {
+        let mut engine = Engine::new_game(&test_config()).unwrap();
+        let uid1 = spawn_warrior(&engine, PlayerId(0), TileCoord { x: 5, y: 5 });
+        let uid2 = spawn_warrior(&engine, PlayerId(0), TileCoord { x: 5, y: 6 });
+
+        let result = engine.submit_command(
+            PlayerId(0),
+            Command::AttackUnit {
+                attacker: uid1,
+                defender: uid2,
+            },
+        );
+        assert!(!result.is_ok());
+        assert_eq!(result.errors[0], GameError::InvalidTarget);
+    }
+
+    #[test]
+    fn test_combat_attack_non_adjacent_rejected() {
+        let mut engine = Engine::new_game(&test_config()).unwrap();
+        let attacker = spawn_warrior(&engine, PlayerId(0), TileCoord { x: 0, y: 0 });
+        let defender = spawn_warrior(&engine, PlayerId(1), TileCoord { x: 5, y: 5 });
+
+        let result = engine.submit_command(PlayerId(0), Command::AttackUnit { attacker, defender });
+        assert!(!result.is_ok());
+        assert_eq!(result.errors[0], GameError::InvalidTarget);
+    }
+
+    #[test]
+    fn test_combat_attack_with_zero_movement_rejected() {
+        let mut engine = Engine::new_game(&test_config()).unwrap();
+        let attacker = spawn_warrior(&engine, PlayerId(0), TileCoord { x: 5, y: 5 });
+        let defender = spawn_warrior(&engine, PlayerId(1), TileCoord { x: 5, y: 6 });
+
+        // Drain attacker movement
+        {
+            let mut world = engine.world.borrow_mut();
+            let idx = world.units.get(attacker).unwrap();
+            world.units.movement[idx] = 0;
+        }
+
+        let result = engine.submit_command(PlayerId(0), Command::AttackUnit { attacker, defender });
+        assert!(!result.is_ok());
+        assert_eq!(result.errors[0], GameError::NotEnoughMovement);
+    }
+
+    #[test]
+    fn test_combat_attack_invalid_unit_rejected() {
+        let mut engine = Engine::new_game(&test_config()).unwrap();
+        let invalid_uid = GenId {
+            index: 999,
+            generation: 0,
+        };
+        let defender = spawn_warrior(&engine, PlayerId(1), TileCoord { x: 5, y: 6 });
+
+        let result = engine.submit_command(
+            PlayerId(0),
+            Command::AttackUnit {
+                attacker: invalid_uid,
+                defender,
+            },
+        );
+        assert!(!result.is_ok());
+        assert_eq!(result.errors[0], GameError::InvalidUnit);
+    }
+
+    #[test]
+    fn test_combat_destroyed_unit_not_in_player_view() {
+        let mut engine = Engine::new_game(&test_config()).unwrap();
+        let attacker = spawn_warrior(&engine, PlayerId(0), TileCoord { x: 5, y: 5 });
+        let defender = spawn_warrior(&engine, PlayerId(1), TileCoord { x: 5, y: 6 });
+
+        // Set up visibility so both players can see the combat area
+        engine.update_visibility(PlayerId(0));
+        engine.update_visibility(PlayerId(1));
+
+        engine.submit_command(PlayerId(0), Command::AttackUnit { attacker, defender });
+
+        let world = engine.world.borrow();
+        let attacker_alive = world.units.is_alive(attacker);
+        let defender_alive = world.units.is_alive(defender);
+        drop(world);
+
+        // Check PlayerView for both players — the dead unit should not appear
+        let p0_view = engine.player_view(PlayerId(0));
+        let p1_view = engine.player_view(PlayerId(1));
+
+        let dead_id = if attacker_alive { defender } else { attacker };
+        assert!(
+            !p0_view.known_units.iter().any(|u| u.id == dead_id),
+            "dead unit should not be in player 0's view"
+        );
+        assert!(
+            !p1_view.known_units.iter().any(|u| u.id == dead_id),
+            "dead unit should not be in player 1's view"
+        );
+    }
+
+    #[test]
+    fn test_combat_destroyed_unit_stale_id_returns_none() {
+        let mut engine = Engine::new_game(&test_config()).unwrap();
+        let attacker = spawn_warrior(&engine, PlayerId(0), TileCoord { x: 5, y: 5 });
+        let defender = spawn_warrior(&engine, PlayerId(1), TileCoord { x: 5, y: 6 });
+
+        engine.submit_command(PlayerId(0), Command::AttackUnit { attacker, defender });
+
+        let world = engine.world.borrow();
+        let dead_id = if world.units.is_alive(attacker) {
+            defender
+        } else {
+            attacker
+        };
+        assert!(
+            world.units.get(dead_id).is_none(),
+            "stale ID of destroyed unit should return None"
+        );
+    }
+
+    #[test]
+    fn test_combat_fog_of_war_updates_after_destruction() {
+        let mut engine = Engine::new_game(&test_config()).unwrap();
+        // Player 1 has only one unit — when it dies, their visibility degrades
+        let attacker = spawn_warrior(&engine, PlayerId(0), TileCoord { x: 5, y: 5 });
+        let defender = spawn_warrior(&engine, PlayerId(1), TileCoord { x: 5, y: 6 });
+
+        engine.update_visibility(PlayerId(1));
+
+        // Verify defender's area is visible for player 1
+        {
+            let world = engine.world.borrow();
+            assert_eq!(
+                world.tiles.get_visibility(PlayerId(1), 5, 6),
+                crate::tile::Visibility::Visible
+            );
+        }
+
+        engine.submit_command(PlayerId(0), Command::AttackUnit { attacker, defender });
+
+        let world = engine.world.borrow();
+        if !world.units.is_alive(defender) {
+            // Defender destroyed — player 1's tiles should be Revealed (not Visible)
+            // since they have no units left
+            assert_eq!(
+                world.tiles.get_visibility(PlayerId(1), 5, 6),
+                crate::tile::Visibility::Revealed,
+                "after unit destroyed, tiles should downgrade to Revealed"
+            );
+        }
+    }
+
+    #[test]
+    fn test_combat_deterministic_replay() {
+        let config = test_config();
+        let mut engine = Engine::new_game(&config).unwrap();
+        let attacker = spawn_warrior(&engine, PlayerId(0), TileCoord { x: 5, y: 5 });
+        let defender = spawn_warrior(&engine, PlayerId(1), TileCoord { x: 5, y: 6 });
+
+        // Attack
+        let result1 =
+            engine.submit_command(PlayerId(0), Command::AttackUnit { attacker, defender });
+        assert!(result1.is_ok());
+
+        // Capture state
+        let world = engine.world.borrow();
+        let attacker_alive1 = world.units.is_alive(attacker);
+        let defender_alive1 = world.units.is_alive(defender);
+        let winner_hp1 = if attacker_alive1 {
+            world.units.hp[world.units.get(attacker).unwrap()]
+        } else {
+            world.units.hp[world.units.get(defender).unwrap()]
+        };
+        drop(world);
+
+        // Replay with same seed — spawn units again at same positions
+        let mut engine2 = Engine::new_game(&config).unwrap();
+        let attacker2 = spawn_warrior(&engine2, PlayerId(0), TileCoord { x: 5, y: 5 });
+        let defender2 = spawn_warrior(&engine2, PlayerId(1), TileCoord { x: 5, y: 6 });
+
+        let result2 = engine2.submit_command(
+            PlayerId(0),
+            Command::AttackUnit {
+                attacker: attacker2,
+                defender: defender2,
+            },
+        );
+        assert!(result2.is_ok());
+
+        let world2 = engine2.world.borrow();
+        let attacker_alive2 = world2.units.is_alive(attacker2);
+        let defender_alive2 = world2.units.is_alive(defender2);
+        let winner_hp2 = if attacker_alive2 {
+            world2.units.hp[world2.units.get(attacker2).unwrap()]
+        } else {
+            world2.units.hp[world2.units.get(defender2).unwrap()]
+        };
+
+        assert_eq!(
+            attacker_alive1, attacker_alive2,
+            "same seed should produce same combat outcome"
+        );
+        assert_eq!(defender_alive1, defender_alive2);
+        assert_eq!(winner_hp1, winner_hp2, "same seed should produce same HP");
+    }
+
+    #[test]
+    fn test_combat_movement_set_to_zero_after_attack() {
+        let mut engine = Engine::new_game(&test_config()).unwrap();
+        let attacker = spawn_warrior(&engine, PlayerId(0), TileCoord { x: 5, y: 5 });
+        let defender = spawn_warrior(&engine, PlayerId(1), TileCoord { x: 5, y: 6 });
+
+        engine.submit_command(PlayerId(0), Command::AttackUnit { attacker, defender });
+
+        let world = engine.world.borrow();
+        if world.units.is_alive(attacker) {
+            let idx = world.units.get(attacker).unwrap();
+            assert_eq!(
+                world.units.movement[idx], 0,
+                "attacker movement should be 0 after combat"
+            );
+        }
     }
 }

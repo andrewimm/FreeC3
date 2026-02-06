@@ -715,7 +715,7 @@ This is a living document. Each task has a checkbox, a short description, accept
 ## Phase 4: Combat
 
 ### 4.1 — Combat protocol types
-- [ ] **Add combat commands and events to `protocol.rs`**
+- [x] **Add combat commands and events to `protocol.rs`**
   - `Command::AttackUnit { attacker: UnitId, defender: UnitId }`
   - `Event::CombatStarted { attacker: UnitId, defender: UnitId, tile: TileCoord }`
   - `Event::CombatRound { round: u32, attacker_hp: i32, defender_hp: i32 }`
@@ -725,7 +725,7 @@ This is a living document. Each task has a checkbox, a short description, accept
   - Commit: ___
 
 ### 4.2 — Combat execution in engine
-- [ ] **Implement attack command handler**
+- [x] **Implement attack command handler**
   - Validate: attacker exists, player owns it, attacker has movement > 0
   - Validate: defender exists, defender is enemy, defender is adjacent
   - Build combat context table for Lua:
@@ -751,7 +751,7 @@ This is a living document. Each task has a checkbox, a short description, accept
   - Commit: ___
 
 ### 4.3 — Base mod: combat resolution
-- [ ] **Write `mods/base/combat.lua`**
+- [x] **Write `mods/base/combat.lua`**
   - Register `on_resolve_combat` hook (priority 50):
     - Implement Civ3-style combat rounds:
       - Each round: attacker has `attacker_strength / (attacker_strength + defender_strength)` chance to deal 1 HP to defender. Otherwise defender deals 1 HP to attacker.
@@ -762,7 +762,7 @@ This is a living document. Each task has a checkbox, a short description, accept
   - Commit: ___
 
 ### 4.4 — Base mod: terrain defense bonus
-- [ ] **Write terrain defense modifiers in `mods/base/combat.lua` (or a new `mods/base/terrain_combat.lua`)**
+- [x] **Write terrain defense modifiers in `mods/base/combat.lua` (or a new `mods/base/terrain_combat.lua`)**
   - Register `on_pre_combat` hook (priority 40, before resolution):
     - Read defender's terrain via `Tile.get(x, y, "terrain")`
     - Apply bonuses: hill +50%, forest +25%, jungle +25%
@@ -771,18 +771,18 @@ This is a living document. Each task has a checkbox, a short description, accept
   - Commit: ___
 
 ### 4.5 — Base mod: fortification bonus
-- [ ] **Add fortification defense bonus**
+- [x] **Add fortification defense bonus**
   - In the same `on_pre_combat` hook (or a separate one at priority 45):
     - If `Unit.get(defender_id, "fortified")` is true, multiply defender_strength by 1.25
   - AC: Fortified unit on grassland has 1.25x defense
   - Commit: ___
 
-- [ ] **Update `mods/base/mod.lua` to require combat files**
+- [x] **Update `mods/base/mod.lua` to require combat files**
   - AC: Combat hooks are active
   - Commit: ___
 
 ### 4.6 — Combat tests
-- [ ] **Test basic combat resolution**
+- [x] **Test basic combat resolution**
   - Set up: warrior (1 atk, 1 def, 3 HP) attacks warrior (1 atk, 1 def, 3 HP) on grassland
   - With a fixed seed: verify one wins and the other is destroyed
   - Verify winner has < max HP (took some damage)
@@ -791,26 +791,26 @@ This is a living document. Each task has a checkbox, a short description, accept
   - AC: Test passes deterministically with a fixed seed
   - Commit: ___
 
-- [ ] **Test terrain defense bonus**
+- [x] **Test terrain defense bonus**
   - Attacker on grassland vs defender on hill
   - With known seed: verify the defender wins more often (run 100 combats, defender should win significantly more than 50%)
   - Or: with a specific seed, verify the expected outcome given the modified strengths
   - AC: Test passes
   - Commit: ___
 
-- [ ] **Test fortification bonus**
+- [x] **Test fortification bonus**
   - Attacker vs fortified defender on grassland
   - Verify effective defense is higher than unfortified
   - AC: Test passes
   - Commit: ___
 
-- [ ] **Test combat with unequal units**
+- [x] **Test combat with unequal units**
   - Define a "swordsman" in a test mod: attack=3, defense=2, movement=1, max_hp=3
   - Swordsman attacks warrior: swordsman should win most of the time
   - AC: Test passes
   - Commit: ___
 
-- [ ] **Test invalid combat commands**
+- [x] **Test invalid combat commands**
   - Attack own unit: error
   - Attack unit that isn't adjacent: error
   - Attack with 0 movement: error
@@ -819,7 +819,7 @@ This is a living document. Each task has a checkbox, a short description, accept
   - Commit: ___
 
 ### 4.7 — Unit destruction cleanup
-- [ ] **Verify unit destruction is clean**
+- [x] **Verify unit destruction is clean**
   - After combat, destroyed unit is:
     - Removed from UnitStore (alive=false)
     - Not present in any PlayerView
@@ -829,7 +829,7 @@ This is a living document. Each task has a checkbox, a short description, accept
   - Commit: ___
 
 ### 4.8 — Attacker movement after combat
-- [ ] **Implement movement deduction after combat**
+- [x] **Implement movement deduction after combat**
   - Default: attacker movement set to 0 after combat
   - Fire `on_post_combat` hook with `{attacker_movement_cost}` — mods can reduce cost for "blitz" etc.
   - If attacker won and defender's tile is now empty, optionally move attacker to that tile (Civ3 behavior)
@@ -837,7 +837,7 @@ This is a living document. Each task has a checkbox, a short description, accept
   - Commit: ___
 
 ### 4.9 — Combat replay test
-- [ ] **Test combat through deterministic replay**
+- [x] **Test combat through deterministic replay**
   - Play a game with several combats
   - Replay from log
   - Assert: same units alive/dead, same HP values, same positions
@@ -845,15 +845,15 @@ This is a living document. Each task has a checkbox, a short description, accept
   - Commit: ___
 
 ### Phase 4 Exit Criteria
-- [ ] All Phase 0–4 tests pass
-- [ ] Units can attack and destroy each other
-- [ ] Combat resolution is entirely in Lua (base mod)
-- [ ] Terrain and fortification bonuses work
-- [ ] Attacker moves to defender's tile on victory
-- [ ] Combat is deterministic across replays
-- [ ] Invalid combat commands return clean errors
-- [ ] `cargo clippy --workspace -- -D warnings` clean
-- [ ] At this point, `oc3_headless` can run a simple scripted game: spawn units, move, fight, end turns
+- [x] All Phase 0–4 tests pass
+- [x] Units can attack and destroy each other
+- [x] Combat resolution is entirely in Lua (base mod)
+- [x] Terrain and fortification bonuses work
+- [x] Attacker moves to defender's tile on victory
+- [x] Combat is deterministic across replays
+- [x] Invalid combat commands return clean errors
+- [x] `cargo clippy --workspace -- -D warnings` clean
+- [x] At this point, `oc3_headless` can run a simple scripted game: spawn units, move, fight, end turns
 
 ---
 

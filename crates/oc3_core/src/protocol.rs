@@ -11,6 +11,10 @@ pub enum Command {
         unit_id: UnitId,
         destination: TileCoord,
     },
+    AttackUnit {
+        attacker: UnitId,
+        defender: UnitId,
+    },
     FortifyUnit {
         unit_id: UnitId,
     },
@@ -45,6 +49,25 @@ pub enum Event {
         city_id: CityId,
         at: TileCoord,
         name: String,
+    },
+    CombatStarted {
+        attacker: UnitId,
+        defender: UnitId,
+        tile: TileCoord,
+    },
+    CombatRound {
+        round: u32,
+        attacker_hp: i32,
+        defender_hp: i32,
+    },
+    CombatResolved {
+        winner: UnitId,
+        loser: UnitId,
+        winner_hp: i32,
+    },
+    UnitDestroyed {
+        unit_id: UnitId,
+        at: TileCoord,
     },
 }
 
@@ -235,6 +258,16 @@ mod tests {
                 },
                 destination: TileCoord { x: 1, y: 1 },
             },
+            Command::AttackUnit {
+                attacker: GenId {
+                    index: 0,
+                    generation: 0,
+                },
+                defender: GenId {
+                    index: 1,
+                    generation: 0,
+                },
+            },
             Command::FortifyUnit {
                 unit_id: GenId {
                     index: 0,
@@ -258,40 +291,53 @@ mod tests {
 
     #[test]
     fn test_all_event_variants_serialize() {
+        let id0 = GenId {
+            index: 0,
+            generation: 0,
+        };
+        let id1 = GenId {
+            index: 1,
+            generation: 0,
+        };
         let events = vec![
             Event::UnitMoved {
-                unit_id: GenId {
-                    index: 0,
-                    generation: 0,
-                },
+                unit_id: id0,
                 from: TileCoord { x: 0, y: 0 },
                 to: TileCoord { x: 1, y: 0 },
                 movement_left: 0,
             },
             Event::MoveBlocked {
-                unit_id: GenId {
-                    index: 0,
-                    generation: 0,
-                },
+                unit_id: id0,
                 reason: "mountain".to_string(),
             },
-            Event::UnitFortified {
-                unit_id: GenId {
-                    index: 0,
-                    generation: 0,
-                },
-            },
+            Event::UnitFortified { unit_id: id0 },
             Event::TurnStarted {
                 player: PlayerId(0),
                 turn: 1,
             },
             Event::CityFounded {
-                city_id: GenId {
-                    index: 0,
-                    generation: 0,
-                },
+                city_id: id0,
                 at: TileCoord { x: 5, y: 5 },
                 name: "Rome".to_string(),
+            },
+            Event::CombatStarted {
+                attacker: id0,
+                defender: id1,
+                tile: TileCoord { x: 3, y: 3 },
+            },
+            Event::CombatRound {
+                round: 1,
+                attacker_hp: 2,
+                defender_hp: 3,
+            },
+            Event::CombatResolved {
+                winner: id0,
+                loser: id1,
+                winner_hp: 1,
+            },
+            Event::UnitDestroyed {
+                unit_id: id1,
+                at: TileCoord { x: 3, y: 3 },
             },
         ];
         for event in events {
