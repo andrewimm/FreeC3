@@ -1,3 +1,5 @@
+pub mod api_unit_type;
+
 use mlua::{Lua, Result as LuaResult};
 
 /// The script engine wraps a sandboxed Lua 5.4 state.
