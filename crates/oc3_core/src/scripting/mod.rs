@@ -1,3 +1,4 @@
+pub mod api_unit;
 pub mod api_unit_type;
 
 use mlua::{Lua, Result as LuaResult};
