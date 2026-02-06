@@ -341,9 +341,30 @@ mod tests {
 
     // ── Mod loader tests ────────────────────────────────────────────
 
+    use crate::world::{World, WorldConfig};
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    /// Helper that sets up a ScriptEngine with World + UnitType API so the
+    /// base mod can load (it calls UnitType.define).
+    fn setup_for_mod_loading() -> ScriptEngine {
+        let engine = ScriptEngine::new().unwrap();
+        let world = World::new(&WorldConfig {
+            width: 10,
+            height: 10,
+            wrap_x: true,
+            num_players: 2,
+            seed: 42,
+        });
+        let world = Rc::new(RefCell::new(world));
+        engine.lua.set_app_data(world);
+        crate::scripting::api_unit_type::register(&engine.lua).unwrap();
+        engine
+    }
+
     #[test]
     fn test_load_base_mod() {
-        let engine = ScriptEngine::new().unwrap();
+        let engine = setup_for_mod_loading();
         let mod_dir = ScriptEngine::find_mod_dir("base");
         engine.load_mod(&mod_dir).expect("base mod should load");
 
@@ -354,7 +375,7 @@ mod tests {
 
     #[test]
     fn test_require_mod_file_path_traversal_blocked() {
-        let engine = ScriptEngine::new().unwrap();
+        let engine = setup_for_mod_loading();
         let mod_dir = ScriptEngine::find_mod_dir("base");
         engine.load_mod(&mod_dir).unwrap();
 
@@ -372,7 +393,7 @@ mod tests {
 
     #[test]
     fn test_require_mod_file_nonexistent_errors() {
-        let engine = ScriptEngine::new().unwrap();
+        let engine = setup_for_mod_loading();
         let mod_dir = ScriptEngine::find_mod_dir("base");
         engine.load_mod(&mod_dir).unwrap();
 
