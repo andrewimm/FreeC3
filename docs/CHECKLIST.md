@@ -310,21 +310,21 @@ This is a living document. Each task has a checkbox, a short description, accept
 ## Phase 2: Lua Integration
 
 ### 2.1 — Script engine skeleton
-- [ ] **Create `oc3_core/src/scripting/mod.rs`**
+- [x] **Create `oc3_core/src/scripting/mod.rs`**
   - `ScriptEngine` struct wrapping `mlua::Lua`
   - `ScriptEngine::new() -> LuaResult<Self>` — creates Lua state, sandboxes dangerous globals (`os`, `io`, `loadfile`, `dofile`, `load` with bytecode)
   - Module declared in `lib.rs`
   - AC: `ScriptEngine::new()` succeeds, `os` is nil in the Lua state
-  - Commit: ___
+  - Commit: f8dfb50
 
-- [ ] **Write sandbox test**
+- [x] **Write sandbox test**
   - Attempt to call `os.execute("echo hi")` from Lua — should error
   - Attempt to call `io.open("/etc/passwd")` from Lua — should error
   - AC: Both attempts produce Lua errors, not panics
-  - Commit: ___
+  - Commit: f8dfb50
 
 ### 2.2 — Hook system
-- [ ] **Create `oc3_core/src/scripting/hooks.lua`**
+- [x] **Create `oc3_core/src/scripting/hooks.lua`**
   - Implement `register_hook(event_name, handler, priority)`:
     - Default priority = 100
     - Stores handlers in `__hooks[event_name]` table, sorted by priority ascending
@@ -335,25 +335,25 @@ This is a living document. Each task has a checkbox, a short description, accept
     - If `context.__cancelled` is truthy, stops iteration
     - Returns final context
   - AC: File exists, valid Lua syntax
-  - Commit: ___
+  - Commit: e9dafe1
 
-- [ ] **Load hooks.lua in ScriptEngine::new()**
+- [x] **Load hooks.lua in ScriptEngine::new()**
   - Embed with `include_str!("hooks.lua")`
   - Load and exec during `ScriptEngine::new()`
   - AC: `register_hook` and `fire_hook` are available as globals in the Lua state
-  - Commit: ___
+  - Commit: e9dafe1
 
-- [ ] **Write hook system tests (pure Lua, called from Rust)**
+- [x] **Write hook system tests (pure Lua, called from Rust)**
   - Test: register one hook, fire event, handler receives context and can modify it
   - Test: register two hooks with different priorities, verify execution order
   - Test: handler sets `context.__cancelled = true`, subsequent handlers don't run
   - Test: fire event with no registered hooks returns context unchanged
   - Test: handler returns nil — context passes through unmodified
   - AC: All pass
-  - Commit: ___
+  - Commit: e9dafe1
 
 ### 2.3 — Lua API: UnitType.define
-- [ ] **Create `oc3_core/src/scripting/api_unit_type.rs`**
+- [x] **Create `oc3_core/src/scripting/api_unit_type.rs`**
   - Register a `UnitType` table in Lua globals
   - `UnitType.define(table)`:
     - Reads fields from Lua table: `id` (string), `name`, `attack`, `defense`, `movement`, `max_hp`, `cost`, `category`, `traits` (array of strings)
@@ -362,18 +362,18 @@ This is a living document. Each task has a checkbox, a short description, accept
     - Returns the assigned `UnitTypeId` (as integer)
   - AC: Calling `UnitType.define({...})` from Lua adds the type to the registry
   - Depends on: 1.6 (UnitTypeRegistry)
-  - Commit: ___
+  - Commit: 21d2602
 
-- [ ] **Test UnitType.define**
+- [x] **Test UnitType.define**
   - Load a Lua chunk that defines a "warrior" type
   - Verify it appears in the Rust `UnitTypeRegistry` with correct fields
   - Define two types, verify both exist
   - Define a type with traits, verify traits list is correct
   - AC: All pass
-  - Commit: ___
+  - Commit: 21d2602
 
 ### 2.4 — Lua API: Unit.get / Unit.set
-- [ ] **Create `oc3_core/src/scripting/api_unit.rs`**
+- [x] **Create `oc3_core/src/scripting/api_unit.rs`**
   - Register a `Unit` table in Lua globals
   - `Unit.get(unit_id, attr_name)`:
     - Fast path for known attributes: "type", "owner", "x", "y", "movement", "max_movement", "hp", "max_hp", "fortified", "has_moved"
@@ -385,49 +385,49 @@ This is a living document. Each task has a checkbox, a short description, accept
   - Unit IDs passed to Lua as integers encoding both index and generation (e.g., `(generation << 32) | index` as a Lua integer, or as a Lua userdata)
   - AC: Can set and get unit attributes from Lua
   - Depends on: 1.7 (UnitStore)
-  - Commit: ___
+  - Commit: 79397af
 
-- [ ] **Test Unit.get/set**
+- [x] **Test Unit.get/set**
   - Spawn a unit from Rust, read its movement from Lua, verify correct
   - Set movement from Lua, read from Rust, verify it changed
   - Test with invalid unit ID — returns nil, no panic
   - Test dynamic attribute: register column, set from Lua, read from Lua
   - AC: All pass
-  - Commit: ___
+  - Commit: 79397af
 
 ### 2.5 — Lua API: Tile.get / Tile.set
-- [ ] **Create `oc3_core/src/scripting/api_tile.rs`**
+- [x] **Create `oc3_core/src/scripting/api_tile.rs`**
   - `Tile.get(x, y, attr_name)` — terrain, road_level, owner, resource, etc.
   - `Tile.set(x, y, attr_name, value)` — for mutable fields
   - `Tile.neighbors(x, y)` — returns Lua array of {x, y} tables
   - AC: Can read terrain and neighbors from Lua
   - Depends on: 1.3 (TileStore)
-  - Commit: ___
+  - Commit: e335ba6
 
-- [ ] **Test Tile API**
+- [x] **Test Tile API**
   - Create map with known terrain, read back from Lua
   - Set road_level from Lua, verify in Rust
   - Call neighbors and verify count/coords
   - AC: All pass
-  - Commit: ___
+  - Commit: e335ba6
 
 ### 2.6 — Lua API: Engine utilities
-- [ ] **Create `oc3_core/src/scripting/api_engine.rs`**
+- [x] **Create `oc3_core/src/scripting/api_engine.rs`**
   - `Engine.log(msg)` — calls `println!` or a Rust logger. Essential for mod debugging.
   - `Engine.random(min, max)` — pulls from the seeded `ChaCha8Rng` in the World
   - `Engine.register_attribute(store_name, attr_name, type, default)` — registers a dynamic column on units/cities/tiles
   - AC: All three functions work from Lua
-  - Commit: ___
+  - Commit: 20c461e
 
-- [ ] **Test Engine utilities**
+- [x] **Test Engine utilities**
   - `Engine.log("hello")` doesn't panic
   - `Engine.random(1, 6)` returns values in range across 100 calls
   - `Engine.register_attribute("unit", "cargo", "int", 0)` creates a column; can set/get via `Unit.get/set`
   - AC: All pass
-  - Commit: ___
+  - Commit: 20c461e
 
 ### 2.7 — Mod loader
-- [ ] **Implement `ScriptEngine::load_mod(path)`**
+- [x] **Implement `ScriptEngine::load_mod(path)`**
   - Sets `__mod_dir` global to the mod directory path
   - Registers `require_mod_file(filename)`:
     - Resolves path relative to `__mod_dir`
@@ -435,35 +435,35 @@ This is a living document. Each task has a checkbox, a short description, accept
     - Loads and executes the file
   - Loads `mod.lua` from the given directory
   - AC: Loading `mods/base/` executes `mod.lua` and any files it requires
-  - Commit: ___
+  - Commit: cad79e7
 
-- [ ] **Test mod loader security**
+- [x] **Test mod loader security**
   - Attempt `require_mod_file("../../etc/passwd")` — should error with path traversal message
   - Attempt `require_mod_file("nonexistent.lua")` — should error with file not found
   - AC: Both produce clean errors, no panics, no file access outside mod dir
-  - Commit: ___
+  - Commit: cad79e7
 
 ### 2.8 — Base mod: unit definitions
-- [ ] **Write `mods/base/units.lua`**
+- [x] **Write `mods/base/units.lua`**
   - Define at minimum: warrior, settler
   - Warrior: attack=1, defense=1, movement=1, max_hp=3, cost=10, category="melee"
   - Settler: attack=0, defense=0, movement=1, max_hp=1, cost=30, category="civilian", traits={"found_city"}
   - AC: File loads without error when base mod is loaded
-  - Commit: ___
+  - Commit: f102105
 
-- [ ] **Update `mods/base/mod.lua` to require units.lua**
+- [x] **Update `mods/base/mod.lua` to require units.lua**
   - AC: Loading base mod registers both unit types in the registry
-  - Commit: ___
+  - Commit: f102105
 
 ### 2.9 — Lua API: UnitType.get_traits
-- [ ] **Add `UnitType.get_traits(unit_id)` to Lua API**
+- [x] **Add `UnitType.get_traits(unit_id)` to Lua API**
   - Given a *unit* ID (not unit type ID), looks up the unit's type and returns its traits as a Lua array
   - Also add `UnitType.get(unit_type_name, field)` for looking up type template data
   - AC: `UnitType.get_traits(warrior_id)` returns empty table; settler returns `{"found_city"}`
-  - Commit: ___
+  - Commit: c373315
 
 ### 2.10 — Integration test: full Lua round-trip
-- [ ] **Write integration test in `oc3_core/tests/lua_integration.rs`**
+- [x] **Write integration test in `oc3_core/tests/lua_integration.rs`**
   - Create a `World` (10x10, 2 players)
   - Create a `ScriptEngine`, init hooks, register all APIs
   - Load the base mod
@@ -475,16 +475,16 @@ This is a living document. Each task has a checkbox, a short description, accept
   - Fire the hook from Rust with `{value = 10}`
   - Assert returned context has `value = 20`
   - AC: All assertions pass
-  - Commit: ___
+  - Commit: 27fc207
 
 ### Phase 2 Exit Criteria
-- [ ] `cargo test -p oc3_core` passes with all Phase 1 + Phase 2 tests
-- [ ] Lua can define unit types that appear in the Rust registry
-- [ ] Lua can read/write unit and tile attributes
-- [ ] Hook system works: register, fire, priority ordering, cancellation
-- [ ] Base mod loads and defines warrior + settler
-- [ ] Mod loader prevents path traversal
-- [ ] `cargo clippy -p oc3_core -- -D warnings` clean
+- [x] `cargo test -p oc3_core` passes with all Phase 1 + Phase 2 tests
+- [x] Lua can define unit types that appear in the Rust registry
+- [x] Lua can read/write unit and tile attributes
+- [x] Hook system works: register, fire, priority ordering, cancellation
+- [x] Base mod loads and defines warrior + settler
+- [x] Mod loader prevents path traversal
+- [x] `cargo clippy -p oc3_core -- -D warnings` clean
 
 ---
 
