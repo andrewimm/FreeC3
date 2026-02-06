@@ -35,6 +35,11 @@ impl ScriptEngine {
         )
         .exec()?;
 
+        // Load the hook system.
+        lua.load(include_str!("hooks.lua"))
+            .set_name("hooks.lua")
+            .exec()?;
+
         Ok(Self { lua })
     }
 }
@@ -110,5 +115,146 @@ mod tests {
             .eval()
             .expect("text load should work");
         assert_eq!(result, 42);
+    }
+
+    // ── Hook system tests ────────────────────────────────────────────
+
+    #[test]
+    fn test_hooks_globals_available() {
+        let engine = ScriptEngine::new().unwrap();
+        let has_register: bool = engine
+            .lua
+            .load("return type(register_hook) == 'function'")
+            .eval()
+            .unwrap();
+        let has_fire: bool = engine
+            .lua
+            .load("return type(fire_hook) == 'function'")
+            .eval()
+            .unwrap();
+        assert!(has_register, "register_hook should be a global function");
+        assert!(has_fire, "fire_hook should be a global function");
+    }
+
+    #[test]
+    fn test_hook_handler_receives_and_modifies_context() {
+        let engine = ScriptEngine::new().unwrap();
+        let result: i32 = engine
+            .lua
+            .load(
+                r#"
+                register_hook("test_event", function(ctx)
+                    ctx.value = ctx.value + 1
+                end)
+                local result = fire_hook("test_event", { value = 10 })
+                return result.value
+                "#,
+            )
+            .eval()
+            .unwrap();
+        assert_eq!(result, 11);
+    }
+
+    #[test]
+    fn test_hook_priority_ordering() {
+        let engine = ScriptEngine::new().unwrap();
+        let result: String = engine
+            .lua
+            .load(
+                r#"
+                register_hook("test_order", function(ctx)
+                    ctx.order = ctx.order .. "B"
+                end, 200)
+                register_hook("test_order", function(ctx)
+                    ctx.order = ctx.order .. "A"
+                end, 50)
+                register_hook("test_order", function(ctx)
+                    ctx.order = ctx.order .. "C"
+                end, 300)
+                local result = fire_hook("test_order", { order = "" })
+                return result.order
+                "#,
+            )
+            .eval()
+            .unwrap();
+        assert_eq!(result, "ABC");
+    }
+
+    #[test]
+    fn test_hook_cancellation_stops_subsequent_handlers() {
+        let engine = ScriptEngine::new().unwrap();
+        let result: String = engine
+            .lua
+            .load(
+                r#"
+                register_hook("cancel_test", function(ctx)
+                    ctx.log = ctx.log .. "first;"
+                    ctx.__cancelled = true
+                end, 10)
+                register_hook("cancel_test", function(ctx)
+                    ctx.log = ctx.log .. "second;"
+                end, 20)
+                local result = fire_hook("cancel_test", { log = "" })
+                return result.log
+                "#,
+            )
+            .eval()
+            .unwrap();
+        assert_eq!(result, "first;");
+    }
+
+    #[test]
+    fn test_hook_fire_with_no_handlers_returns_context_unchanged() {
+        let engine = ScriptEngine::new().unwrap();
+        let result: i32 = engine
+            .lua
+            .load(
+                r#"
+                local result = fire_hook("no_handlers", { value = 99 })
+                return result.value
+                "#,
+            )
+            .eval()
+            .unwrap();
+        assert_eq!(result, 99);
+    }
+
+    #[test]
+    fn test_hook_handler_returning_nil_preserves_context() {
+        let engine = ScriptEngine::new().unwrap();
+        let result: i32 = engine
+            .lua
+            .load(
+                r#"
+                register_hook("nil_return", function(ctx)
+                    -- modify in place but return nil
+                    ctx.value = ctx.value + 5
+                end)
+                local result = fire_hook("nil_return", { value = 10 })
+                return result.value
+                "#,
+            )
+            .eval()
+            .unwrap();
+        assert_eq!(result, 15);
+    }
+
+    #[test]
+    fn test_hook_handler_returning_new_table_replaces_context() {
+        let engine = ScriptEngine::new().unwrap();
+        let result: i32 = engine
+            .lua
+            .load(
+                r#"
+                register_hook("replace_ctx", function(ctx)
+                    return { value = 999 }
+                end)
+                local result = fire_hook("replace_ctx", { value = 1 })
+                return result.value
+                "#,
+            )
+            .eval()
+            .unwrap();
+        assert_eq!(result, 999);
     }
 }
