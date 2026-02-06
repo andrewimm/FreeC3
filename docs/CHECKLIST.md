@@ -491,7 +491,7 @@ This is a living document. Each task has a checkbox, a short description, accept
 ## Phase 3: Protocol and Game Loop
 
 ### 3.1 — Command and Event types
-- [ ] **Create `oc3_core/src/protocol.rs`**
+- [x] **Create `oc3_core/src/protocol.rs`**
   - `Command` enum (derive `Debug, Clone, Serialize, Deserialize`):
     - `MoveUnit { unit_id: UnitId, destination: TileCoord }`
     - `FortifyUnit { unit_id: UnitId }`
@@ -506,10 +506,10 @@ This is a living document. Each task has a checkbox, a short description, accept
   - `GameError` enum: `NotYourTurn, InvalidUnit, NotEnoughMovement, InvalidTarget, Custom(String)`
   - `CommandResult` struct: `events: Vec<Event>, errors: Vec<GameError>`
   - AC: All types compile, serialize round-trip
-  - Commit: ___
+  - Commit: c184b7e
 
 ### 3.2 — PlayerView
-- [ ] **Create `PlayerView` struct in `protocol.rs`**
+- [x] **Create `PlayerView` struct in `protocol.rs`**
   - `player: PlayerId`
   - `turn: u32`
   - `visible_tiles: Vec<TileSnapshot>` — only tiles with `Visibility::Visible` or `Revealed`
@@ -518,23 +518,23 @@ This is a living document. Each task has a checkbox, a short description, accept
   - `UnitSnapshot`: `id, unit_type_name, owner, position, hp, max_hp, movement, max_movement, fortified`
   - Derive Serialize on all snapshot types
   - AC: Compiles, serializes to JSON
-  - Commit: ___
+  - Commit: c184b7e
 
-- [ ] **Implement `World::build_player_view(player) -> PlayerView`**
+- [x] **Implement `World::build_player_view(player) -> PlayerView`**
   - Iterate all tiles, include those with Revealed or Visible status for this player
   - Iterate alive units, include those on Visible tiles
   - AC: On a 10x10 map with some tiles visible, returns only visible/revealed tiles and units
-  - Commit: ___
+  - Commit: c184b7e
 
-- [ ] **Test PlayerView respects fog of war**
+- [x] **Test PlayerView respects fog of war**
   - Set up: 2 players, player 0 has visibility around (0,0), player 1 has a unit at (9,9)
   - Player 0's view should NOT include player 1's unit
   - Player 0's view should include their own tiles
   - AC: Test passes
-  - Commit: ___
+  - Commit: c184b7e
 
 ### 3.3 — Turn state machine
-- [ ] **Create `oc3_core/src/turn.rs`**
+- [x] **Create `oc3_core/src/turn.rs`**
   - `TurnPhase` enum: `WaitingForPlayer(PlayerId), BetweenTurns`
   - `TurnStateMachine` struct:
     - `phase: TurnPhase`
@@ -545,16 +545,16 @@ This is a living document. Each task has a checkbox, a short description, accept
     - `advance_player() -> TurnTransition` — returns `NextPlayer(PlayerId)` or `NewTurn(u32)`
     - `is_player_turn(player) -> bool`
   - AC: Cycles through players correctly, wraps to new turn
-  - Commit: ___
+  - Commit: c184b7e
 
-- [ ] **Test turn state machine**
+- [x] **Test turn state machine**
   - 3 players: cycles 0 → 1 → 2 → 0 (new turn)
   - `is_player_turn` returns true only for current player
   - AC: All pass
-  - Commit: ___
+  - Commit: c184b7e
 
 ### 3.4 — Engine struct and GameSession
-- [ ] **Create `oc3_core/src/engine.rs`**
+- [x] **Create `oc3_core/src/engine.rs`**
   - `Engine` struct:
     - `world: World` (wrapped in `Rc<RefCell<World>>` for Lua sharing)
     - `scripts: ScriptEngine`
@@ -565,23 +565,23 @@ This is a living document. Each task has a checkbox, a short description, accept
     - Initialize turn state machine with player order
     - Set turn 1, player 0
   - AC: `Engine::new_game()` returns a functional engine with base mod loaded
-  - Commit: ___
+  - Commit: c184b7e
 
-- [ ] **Implement `Engine::submit_command()`**
+- [x] **Implement `Engine::submit_command()`**
   - Validate: is it this player's turn? (return `NotYourTurn` error if not)
   - Dispatch to handler by command variant (implement stubs that return `todo!()` for now, except `EndTurn`)
   - `EndTurn`: advance turn state machine, fire `on_turn_end` and `on_turn_start` hooks, return `TurnStarted` event
   - Log command to event_log
   - AC: Submitting `EndTurn` advances to next player. Submitting command on wrong turn returns error.
-  - Commit: ___
+  - Commit: c184b7e
 
-- [ ] **Implement `Engine::player_view()`**
+- [x] **Implement `Engine::player_view()`**
   - Delegates to `World::build_player_view()`
   - AC: Returns a valid `PlayerView` for the given player
-  - Commit: ___
+  - Commit: c184b7e
 
 ### 3.5 — Movement execution
-- [ ] **Implement movement command handler in engine**
+- [x] **Implement movement command handler in engine**
   - Validate: unit exists, player owns it, unit has movement > 0
   - Validate: destination is adjacent to unit's current position
   - Call Lua hook `on_calculate_movement_cost` with context: `{unit_id, from_x, from_y, to_x, to_y, terrain, road_level}`
@@ -593,22 +593,22 @@ This is a living document. Each task has a checkbox, a short description, accept
   - If not enough movement: return `MoveBlocked` event
   - AC: Unit at (5,5) with 1 movement can move to (5,6) on grassland, cannot move to (5,7)
   - Depends on: 2.2 (hooks), 1.4 (visibility)
-  - Commit: ___
+  - Commit: 32d767c
 
-- [ ] **Write `mods/base/movement.lua`**
+- [x] **Write `mods/base/movement.lua`**
   - Register `on_calculate_movement_cost` hook
   - Define costs: grassland=1, plains=1, hill=2, forest=2, desert=1, tundra=1, jungle=2
   - Mountain=impassable (set `ctx.cost = -1` or `ctx.blocked = true`)
   - Ocean=impassable for land units
   - Roads: cost = 1/3 (or 0.33)
   - AC: File loads without error
-  - Commit: ___
+  - Commit: 32d767c
 
-- [ ] **Update `mods/base/mod.lua` to require movement.lua**
+- [x] **Update `mods/base/mod.lua` to require movement.lua**
   - AC: Movement costs are active after loading base mod
-  - Commit: ___
+  - Commit: 32d767c
 
-- [ ] **Write movement tests**
+- [x] **Write movement tests**
   - Test: move warrior on grassland, costs 1 movement
   - Test: move warrior onto hill, costs 2 movement
   - Test: attempt move onto mountain, blocked
@@ -617,78 +617,78 @@ This is a living document. Each task has a checkbox, a short description, accept
   - Test: moving updates position in UnitStore
   - Test: moving updates fog of war (tiles around new position become Visible)
   - AC: All pass
-  - Commit: ___
+  - Commit: 32d767c
 
 ### 3.6 — Sight range and fog of war update
-- [ ] **Implement sight range calculation**
+- [x] **Implement sight range calculation**
   - `World::update_visibility(player: PlayerId)` — recalculates from scratch based on unit positions
   - Default sight range: 1 tile (adjacent tiles visible). Hills give +1 sight range bonus.
   - All tiles currently `Visible` are set to `Revealed` first, then recalculated from unit positions
   - AC: A unit at (5,5) makes tiles (4,4) through (6,6) visible
-  - Commit: ___
+  - Commit: 32d767c
 
-- [ ] **Test fog of war updates**
+- [x] **Test fog of war updates**
   - Move a unit, verify new tiles become Visible, old tiles become Revealed (not Unseen)
   - Two units for same player — visibility is the union
   - Destroy a unit — previously visible tiles downgrade to Revealed on next recalc
   - AC: All pass
-  - Commit: ___
+  - Commit: 32d767c
 
 ### 3.7 — Turn lifecycle hooks
-- [ ] **Wire up turn start/end hooks**
+- [x] **Wire up turn start/end hooks**
   - On `EndTurn` → fire `on_turn_end` with `{player_id}`
   - On new player's turn starting → fire `on_turn_start` with `{player_id, turn}`
   - On each unit belonging to the new current player → fire `on_turn_start_unit` with `{unit_id, player_id}`
   - AC: Hooks fire in correct order
-  - Commit: ___
+  - Commit: 32d767c
 
-- [ ] **Write `mods/base/turn.lua`**
+- [x] **Write `mods/base/turn.lua`**
   - Register `on_turn_start_unit` hook:
     - Reset `movement` to `max_movement`
     - Reset `has_moved` to false
   - AC: After EndTurn cycle, unit's movement is reset
-  - Commit: ___
+  - Commit: 32d767c
 
-- [ ] **Update `mods/base/mod.lua` to require turn.lua**
+- [x] **Update `mods/base/mod.lua` to require turn.lua**
   - AC: Turn hooks are active
-  - Commit: ___
+  - Commit: 32d767c
 
-- [ ] **Test turn lifecycle**
+- [x] **Test turn lifecycle**
   - Player 0 moves a warrior (movement goes from 1 to 0)
   - Player 0 ends turn, player 1 ends turn
   - Player 0's warrior now has movement = 1 again
   - AC: Test passes
-  - Commit: ___
+  - Commit: 32d767c
 
 ### 3.8 — Fortify command
-- [ ] **Implement fortify command handler**
+- [x] **Implement fortify command handler**
   - Validate: unit exists, player owns it
   - Set `fortified = true` on the unit
   - Fire `on_unit_fortified` hook
   - Return `UnitFortified` event
   - AC: Unit becomes fortified
-  - Commit: ___
+  - Commit: c184b7e
 
 ### 3.9 — Deterministic replay
-- [ ] **Implement `GameLog` struct**
+- [x] **Implement `GameLog` struct**
   - `seed: u64`
   - `game_config: GameConfig`
   - `commands: Vec<(u32, PlayerId, Command)>` — (turn, player, cmd)
   - `GameLog::replay() -> Engine` — recreates engine from config+seed and replays all commands
   - The engine should append to the log on every `submit_command` call
   - AC: Play 10 turns, save log, replay, final world states are identical
-  - Commit: ___
+  - Commit: b8404cd
 
-- [ ] **Test deterministic replay**
+- [x] **Test deterministic replay**
   - Play a game with 2 players, ~20 commands (moves, fortify, end turns)
   - Serialize the world state (or a hash of it)
   - Replay from the log
   - Assert world state matches exactly
   - AC: Test passes. States are byte-identical.
-  - Commit: ___
+  - Commit: b8404cd
 
 ### 3.10 — Integration test: programmatic game
-- [ ] **Write `oc3_core/tests/game_integration.rs`**
+- [x] **Write `oc3_core/tests/game_integration.rs`**
   - Create engine with 10x10 grassland map, 2 players
   - Spawn warrior for player 0 at (0,0)
   - Spawn warrior for player 1 at (9,9)
@@ -699,16 +699,16 @@ This is a living document. Each task has a checkbox, a short description, accept
   - Player 0: verify movement reset to 1
   - Player 0: move to (2,0) — now works
   - AC: All assertions pass. This is the "we have a game engine" test.
-  - Commit: ___
+  - Commit: b8404cd
 
 ### Phase 3 Exit Criteria
-- [ ] All Phase 0–3 tests pass
-- [ ] Can play through turns programmatically via `submit_command`
-- [ ] Movement costs are computed via Lua
-- [ ] Fog of war updates on movement
-- [ ] Turn lifecycle resets unit state via Lua hooks
-- [ ] Deterministic replay produces identical game state
-- [ ] `cargo clippy --workspace -- -D warnings` clean
+- [x] All Phase 0–3 tests pass
+- [x] Can play through turns programmatically via `submit_command`
+- [x] Movement costs are computed via Lua
+- [x] Fog of war updates on movement
+- [x] Turn lifecycle resets unit state via Lua hooks
+- [x] Deterministic replay produces identical game state
+- [x] `cargo clippy --workspace -- -D warnings` clean
 
 ---
 
