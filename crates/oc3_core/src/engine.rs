@@ -4,7 +4,7 @@ use std::rc::Rc;
 
 use serde::{Deserialize, Serialize};
 
-use crate::protocol::{Command, CommandResult, Event, GameError, PlayerView};
+use crate::protocol::{AvailableCommand, Command, CommandResult, Event, GameError, PlayerView};
 use crate::scripting::ScriptEngine;
 use crate::turn::{TurnStateMachine, TurnTransition};
 use crate::types::PlayerId;
@@ -159,6 +159,74 @@ impl Engine {
     /// Returns a reference to the script engine.
     pub fn scripts(&self) -> &ScriptEngine {
         &self.scripts
+    }
+
+    /// Returns the list of available commands for the given player.
+    pub fn available_commands(&self, player: PlayerId) -> Vec<AvailableCommand> {
+        let world = self.world.borrow();
+        let mut commands = Vec::new();
+
+        for (uid, idx) in world.units.iter_alive() {
+            if world.units.owner[idx] != player {
+                continue;
+            }
+
+            let movement = world.units.movement[idx];
+            if movement <= 0 {
+                continue;
+            }
+
+            let pos = world.units.position[idx];
+
+            // Move destinations: adjacent passable tiles
+            let neighbors = world.tiles.neighbors(pos.x, pos.y);
+            let mut valid_dests = Vec::new();
+            for dest in &neighbors {
+                let tile_idx = world.tiles.idx(dest.x, dest.y);
+                let terrain = world.tiles.terrain[tile_idx];
+                if !matches!(terrain, crate::tile::Terrain::Ocean | crate::tile::Terrain::Mountain) {
+                    valid_dests.push(*dest);
+                }
+            }
+            if !valid_dests.is_empty() {
+                commands.push(AvailableCommand::Move {
+                    unit_id: uid,
+                    valid_destinations: valid_dests,
+                });
+            }
+
+            // Attack targets: adjacent enemy units on visible tiles
+            let mut targets = Vec::new();
+            for (other_uid, other_idx) in world.units.iter_alive() {
+                if world.units.owner[other_idx] == player {
+                    continue;
+                }
+                let other_pos = world.units.position[other_idx];
+                if neighbors.contains(&other_pos) {
+                    // Check visibility
+                    let vis = world.tiles.get_visibility(player, other_pos.x, other_pos.y);
+                    if vis == crate::tile::Visibility::Visible {
+                        targets.push(other_uid);
+                    }
+                }
+            }
+            if !targets.is_empty() {
+                commands.push(AvailableCommand::Attack {
+                    unit_id: uid,
+                    targets,
+                });
+            }
+
+            // Fortify: if not already fortified
+            if !world.units.fortified[idx] {
+                commands.push(AvailableCommand::Fortify { unit_id: uid });
+            }
+        }
+
+        // EndTurn is always available
+        commands.push(AvailableCommand::EndTurn);
+
+        commands
     }
 
     /// Submits a command on behalf of a player.
@@ -2133,5 +2201,118 @@ mod tests {
         assert_eq!(back.world.width, 40);
         assert_eq!(back.units_per_player.len(), 2);
         assert_eq!(back.max_turns, Some(500));
+    }
+
+    // ── Available commands tests (Phase 5.5) ────────────────────────
+
+    #[test]
+    fn test_available_commands_end_turn_always_present() {
+        let engine = Engine::new_game(&test_config()).unwrap();
+        let cmds = engine.available_commands(PlayerId(0));
+        assert!(
+            cmds.iter()
+                .any(|c| matches!(c, AvailableCommand::EndTurn)),
+            "EndTurn should always be available"
+        );
+    }
+
+    #[test]
+    fn test_available_commands_unit_with_no_movement() {
+        let engine = Engine::new_game(&test_config()).unwrap();
+        let uid = spawn_warrior(&engine, PlayerId(0), TileCoord { x: 5, y: 5 });
+        {
+            let mut world = engine.world.borrow_mut();
+            let idx = world.units.get(uid).unwrap();
+            world.units.movement[idx] = 0;
+        }
+        let cmds = engine.available_commands(PlayerId(0));
+        // Should not have Move, Attack, or Fortify for this unit
+        assert!(
+            !cmds.iter().any(|c| match c {
+                AvailableCommand::Move { unit_id, .. } => *unit_id == uid,
+                AvailableCommand::Attack { unit_id, .. } => *unit_id == uid,
+                AvailableCommand::Fortify { unit_id } => *unit_id == uid,
+                _ => false,
+            }),
+            "unit with 0 movement should have no commands"
+        );
+    }
+
+    #[test]
+    fn test_available_commands_unit_surrounded_by_ocean() {
+        let mut engine = Engine::new_game(&test_config()).unwrap();
+        let uid = spawn_warrior(&engine, PlayerId(0), TileCoord { x: 5, y: 5 });
+        // Set all neighbors to ocean
+        {
+            let mut world = engine.world.borrow_mut();
+            for dest in world.tiles.neighbors(5, 5).clone() {
+                let idx = world.tiles.idx(dest.x, dest.y);
+                world.tiles.terrain[idx] = crate::tile::Terrain::Ocean;
+            }
+        }
+        // Init visibility
+        engine.update_visibility(PlayerId(0));
+        let cmds = engine.available_commands(PlayerId(0));
+        // Should not have Move destinations
+        assert!(
+            !cmds.iter().any(|c| matches!(c, AvailableCommand::Move { unit_id, .. } if *unit_id == uid)),
+            "unit surrounded by ocean should have no move destinations"
+        );
+    }
+
+    #[test]
+    fn test_available_commands_attack_adjacent_enemy() {
+        let engine = Engine::new_game(&test_config()).unwrap();
+        let uid = spawn_warrior(&engine, PlayerId(0), TileCoord { x: 5, y: 5 });
+        let enemy = spawn_warrior(&engine, PlayerId(1), TileCoord { x: 5, y: 6 });
+        // Make enemy visible
+        {
+            let mut world = engine.world.borrow_mut();
+            world
+                .tiles
+                .set_visibility(PlayerId(0), 5, 6, crate::tile::Visibility::Visible);
+        }
+        let cmds = engine.available_commands(PlayerId(0));
+        let has_attack = cmds.iter().any(|c| match c {
+            AvailableCommand::Attack { unit_id, targets } => {
+                *unit_id == uid && targets.contains(&enemy)
+            }
+            _ => false,
+        });
+        assert!(has_attack, "should have attack command for adjacent enemy");
+    }
+
+    #[test]
+    fn test_available_commands_no_fortify_when_already_fortified() {
+        let engine = Engine::new_game(&test_config()).unwrap();
+        let uid = spawn_warrior(&engine, PlayerId(0), TileCoord { x: 5, y: 5 });
+        {
+            let mut world = engine.world.borrow_mut();
+            let idx = world.units.get(uid).unwrap();
+            world.units.fortified[idx] = true;
+        }
+        let cmds = engine.available_commands(PlayerId(0));
+        assert!(
+            !cmds.iter().any(|c| matches!(c, AvailableCommand::Fortify { unit_id } if *unit_id == uid)),
+            "already fortified unit should not have Fortify command"
+        );
+    }
+
+    #[test]
+    fn test_available_commands_no_other_player_units() {
+        let engine = Engine::new_game(&test_config()).unwrap();
+        let _uid0 = spawn_warrior(&engine, PlayerId(0), TileCoord { x: 5, y: 5 });
+        let uid1 = spawn_warrior(&engine, PlayerId(1), TileCoord { x: 7, y: 7 });
+        let cmds = engine.available_commands(PlayerId(0));
+        // Should not include any commands for player 1's unit
+        assert!(
+            !cmds.iter().any(|c| match c {
+                AvailableCommand::Move { unit_id, .. } => *unit_id == uid1,
+                AvailableCommand::Attack { unit_id, .. } => *unit_id == uid1,
+                AvailableCommand::Fortify { unit_id } => *unit_id == uid1,
+                _ => false,
+            }),
+            "should not include commands for other player's units"
+        );
     }
 }

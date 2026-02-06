@@ -131,6 +131,23 @@ impl CommandResult {
     }
 }
 
+/// A command that is currently available for a player to execute.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub enum AvailableCommand {
+    Move {
+        unit_id: UnitId,
+        valid_destinations: Vec<TileCoord>,
+    },
+    Attack {
+        unit_id: UnitId,
+        targets: Vec<UnitId>,
+    },
+    Fortify {
+        unit_id: UnitId,
+    },
+    EndTurn,
+}
+
 /// Snapshot of a single tile as seen by a player.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TileSnapshot {
