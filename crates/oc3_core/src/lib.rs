@@ -1,5 +1,6 @@
 pub mod dynamic;
 pub mod id;
+pub mod scripting;
 pub mod tile;
 pub mod types;
 pub mod unit;
