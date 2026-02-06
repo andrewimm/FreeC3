@@ -19,6 +19,8 @@ fn game_config() -> GameConfig {
             seed: 42,
         },
         mod_paths: vec!["base".to_string()],
+        units_per_player: vec![],
+        max_turns: None,
     }
 }
 

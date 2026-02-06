@@ -16,6 +16,8 @@ fn main() {
             seed: 42,
         },
         mod_paths: vec!["base".to_string()],
+        units_per_player: vec![],
+        max_turns: None,
     };
 
     let mut engine = Engine::new_game(&config).unwrap();

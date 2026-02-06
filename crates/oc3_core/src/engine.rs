@@ -15,6 +15,12 @@ use crate::world::{World, WorldConfig};
 pub struct GameConfig {
     pub world: WorldConfig,
     pub mod_paths: Vec<String>,
+    /// Unit type names each player starts with. Default: empty (no auto-spawn).
+    #[serde(default)]
+    pub units_per_player: Vec<String>,
+    /// Maximum turns before game ends. None = no limit.
+    #[serde(default)]
+    pub max_turns: Option<u32>,
 }
 
 /// The main game engine. Owns the world, script engine, and turn state.
@@ -27,11 +33,12 @@ pub struct Engine {
 
 impl Engine {
     /// Creates a new game from the given configuration.
-    /// Initializes the world, script engine, all Lua APIs, and loads mods.
+    /// Initializes the world, script engine, all Lua APIs, loads mods,
+    /// spawns starting units, initializes fog of war, and fires on_game_start.
     pub fn new_game(config: &GameConfig) -> Result<Self, mlua::Error> {
         let world = World::new(&config.world);
         let player_order: Vec<PlayerId> = world.players.iter().map(|p| p.id).collect();
-        let turn_state = TurnStateMachine::new(player_order);
+        let turn_state = TurnStateMachine::new(player_order.clone());
 
         let world = Rc::new(RefCell::new(world));
 
@@ -55,12 +62,48 @@ impl Engine {
             }
         }
 
-        Ok(Engine {
+        let engine = Engine {
             world,
             scripts,
             turn_state,
             event_log: Vec::new(),
-        })
+        };
+
+        // Spawn starting units if configured
+        if !config.units_per_player.is_empty() {
+            let starting_positions = {
+                let w = engine.world.borrow();
+                let mut rng = w.rng.clone();
+                let positions =
+                    crate::mapgen::compute_starting_positions(&w.tiles, config.world.num_players, &mut rng);
+                drop(w);
+                // Update the rng state in the world
+                engine.world.borrow_mut().rng = rng;
+                positions
+            };
+
+            for (i, player_id) in player_order.iter().enumerate() {
+                let pos = starting_positions[i];
+                let mut w = engine.world.borrow_mut();
+                for unit_name in &config.units_per_player {
+                    if let Some(ut) = w.unit_types.get_by_name(unit_name) {
+                        let type_id = ut.id;
+                        let template = ut.clone();
+                        w.units.spawn(type_id, *player_id, pos, &template);
+                    }
+                }
+            }
+
+            // Initialize fog of war for each player
+            for player_id in &player_order {
+                engine.update_visibility(*player_id);
+            }
+        }
+
+        // Fire on_game_start hook
+        engine.fire_hook_simple("on_game_start", &[]);
+
+        Ok(engine)
     }
 
     /// Returns the current player whose turn it is.
@@ -71,6 +114,30 @@ impl Engine {
     /// Returns the current turn number.
     pub fn current_turn(&self) -> u32 {
         self.turn_state.turn_number
+    }
+
+    /// Returns whether a player is still alive.
+    pub fn is_player_alive(&self, player: PlayerId) -> bool {
+        let world = self.world.borrow();
+        world
+            .players
+            .get(player.0 as usize)
+            .is_some_and(|p| p.alive)
+    }
+
+    /// Returns the winner if the game is over, or None if still in progress.
+    pub fn is_game_over(&self) -> Option<PlayerId> {
+        let world = self.world.borrow();
+        let alive: Vec<PlayerId> = world
+            .players
+            .iter()
+            .filter(|p| p.alive)
+            .map(|p| p.id)
+            .collect();
+        if alive.len() == 1 {
+            return Some(alive[0]);
+        }
+        None
     }
 
     /// Builds the player view for the given player (fog-of-war filtered).
@@ -776,6 +843,8 @@ mod tests {
                 seed: 42,
             },
             mod_paths: vec!["base".to_string()],
+            units_per_player: vec![],
+            max_turns: None,
         }
     }
 
@@ -789,6 +858,8 @@ mod tests {
                 seed: 42,
             },
             mod_paths: vec![],
+            units_per_player: vec![],
+            max_turns: None,
         }
     }
 
@@ -1547,16 +1618,7 @@ mod tests {
     fn test_combat_attacker_moves_to_defender_tile_on_win() {
         // Use a seed where we know the outcome. We'll try and verify the
         // winner occupies the defender's former tile.
-        let config = GameConfig {
-            world: WorldConfig {
-                width: 10,
-                height: 10,
-                wrap_x: true,
-                num_players: 2,
-                seed: 42,
-            },
-            mod_paths: vec!["base".to_string()],
-        };
+        let config = test_config();
         let mut engine = Engine::new_game(&config).unwrap();
         let attacker = spawn_warrior(&engine, PlayerId(0), TileCoord { x: 5, y: 5 });
         let defender = spawn_warrior(&engine, PlayerId(1), TileCoord { x: 5, y: 6 });
@@ -1592,6 +1654,8 @@ mod tests {
                     seed,
                 },
                 mod_paths: vec!["base".to_string()],
+                units_per_player: vec![],
+                max_turns: None,
             };
             let mut engine = Engine::new_game(&config).unwrap();
             // Set defender tile to Hill
@@ -1631,6 +1695,8 @@ mod tests {
                     seed,
                 },
                 mod_paths: vec!["base".to_string()],
+                units_per_player: vec![],
+                max_turns: None,
             };
             let mut engine = Engine::new_game(&config).unwrap();
             let attacker = spawn_warrior(&engine, PlayerId(0), TileCoord { x: 5, y: 5 });
@@ -1671,6 +1737,8 @@ mod tests {
                     seed,
                 },
                 mod_paths: vec!["base".to_string()],
+                units_per_player: vec![],
+                max_turns: None,
             };
             let mut engine = Engine::new_game(&config).unwrap();
 
@@ -1937,5 +2005,127 @@ mod tests {
                 "attacker movement should be 0 after combat"
             );
         }
+    }
+
+    // ── Game setup tests (Phase 5.1) ────────────────────────────────
+
+    #[test]
+    fn test_game_setup_spawns_starting_units() {
+        let config = GameConfig {
+            world: WorldConfig {
+                width: 20,
+                height: 20,
+                wrap_x: true,
+                num_players: 2,
+                seed: 42,
+            },
+            mod_paths: vec!["base".to_string()],
+            units_per_player: vec!["warrior".to_string(), "warrior".to_string()],
+            max_turns: None,
+        };
+        let engine = Engine::new_game(&config).unwrap();
+        let world = engine.world.borrow();
+
+        // Each player should have 2 warriors
+        let p0_units: Vec<_> = world
+            .units
+            .iter_alive()
+            .filter(|&(_, idx)| world.units.owner[idx] == PlayerId(0))
+            .collect();
+        let p1_units: Vec<_> = world
+            .units
+            .iter_alive()
+            .filter(|&(_, idx)| world.units.owner[idx] == PlayerId(1))
+            .collect();
+        assert_eq!(p0_units.len(), 2, "player 0 should have 2 units");
+        assert_eq!(p1_units.len(), 2, "player 1 should have 2 units");
+    }
+
+    #[test]
+    fn test_game_setup_units_on_valid_positions() {
+        let config = GameConfig {
+            world: WorldConfig {
+                width: 20,
+                height: 20,
+                wrap_x: true,
+                num_players: 2,
+                seed: 42,
+            },
+            mod_paths: vec!["base".to_string()],
+            units_per_player: vec!["warrior".to_string()],
+            max_turns: None,
+        };
+        let engine = Engine::new_game(&config).unwrap();
+        let world = engine.world.borrow();
+
+        for (_, idx) in world.units.iter_alive() {
+            let pos = world.units.position[idx];
+            assert!(
+                world.tiles.in_bounds(pos.x, pos.y),
+                "unit should be at valid position"
+            );
+            let tile_idx = world.tiles.idx(pos.x, pos.y);
+            assert!(
+                !matches!(
+                    world.tiles.terrain[tile_idx],
+                    crate::tile::Terrain::Ocean | crate::tile::Terrain::Mountain
+                ),
+                "unit should be on land tile"
+            );
+        }
+    }
+
+    #[test]
+    fn test_game_setup_fog_initialized() {
+        let config = GameConfig {
+            world: WorldConfig {
+                width: 20,
+                height: 20,
+                wrap_x: true,
+                num_players: 2,
+                seed: 42,
+            },
+            mod_paths: vec!["base".to_string()],
+            units_per_player: vec!["warrior".to_string()],
+            max_turns: None,
+        };
+        let engine = Engine::new_game(&config).unwrap();
+        let world = engine.world.borrow();
+
+        // Each player should have some visible tiles around their starting position
+        for player_idx in 0..2u8 {
+            let player = PlayerId(player_idx);
+            let visible_count: usize = (0..world.tiles.height)
+                .flat_map(|y| (0..world.tiles.width).map(move |x| (x, y)))
+                .filter(|&(x, y)| {
+                    world.tiles.get_visibility(player, x, y) == crate::tile::Visibility::Visible
+                })
+                .count();
+            assert!(
+                visible_count > 0,
+                "player {player_idx} should see some tiles around their starting position"
+            );
+        }
+    }
+
+    #[test]
+    fn test_game_config_serialization_roundtrip() {
+        let config = GameConfig {
+            world: WorldConfig {
+                width: 40,
+                height: 25,
+                wrap_x: true,
+                num_players: 2,
+                seed: 42,
+            },
+            mod_paths: vec!["base".to_string()],
+            units_per_player: vec!["warrior".to_string(), "warrior".to_string()],
+            max_turns: Some(500),
+        };
+        let json = serde_json::to_string(&config).unwrap();
+        let back: GameConfig = serde_json::from_str(&json).unwrap();
+        assert_eq!(back.world.width, 40);
+        assert_eq!(back.units_per_player.len(), 2);
+        assert_eq!(back.max_turns, Some(500));
     }
 }
