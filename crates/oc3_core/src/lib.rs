@@ -1,4 +1,11 @@
-/// OpenC3 core engine — headless game logic with no I/O dependencies.
+pub mod dynamic;
+pub mod id;
+pub mod tile;
+pub mod types;
+pub mod unit;
+pub mod unit_type;
+pub mod world;
+
 pub fn version() -> &'static str {
     env!("CARGO_PKG_VERSION")
 }

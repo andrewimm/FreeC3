@@ -14,36 +14,36 @@ This is a living document. Each task has a checkbox, a short description, accept
 ## Phase 0: Project Scaffolding
 
 ### 0.1 — Create workspace and crate structure
-- [ ] **Create root `Cargo.toml` with workspace members**
+- [x] **Create root `Cargo.toml` with workspace members**
   - Workspace members: `crates/oc3_core`, `crates/oc3_headless`, `crates/oc3_desktop`
   - AC: `cargo check --workspace` succeeds with empty crates
-  - Commit: ___
+  - Commit: ccd3173
 
-- [ ] **Create `oc3_core` crate as a library**
+- [x] **Create `oc3_core` crate as a library**
   - `crates/oc3_core/Cargo.toml` with `[lib]`
   - `crates/oc3_core/src/lib.rs` with a placeholder public function
   - AC: `cargo test -p oc3_core` passes (even if no tests yet)
-  - Commit: ___
+  - Commit: ccd3173
 
-- [ ] **Create `oc3_headless` crate as a binary**
+- [x] **Create `oc3_headless` crate as a binary**
   - `crates/oc3_headless/Cargo.toml` depends on `oc3_core`
   - `crates/oc3_headless/src/main.rs` with `fn main()` that prints a message
   - AC: `cargo run -p oc3_headless` prints the message
-  - Commit: ___
+  - Commit: ccd3173
 
-- [ ] **Create `oc3_desktop` crate as a binary (empty shell)**
+- [x] **Create `oc3_desktop` crate as a binary (empty shell)**
   - `crates/oc3_desktop/Cargo.toml` depends on `oc3_core`
   - `crates/oc3_desktop/src/main.rs` with `fn main() { todo!("desktop client") }`
   - AC: `cargo check -p oc3_desktop` succeeds (does not need to run)
-  - Commit: ___
+  - Commit: ccd3173
 
-- [ ] **Create `mods/base/` directory with placeholder `mod.lua`**
+- [x] **Create `mods/base/` directory with placeholder `mod.lua`**
   - `mods/base/mod.lua` containing: `Mod = { name = "Civ3 Base Rules", version = "0.1.0" }`
   - AC: File exists and is valid Lua (syntax only, no runtime test yet)
-  - Commit: ___
+  - Commit: ccd3173
 
 ### 0.2 — Pin dependencies
-- [ ] **Add core dependencies to `oc3_core/Cargo.toml`**
+- [x] **Add core dependencies to `oc3_core/Cargo.toml`**
   - `mlua = { version = "0.10", features = ["lua54", "serialize"] }`
   - `serde = { version = "1", features = ["derive"] }`
   - `serde_json = "1"`
@@ -51,49 +51,49 @@ This is a living document. Each task has a checkbox, a short description, accept
   - `rand_chacha = "0.3"`
   - Dev dependency: `insta = "1"`
   - AC: `cargo check -p oc3_core` succeeds with all dependencies resolving
-  - Commit: ___
+  - Commit: ccd3173
 
-- [ ] **Verify no platform-specific dependencies in `oc3_core`**
+- [x] **Verify no platform-specific dependencies in `oc3_core`**
   - Manually review `Cargo.toml` — no `winit`, `wgpu`, `tokio`, or any I/O crate
   - AC: `oc3_core/Cargo.toml` contains only the dependencies listed above
-  - Commit: ___ (can be same as above)
+  - Commit: ccd3173
 
 ### 0.3 — CI setup
-- [ ] **Create GitHub Actions workflow `.github/workflows/ci.yml`**
+- [x] **Create GitHub Actions workflow `.github/workflows/ci.yml`**
   - Jobs: `cargo fmt --check`, `cargo clippy --workspace -- -D warnings`, `cargo test --workspace`
   - Runs on: push to `main`, all pull requests
   - AC: Workflow file is valid YAML, runs successfully on push
-  - Commit: ___
+  - Commit: ccd3173
 
 ### 0.4 — Project files
-- [ ] **Add `LICENSE` file**
+- [x] **Add `LICENSE` file**
   - Choose MIT, Apache-2.0, or GPL-3.0. Place at repo root.
   - AC: File exists
-  - Commit: ___
+  - Commit: ccd3173
 
-- [ ] **Add root `README.md`**
+- [x] **Add root `README.md`**
   - Project name, one-paragraph description, license badge, build instructions
   - AC: File exists, `cargo test --workspace` command is documented
-  - Commit: ___
+  - Commit: ccd3173
 
-- [ ] **Add `.gitignore`**
+- [x] **Add `.gitignore`**
   - Include: `target/`, `*.swp`, `.DS_Store`, `*.log`
   - AC: `cargo build` artifacts are not tracked
-  - Commit: ___
+  - Commit: ccd3173
 
 ### Phase 0 Exit Criteria
-- [ ] `cargo fmt --check` passes
-- [ ] `cargo clippy --workspace -- -D warnings` passes
-- [ ] `cargo test --workspace` passes
-- [ ] `cargo run -p oc3_headless` produces output
-- [ ] Directory structure matches the architecture diagram in the implementation plan
+- [x] `cargo fmt --check` passes
+- [x] `cargo clippy --workspace -- -D warnings` passes
+- [x] `cargo test --workspace` passes
+- [x] `cargo run -p oc3_headless` produces output
+- [x] Directory structure matches the architecture diagram in the implementation plan
 
 ---
 
 ## Phase 1: Core Data Layer
 
 ### 1.1 — Generational index
-- [ ] **Create `oc3_core/src/id.rs`**
+- [x] **Create `oc3_core/src/id.rs`**
   - Define `GenId` struct with `index: u32` and `generation: u32`
   - Derive: `Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize`
   - Define `GenId::INVALID` const
@@ -102,7 +102,7 @@ This is a living document. Each task has a checkbox, a short description, accept
   - AC: Compiles. Types are public and usable from other modules.
   - Commit: ___
 
-- [ ] **Write GenId unit tests**
+- [x] **Write GenId unit tests**
   - Test: two GenIds with same index but different generation are not equal
   - Test: `GenId::INVALID` is a known sentinel value
   - Test: GenId serializes to JSON and back correctly
@@ -110,7 +110,7 @@ This is a living document. Each task has a checkbox, a short description, accept
   - Commit: ___
 
 ### 1.2 — Common types
-- [ ] **Create `oc3_core/src/types.rs`**
+- [x] **Create `oc3_core/src/types.rs`**
   - `PlayerId` — newtype wrapper around `u8` (max 32 players is plenty)
   - `TileCoord` — struct with `x: u32, y: u32`, derive `Copy, Eq, Hash, Serialize`
   - `UnitTypeId` — newtype wrapper around `u16`
@@ -120,7 +120,7 @@ This is a living document. Each task has a checkbox, a short description, accept
   - Commit: ___
 
 ### 1.3 — Tile storage
-- [ ] **Create `oc3_core/src/tile.rs` with `Terrain` enum and `TileStore` struct**
+- [x] **Create `oc3_core/src/tile.rs` with `Terrain` enum and `TileStore` struct**
   - `Terrain` enum: `Grassland, Plains, Desert, Tundra, Ocean, Coast, Mountain, Hill, Forest, Jungle`
   - `#[repr(u8)]`, derive `Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize`
   - `TileStore` struct with fields:
@@ -138,7 +138,7 @@ This is a living document. Each task has a checkbox, a short description, accept
   - AC: Compiles, `new()` creates correctly sized vectors
   - Commit: ___
 
-- [ ] **Implement `TileStore::neighbors()`**
+- [x] **Implement `TileStore::neighbors()`**
   - Returns a `SmallVec<[TileCoord; 8]>` or `ArrayVec` of valid adjacent tiles
   - Respects `wrap_x` for horizontal wrapping
   - Clamps or excludes out-of-bounds y coordinates
@@ -146,7 +146,7 @@ This is a living document. Each task has a checkbox, a short description, accept
   - AC: Neighbors of (0,0) on a 10x10 non-wrapping map returns 3 tiles. Corner/edge cases tested.
   - Commit: ___
 
-- [ ] **Write TileStore tests**
+- [x] **Write TileStore tests**
   - Test: `idx()` and `coords()` are inverses for all valid coordinates
   - Test: `idx()` wraps x correctly when `wrap_x = true`
   - Test: neighbors at corners, edges, and center of map
@@ -156,7 +156,7 @@ This is a living document. Each task has a checkbox, a short description, accept
   - Commit: ___
 
 ### 1.4 — Fog of war storage
-- [ ] **Add visibility to `TileStore`**
+- [x] **Add visibility to `TileStore`**
   - `Visibility` enum: `Unseen, Revealed, Visible` — `#[repr(u8)]`, derive Copy
   - Add field `visibility: Vec<Visibility>` — length = `num_players * width * height`
   - `TileStore::vis_idx(player: PlayerId, x, y) -> usize`
@@ -165,7 +165,7 @@ This is a living document. Each task has a checkbox, a short description, accept
   - AC: Can set and read visibility per player per tile
   - Commit: ___
 
-- [ ] **Write visibility tests**
+- [x] **Write visibility tests**
   - Test: default visibility is `Unseen` for all tiles for all players
   - Test: setting visibility for player 0 does not affect player 1
   - Test: visibility round-trips through serialization
@@ -173,7 +173,7 @@ This is a living document. Each task has a checkbox, a short description, accept
   - Commit: ___
 
 ### 1.5 — Dynamic columns
-- [ ] **Create `oc3_core/src/dynamic.rs`**
+- [x] **Create `oc3_core/src/dynamic.rs`**
   - `AttrValue` enum: `Int(i32), Float(f32), Bool(bool), Str(String)`
   - `ColType` enum: `Int, Float, Bool`
   - `DynamicColumns` struct with:
@@ -190,7 +190,7 @@ This is a living document. Each task has a checkbox, a short description, accept
   - AC: Compiles, all methods work
   - Commit: ___
 
-- [ ] **Write DynamicColumns tests**
+- [x] **Write DynamicColumns tests**
   - Test: register an int column, set value, read it back
   - Test: register multiple columns of different types
   - Test: `grow()` fills new entries with defaults
@@ -201,7 +201,7 @@ This is a living document. Each task has a checkbox, a short description, accept
   - Commit: ___
 
 ### 1.6 — Unit type registry
-- [ ] **Create `oc3_core/src/unit_type.rs`**
+- [x] **Create `oc3_core/src/unit_type.rs`**
   - `UnitType` struct: `id: UnitTypeId, name: String, attack: i32, defense: i32, movement: i32, max_hp: i32, cost: i32, category: String, traits: Vec<String>, replaces: Option<UnitTypeId>, requires_civ: Option<String>`
   - Derive `Debug, Clone, Serialize, Deserialize`
   - `UnitTypeRegistry` struct:
@@ -211,7 +211,7 @@ This is a living document. Each task has a checkbox, a short description, accept
   - AC: Register a type, look it up by name and by ID
   - Commit: ___
 
-- [ ] **Write UnitTypeRegistry tests**
+- [x] **Write UnitTypeRegistry tests**
   - Test: register "warrior", look up by name, verify fields
   - Test: register two types, both are retrievable
   - Test: look up nonexistent name returns None
@@ -219,7 +219,7 @@ This is a living document. Each task has a checkbox, a short description, accept
   - Commit: ___
 
 ### 1.7 — Unit storage (SoA)
-- [ ] **Create `oc3_core/src/unit.rs` with `UnitStore`**
+- [x] **Create `oc3_core/src/unit.rs` with `UnitStore`**
   - Fields:
     - Bookkeeping: `generation: Vec<u32>`, `alive: Vec<bool>`, `free_list: Vec<u32>`, `count: usize`
     - Identity: `unit_type: Vec<UnitTypeId>`, `owner: Vec<PlayerId>`
@@ -232,7 +232,7 @@ This is a living document. Each task has a checkbox, a short description, accept
   - AC: Compiles, empty store has count 0
   - Commit: ___
 
-- [ ] **Implement `UnitStore::spawn()`**
+- [x] **Implement `UnitStore::spawn()`**
   - Takes: `unit_type: UnitTypeId, owner: PlayerId, position: TileCoord, template: &UnitType`
   - Reuses a free-list slot if available, otherwise pushes to all vectors
   - Sets generation, alive=true, copies stats from template
@@ -240,26 +240,26 @@ This is a living document. Each task has a checkbox, a short description, accept
   - AC: Spawning a unit increments count, returned ID is valid
   - Commit: ___
 
-- [ ] **Implement `UnitStore::destroy()`**
+- [x] **Implement `UnitStore::destroy()`**
   - Takes `UnitId`, validates generation matches
   - Sets `alive[idx] = false`, increments `generation[idx]`, pushes to free list, decrements count
   - Returns `bool` (true if destroyed, false if stale ID)
   - AC: Destroyed unit is not retrievable. Count decrements.
   - Commit: ___
 
-- [ ] **Implement `UnitStore::get()` and `UnitStore::is_alive()`**
+- [x] **Implement `UnitStore::get()` and `UnitStore::is_alive()`**
   - `get(id) -> Option<usize>` — returns the raw index if ID is valid (generation matches and alive)
   - `is_alive(id) -> bool`
   - AC: Valid ID returns Some, stale/destroyed ID returns None
   - Commit: ___
 
-- [ ] **Implement `UnitStore::iter_alive()`**
+- [x] **Implement `UnitStore::iter_alive()`**
   - Returns iterator of `(UnitId, usize)` for all living units
   - Skips dead slots
   - AC: After spawning 5 and destroying 2, iterator yields 3
   - Commit: ___
 
-- [ ] **Write comprehensive UnitStore tests**
+- [x] **Write comprehensive UnitStore tests**
   - Test: spawn 1 unit, verify all fields match template
   - Test: spawn 3, destroy middle one, spawn again — reuses slot
   - Test: stale ID (from destroyed unit) returns None on `get()`
@@ -270,7 +270,7 @@ This is a living document. Each task has a checkbox, a short description, accept
   - Commit: ___
 
 ### 1.8 — World struct
-- [ ] **Create `oc3_core/src/world.rs`**
+- [x] **Create `oc3_core/src/world.rs`**
   - `Player` struct: `id: PlayerId, name: String, alive: bool`
   - `World` struct:
     - `tiles: TileStore`
@@ -285,13 +285,13 @@ This is a living document. Each task has a checkbox, a short description, accept
   - Commit: ___
 
 ### 1.9 — Serialization round-trip
-- [ ] **Derive `Serialize, Deserialize` on all store types**
+- [x] **Derive `Serialize, Deserialize` on all store types**
   - `TileStore`, `UnitStore`, `UnitTypeRegistry`, `DynamicColumns`, `Player`, `World`
   - Note: `ChaCha8Rng` does not derive Serialize. Store the seed and current state separately, or use `rand`'s `SeedableRng` to reconstruct. One approach: serialize the seed + number of RNG calls made.
   - AC: All types have the derives
   - Commit: ___
 
-- [ ] **Write serialization round-trip test**
+- [x] **Write serialization round-trip test**
   - Create a `World` with some units spawned
   - Serialize to JSON with `serde_json`
   - Deserialize back
@@ -300,10 +300,10 @@ This is a living document. Each task has a checkbox, a short description, accept
   - Commit: ___
 
 ### Phase 1 Exit Criteria
-- [ ] `cargo test -p oc3_core` passes with all tests from this phase
-- [ ] `cargo clippy -p oc3_core -- -D warnings` clean
-- [ ] Generational IDs, tile storage, unit storage, dynamic columns, and world all work
-- [ ] Serialization round-trip preserves all game state
+- [x] `cargo test -p oc3_core` passes with all tests from this phase
+- [x] `cargo clippy -p oc3_core -- -D warnings` clean
+- [x] Generational IDs, tile storage, unit storage, dynamic columns, and world all work
+- [x] Serialization round-trip preserves all game state
 
 ---
 
