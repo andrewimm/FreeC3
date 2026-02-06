@@ -36,7 +36,13 @@ impl Engine {
     /// Initializes the world, script engine, all Lua APIs, loads mods,
     /// spawns starting units, initializes fog of war, and fires on_game_start.
     pub fn new_game(config: &GameConfig) -> Result<Self, mlua::Error> {
-        let world = World::new(&config.world);
+        let world = if config.units_per_player.is_empty() {
+            // Legacy/test mode: flat grassland
+            World::new(&config.world)
+        } else {
+            // Full game mode: generate terrain
+            World::new_with_terrain(&config.world)
+        };
         let player_order: Vec<PlayerId> = world.players.iter().map(|p| p.id).collect();
         let turn_state = TurnStateMachine::new(player_order.clone());
 

@@ -1,18 +1,128 @@
+use noise::{NoiseFn, Perlin};
 use rand::Rng;
 
-use crate::tile::TileStore;
+use crate::tile::{Terrain, TileStore};
 use crate::types::TileCoord;
 
+/// Generates a map with noise-based terrain.
+///
+/// Uses multiple noise layers:
+/// - Elevation (continent shapes + local variation)
+/// - Moisture (for biome variation)
+/// - Vegetation (forest/jungle placement)
+pub fn generate_map(width: u32, height: u32, wrap_x: bool, num_players: u8, seed: u64) -> TileStore {
+    let mut tiles = TileStore::new(width, height, wrap_x, Terrain::Grassland, num_players);
+
+    // Create noise generators with different seeds derived from the main seed
+    let elevation_noise = Perlin::new((seed & 0xFFFFFFFF) as u32);
+    let continent_noise = Perlin::new(((seed >> 16) & 0xFFFFFFFF) as u32);
+    let moisture_noise = Perlin::new(((seed >> 32) & 0xFFFFFFFF) as u32);
+    let vegetation_noise = Perlin::new(((seed >> 48) as u32).wrapping_add(1));
+
+    let w = width as f64;
+    let h = height as f64;
+
+    for y in 0..height {
+        for x in 0..width {
+            let idx = tiles.idx(x, y);
+
+            let nx = x as f64 / w;
+            let ny = y as f64 / h;
+
+            // Elevation: local noise * continent shapes
+            let local_elev = elevation_noise.get([nx * 6.0, ny * 6.0]);
+            let continent = continent_noise.get([nx * 2.5, ny * 2.5]);
+            let elevation = (local_elev * 0.4 + continent * 0.6).clamp(-1.0, 1.0);
+
+            // Moisture for biome variation
+            let moisture = moisture_noise.get([nx * 4.0, ny * 4.0]);
+
+            // Vegetation density
+            let vegetation = vegetation_noise.get([nx * 5.0, ny * 5.0]);
+
+            // Latitude: 0.0 at poles, 1.0 at equator
+            let latitude = 1.0 - (2.0 * ny - 1.0).abs();
+
+            let terrain = assign_terrain(elevation, moisture, vegetation, latitude);
+            tiles.terrain[idx] = terrain;
+        }
+    }
+
+    tiles
+}
+
+/// Assigns terrain based on elevation, moisture, vegetation, and latitude.
+fn assign_terrain(elevation: f64, moisture: f64, vegetation: f64, latitude: f64) -> Terrain {
+    // Deep water
+    if elevation < -0.3 {
+        return Terrain::Ocean;
+    }
+    // Shallow water
+    if elevation < -0.1 {
+        return Terrain::Coast;
+    }
+    // Mountains
+    if elevation > 0.6 {
+        return Terrain::Mountain;
+    }
+    // Hills
+    if elevation > 0.3 {
+        // Check for forest overlay on hills
+        if vegetation > 0.3 && latitude > 0.25 && latitude < 0.85 {
+            return Terrain::Forest;
+        }
+        return Terrain::Hill;
+    }
+
+    // Lowlands: assign by latitude
+    let base = assign_lowland_biome(latitude, moisture);
+
+    // Vegetation overlay (only on grassland/plains)
+    if matches!(base, Terrain::Grassland | Terrain::Plains) && vegetation > 0.3 {
+        if latitude > 0.6 {
+            // Tropical zone -> jungle
+            return Terrain::Jungle;
+        }
+        if latitude > 0.25 {
+            // Temperate zone -> forest
+            return Terrain::Forest;
+        }
+    }
+
+    base
+}
+
+/// Assigns lowland biome based on latitude and moisture.
+fn assign_lowland_biome(latitude: f64, moisture: f64) -> Terrain {
+    // latitude: 0.0 = poles, 1.0 = equator
+    if latitude < 0.15 {
+        // Polar regions
+        Terrain::Tundra
+    } else if latitude < 0.25 {
+        // Sub-polar
+        Terrain::Plains
+    } else if latitude > 0.7 && moisture < -0.1 {
+        // Near equator, dry -> desert
+        Terrain::Desert
+    } else if latitude < 0.4 {
+        // Temperate-cool -> plains with some grassland
+        if moisture > 0.1 {
+            Terrain::Grassland
+        } else {
+            Terrain::Plains
+        }
+    } else {
+        // Middle latitudes -> grassland
+        Terrain::Grassland
+    }
+}
+
 /// Computes starting positions for players, spread across the map on land tiles.
-/// Each position is on a passable land tile, and positions are separated by at least
-/// `min_distance` tiles apart.
 pub fn compute_starting_positions(
     tiles: &TileStore,
     num_players: u8,
     rng: &mut impl Rng,
 ) -> Vec<TileCoord> {
-    use crate::tile::Terrain;
-
     let min_distance = (std::cmp::max(tiles.width, tiles.height) / num_players as u32).max(8);
     let mut positions = Vec::new();
 
@@ -24,9 +134,11 @@ pub fn compute_starting_positions(
             let idx = tiles.idx(x, y);
             match tiles.terrain[idx] {
                 Terrain::Grassland | Terrain::Plains => preferred.push(TileCoord { x, y }),
-                Terrain::Desert | Terrain::Tundra | Terrain::Hill | Terrain::Forest | Terrain::Jungle => {
-                    acceptable.push(TileCoord { x, y })
-                }
+                Terrain::Desert
+                | Terrain::Tundra
+                | Terrain::Hill
+                | Terrain::Forest
+                | Terrain::Jungle => acceptable.push(TileCoord { x, y }),
                 Terrain::Ocean | Terrain::Coast | Terrain::Mountain => {}
             }
         }
@@ -36,7 +148,7 @@ pub fn compute_starting_positions(
     let mut candidates: Vec<TileCoord> = preferred;
     candidates.extend(acceptable);
 
-    // If no land tiles at all, fall back to any non-mountain, non-ocean tile
+    // If no land tiles at all, fall back to any tile
     if candidates.is_empty() {
         for y in 0..tiles.height {
             for x in 0..tiles.width {
@@ -53,9 +165,9 @@ pub fn compute_starting_positions(
         let idx = rng.gen_range(0..candidates.len());
         let pos = candidates[idx];
 
-        let far_enough = positions
-            .iter()
-            .all(|p: &TileCoord| chebyshev_distance(*p, pos, tiles.width, tiles.wrap_x) >= current_min_dist);
+        let far_enough = positions.iter().all(|p: &TileCoord| {
+            chebyshev_distance(*p, pos, tiles.width, tiles.wrap_x) >= current_min_dist
+        });
 
         if far_enough {
             positions.push(pos);
@@ -90,19 +202,91 @@ fn chebyshev_distance(a: TileCoord, b: TileCoord, map_width: u32, wrap_x: bool) 
     dx.max(dy)
 }
 
-/// Generates a map for the given config. Currently a stub returning flat grassland.
-/// Will be replaced with noise-based generation in 5.3.
-pub fn generate_map(width: u32, height: u32, wrap_x: bool, num_players: u8, _seed: u64) -> TileStore {
-    use crate::tile::Terrain;
-    TileStore::new(width, height, wrap_x, Terrain::Grassland, num_players)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::tile::Terrain;
     use rand::SeedableRng;
     use rand_chacha::ChaCha8Rng;
+
+    #[test]
+    fn test_generate_map_correct_dimensions() {
+        let tiles = generate_map(40, 25, true, 2, 42);
+        assert_eq!(tiles.width, 40);
+        assert_eq!(tiles.height, 25);
+        assert_eq!(tiles.terrain.len(), 40 * 25);
+    }
+
+    #[test]
+    fn test_generate_map_deterministic() {
+        let tiles1 = generate_map(40, 25, true, 2, 42);
+        let tiles2 = generate_map(40, 25, true, 2, 42);
+        assert_eq!(tiles1.terrain, tiles2.terrain);
+    }
+
+    #[test]
+    fn test_generate_map_has_ocean_and_land() {
+        let tiles = generate_map(40, 25, true, 2, 42);
+        let total = tiles.terrain.len();
+        let ocean_count = tiles
+            .terrain
+            .iter()
+            .filter(|t| matches!(t, Terrain::Ocean | Terrain::Coast))
+            .count();
+        let land_count = total - ocean_count;
+
+        let ocean_pct = ocean_count as f64 / total as f64;
+        let land_pct = land_count as f64 / total as f64;
+        assert!(
+            ocean_pct > 0.1,
+            "map should have at least 10% water, got {:.1}%",
+            ocean_pct * 100.0
+        );
+        assert!(
+            land_pct > 0.3,
+            "map should have at least 30% land, got {:.1}%",
+            land_pct * 100.0
+        );
+    }
+
+    #[test]
+    fn test_generate_map_has_terrain_variety() {
+        let tiles = generate_map(40, 25, true, 2, 42);
+        let mut terrain_types = std::collections::HashSet::new();
+        for t in &tiles.terrain {
+            terrain_types.insert(std::mem::discriminant(t));
+        }
+        assert!(
+            terrain_types.len() >= 3,
+            "map should have at least 3 terrain types, got {}",
+            terrain_types.len()
+        );
+    }
+
+    #[test]
+    fn test_generate_map_mountains_reasonable() {
+        let tiles = generate_map(40, 25, true, 2, 42);
+        let total = tiles.terrain.len();
+        let mountain_count = tiles
+            .terrain
+            .iter()
+            .filter(|t| matches!(t, Terrain::Mountain))
+            .count();
+        let mountain_pct = mountain_count as f64 / total as f64;
+        assert!(
+            mountain_pct < 0.15,
+            "mountains should be < 15% of tiles, got {:.1}%",
+            mountain_pct * 100.0
+        );
+    }
+
+    #[test]
+    fn test_generate_map_different_seeds_different_maps() {
+        let tiles1 = generate_map(40, 25, true, 2, 42);
+        let tiles2 = generate_map(40, 25, true, 2, 99);
+        assert_ne!(tiles1.terrain, tiles2.terrain, "different seeds should make different maps");
+    }
+
+    // ── Starting position tests ─────────────────────────────────────
 
     #[test]
     fn test_compute_starting_positions_count() {
@@ -114,14 +298,20 @@ mod tests {
 
     #[test]
     fn test_starting_positions_on_land() {
-        let tiles = TileStore::new(40, 25, true, Terrain::Grassland, 2);
+        let tiles = generate_map(40, 25, true, 2, 42);
         let mut rng = ChaCha8Rng::seed_from_u64(42);
         let positions = compute_starting_positions(&tiles, 2, &mut rng);
         for pos in &positions {
             let idx = tiles.idx(pos.x, pos.y);
             assert!(
-                !matches!(tiles.terrain[idx], Terrain::Ocean | Terrain::Coast | Terrain::Mountain),
-                "starting position should be on land"
+                !matches!(
+                    tiles.terrain[idx],
+                    Terrain::Ocean | Terrain::Coast | Terrain::Mountain
+                ),
+                "starting position ({},{}) should be on land, got {:?}",
+                pos.x,
+                pos.y,
+                tiles.terrain[idx]
             );
         }
     }
@@ -147,7 +337,11 @@ mod tests {
         }
         let mut rng = ChaCha8Rng::seed_from_u64(42);
         let positions = compute_starting_positions(&tiles, 2, &mut rng);
-        assert_eq!(positions.len(), 2, "should find 2 positions even on mostly-ocean map");
+        assert_eq!(
+            positions.len(),
+            2,
+            "should find 2 positions even on mostly-ocean map"
+        );
     }
 
     #[test]
@@ -161,11 +355,24 @@ mod tests {
     }
 
     #[test]
-    fn test_generate_map_stub() {
-        let tiles = generate_map(10, 10, true, 2, 42);
-        assert_eq!(tiles.width, 10);
-        assert_eq!(tiles.height, 10);
-        assert_eq!(tiles.terrain.len(), 100);
+    fn test_starting_positions_on_generated_map() {
+        // Test on a real generated map with varied terrain
+        let tiles = generate_map(40, 25, true, 2, 123);
+        let mut rng = ChaCha8Rng::seed_from_u64(123);
+        let positions = compute_starting_positions(&tiles, 2, &mut rng);
+        assert_eq!(positions.len(), 2);
+        for pos in &positions {
+            let idx = tiles.idx(pos.x, pos.y);
+            assert!(
+                !matches!(
+                    tiles.terrain[idx],
+                    Terrain::Ocean | Terrain::Coast | Terrain::Mountain
+                ),
+                "start at ({},{}) should be on land",
+                pos.x,
+                pos.y
+            );
+        }
     }
 
     #[test]
@@ -179,7 +386,7 @@ mod tests {
     fn test_chebyshev_distance_wrap() {
         let a = TileCoord { x: 0, y: 0 };
         let b = TileCoord { x: 9, y: 0 };
-        assert_eq!(chebyshev_distance(a, b, 10, true), 1); // wraps around
-        assert_eq!(chebyshev_distance(a, b, 10, false), 9); // no wrap
+        assert_eq!(chebyshev_distance(a, b, 10, true), 1);
+        assert_eq!(chebyshev_distance(a, b, 10, false), 9);
     }
 }

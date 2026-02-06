@@ -118,7 +118,37 @@ impl World {
         }
     }
 
-    /// Creates a new world from the given configuration.
+    /// Creates a new world with noise-based terrain from the given configuration.
+    pub fn new_with_terrain(config: &WorldConfig) -> Self {
+        let tiles = crate::mapgen::generate_map(
+            config.width,
+            config.height,
+            config.wrap_x,
+            config.num_players,
+            config.seed,
+        );
+        let players: Vec<Player> = (0..config.num_players)
+            .map(|i| Player {
+                id: PlayerId(i),
+                name: format!("Player {}", i),
+                alive: true,
+            })
+            .collect();
+
+        World {
+            tiles,
+            units: UnitStore::new(),
+            unit_types: UnitTypeRegistry::new(),
+            players,
+            turn: 1,
+            current_player: PlayerId(0),
+            rng: ChaCha8Rng::seed_from_u64(config.seed),
+            rng_seed: config.seed,
+            rng_calls: 0,
+        }
+    }
+
+    /// Creates a new world with flat grassland from the given configuration.
     pub fn new(config: &WorldConfig) -> Self {
         let players: Vec<Player> = (0..config.num_players)
             .map(|i| Player {
