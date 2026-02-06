@@ -3,6 +3,8 @@ pub mod api_tile;
 pub mod api_unit;
 pub mod api_unit_type;
 
+use std::path::{Path, PathBuf};
+
 use mlua::{Lua, Result as LuaResult};
 
 /// The script engine wraps a sandboxed Lua 5.4 state.
@@ -46,6 +48,80 @@ impl ScriptEngine {
             .exec()?;
 
         Ok(Self { lua })
+    }
+
+    /// Load and execute a mod directory. Reads `mod.lua` from the given path,
+    /// sets up `__mod_dir` and `require_mod_file` for the mod to use.
+    pub fn load_mod(&self, mod_dir: &Path) -> LuaResult<()> {
+        let canonical_dir = mod_dir.canonicalize().map_err(|e| {
+            mlua::Error::external(format!(
+                "failed to canonicalize mod dir '{}': {e}",
+                mod_dir.display()
+            ))
+        })?;
+
+        // Set __mod_dir global
+        let dir_str = canonical_dir.to_string_lossy().to_string();
+        self.lua.globals().set("__mod_dir", dir_str.clone())?;
+
+        // Register require_mod_file(filename)
+        let mod_dir_for_closure = canonical_dir.clone();
+        self.lua.globals().set(
+            "require_mod_file",
+            self.lua.create_function(move |lua, filename: String| {
+                let requested = mod_dir_for_closure.join(&filename);
+                let canonical = requested.canonicalize().map_err(|e| {
+                    mlua::Error::external(format!(
+                        "require_mod_file: file not found '{filename}': {e}"
+                    ))
+                })?;
+
+                // Path traversal protection: verify the resolved path is
+                // still within the mod directory.
+                if !canonical.starts_with(&mod_dir_for_closure) {
+                    return Err(mlua::Error::external(format!(
+                        "require_mod_file: path traversal detected for '{filename}'"
+                    )));
+                }
+
+                let source = std::fs::read_to_string(&canonical).map_err(|e| {
+                    mlua::Error::external(format!(
+                        "require_mod_file: failed to read '{}': {e}",
+                        canonical.display()
+                    ))
+                })?;
+
+                lua.load(&source).set_name(filename).exec()?;
+                Ok(())
+            })?,
+        )?;
+
+        // Load mod.lua
+        let mod_lua_path = canonical_dir.join("mod.lua");
+        let source = std::fs::read_to_string(&mod_lua_path).map_err(|e| {
+            mlua::Error::external(format!("failed to read '{}': {e}", mod_lua_path.display()))
+        })?;
+        self.lua.load(&source).set_name("mod.lua").exec()?;
+
+        Ok(())
+    }
+
+    /// Helper to resolve a mod directory relative to the workspace root.
+    /// Useful in tests; in production the caller provides an absolute path.
+    pub fn find_mod_dir(mod_name: &str) -> PathBuf {
+        // Walk up from the executable or current dir to find mods/
+        let mut dir = std::env::current_dir().unwrap_or_default();
+        loop {
+            let candidate = dir.join("mods").join(mod_name);
+            if candidate.exists() {
+                return candidate;
+            }
+            if !dir.pop() {
+                break;
+            }
+        }
+        // Fallback: relative path
+        PathBuf::from("mods").join(mod_name)
     }
 }
 
@@ -261,5 +337,54 @@ mod tests {
             .eval()
             .unwrap();
         assert_eq!(result, 999);
+    }
+
+    // ── Mod loader tests ────────────────────────────────────────────
+
+    #[test]
+    fn test_load_base_mod() {
+        let engine = ScriptEngine::new().unwrap();
+        let mod_dir = ScriptEngine::find_mod_dir("base");
+        engine.load_mod(&mod_dir).expect("base mod should load");
+
+        // Verify Mod global was set by mod.lua
+        let name: String = engine.lua.load("return Mod.name").eval().unwrap();
+        assert_eq!(name, "Civ3 Base Rules");
+    }
+
+    #[test]
+    fn test_require_mod_file_path_traversal_blocked() {
+        let engine = ScriptEngine::new().unwrap();
+        let mod_dir = ScriptEngine::find_mod_dir("base");
+        engine.load_mod(&mod_dir).unwrap();
+
+        let result = engine
+            .lua
+            .load(r#"require_mod_file("../../etc/passwd")"#)
+            .exec();
+        assert!(result.is_err(), "path traversal should be blocked");
+        let err = result.unwrap_err().to_string();
+        assert!(
+            err.contains("path traversal") || err.contains("not found"),
+            "error should mention path traversal or not found: {err}"
+        );
+    }
+
+    #[test]
+    fn test_require_mod_file_nonexistent_errors() {
+        let engine = ScriptEngine::new().unwrap();
+        let mod_dir = ScriptEngine::find_mod_dir("base");
+        engine.load_mod(&mod_dir).unwrap();
+
+        let result = engine
+            .lua
+            .load(r#"require_mod_file("nonexistent.lua")"#)
+            .exec();
+        assert!(result.is_err(), "nonexistent file should error");
+        let err = result.unwrap_err().to_string();
+        assert!(
+            err.contains("not found") || err.contains("No such file"),
+            "error should mention not found: {err}"
+        );
     }
 }
