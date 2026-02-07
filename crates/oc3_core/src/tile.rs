@@ -1,5 +1,6 @@
 use serde::{Deserialize, Serialize};
 
+use crate::id::CityId;
 use crate::types::{ImprovementId, PlayerId, ResourceId, TileCoord};
 
 /// Terrain types for map tiles.
@@ -42,6 +43,8 @@ pub struct TileStore {
     pub improvement: Vec<Option<ImprovementId>>,
     pub road_level: Vec<u8>,
     pub owner: Vec<Option<PlayerId>>,
+    /// Which city (if any) is working each tile.
+    pub worked_by: Vec<Option<CityId>>,
     pub visibility: Vec<Visibility>,
     num_players: u8,
 }
@@ -68,6 +71,7 @@ impl TileStore {
             improvement: vec![None; len],
             road_level: vec![0; len],
             owner: vec![None; len],
+            worked_by: vec![None; len],
             visibility: vec![Visibility::Unseen; vis_len],
             num_players,
         }

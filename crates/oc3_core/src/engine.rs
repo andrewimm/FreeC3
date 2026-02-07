@@ -610,6 +610,9 @@ impl Engine {
             ],
         );
 
+        // Assign worked tiles and calculate yields
+        self.reassign_city_tiles(city_id);
+
         // Recalculate fog of war (city provides visibility)
         self.update_visibility(player);
 
@@ -728,6 +731,188 @@ impl Engine {
             }
         }
         result
+    }
+
+    /// Calculates the yield (food, shields, commerce) for a tile by firing the Lua hook.
+    pub fn calculate_tile_yield(&self, x: u32, y: u32) -> (i32, i32, i32) {
+        let (terrain_str, road_level) = {
+            let world = self.world.borrow();
+            let tile_idx = world.tiles.idx(x, y);
+            let terrain = match world.tiles.terrain[tile_idx] {
+                crate::tile::Terrain::Grassland => "grassland",
+                crate::tile::Terrain::Plains => "plains",
+                crate::tile::Terrain::Desert => "desert",
+                crate::tile::Terrain::Tundra => "tundra",
+                crate::tile::Terrain::Ocean => "ocean",
+                crate::tile::Terrain::Coast => "coast",
+                crate::tile::Terrain::Mountain => "mountain",
+                crate::tile::Terrain::Hill => "hill",
+                crate::tile::Terrain::Forest => "forest",
+                crate::tile::Terrain::Jungle => "jungle",
+            };
+            (terrain.to_string(), world.tiles.road_level[tile_idx])
+        };
+
+        let code = format!(
+            r#"
+            local ctx = {{
+                x = {x},
+                y = {y},
+                terrain = "{terrain}",
+                road_level = {road_level},
+                food = 0,
+                shields = 0,
+                commerce = 0
+            }}
+            ctx = fire_hook("on_calculate_tile_yield", ctx)
+            return ctx
+            "#,
+            terrain = terrain_str,
+            road_level = road_level,
+        );
+
+        match self.scripts.lua.load(&code).eval::<mlua::Table>() {
+            Ok(table) => {
+                let food = table.get::<i64>("food").unwrap_or(0) as i32;
+                let shields = table.get::<i64>("shields").unwrap_or(0) as i32;
+                let commerce = table.get::<i64>("commerce").unwrap_or(0) as i32;
+                (food, shields, commerce)
+            }
+            Err(_) => (0, 0, 0),
+        }
+    }
+
+    /// Reassigns tiles for a city based on its population.
+    /// City of population N works the city center + N best tiles.
+    /// The city center always produces at minimum {2, 1, 0} or the terrain yield, whichever is better.
+    pub fn reassign_city_tiles(&self, city_id: crate::id::CityId) {
+        let (city_pos, city_pop) = {
+            let world = self.world.borrow();
+            let idx = match world.cities.get(city_id) {
+                Some(i) => i,
+                None => return,
+            };
+            (world.cities.position[idx], world.cities.population[idx])
+        };
+
+        // Get the city radius tiles
+        let radius_tiles = {
+            let world = self.world.borrow();
+            Self::city_radius_static(&world.tiles, city_pos)
+        };
+
+        // Calculate yield for each tile, excluding tiles worked by other cities
+        let mut tile_yields: Vec<(crate::types::TileCoord, i32, i32, i32)> = Vec::new();
+        for tile_pos in &radius_tiles {
+            if *tile_pos == city_pos {
+                continue; // City center handled separately
+            }
+            let is_available = {
+                let world = self.world.borrow();
+                let tile_idx = world.tiles.idx(tile_pos.x, tile_pos.y);
+                match world.tiles.worked_by[tile_idx] {
+                    None => true,
+                    Some(other_city) => other_city == city_id,
+                }
+            };
+            if !is_available {
+                continue;
+            }
+            let (food, shields, commerce) = self.calculate_tile_yield(tile_pos.x, tile_pos.y);
+            tile_yields.push((*tile_pos, food, shields, commerce));
+        }
+
+        // Sort by food (desc), then shields (desc), then commerce (desc)
+        tile_yields.sort_by(|a, b| {
+            b.1.cmp(&a.1)
+                .then(b.2.cmp(&a.2))
+                .then(b.3.cmp(&a.3))
+        });
+
+        // Pick the top N tiles (population count)
+        let num_tiles = city_pop.max(0) as usize;
+        let selected: Vec<crate::types::TileCoord> =
+            tile_yields.iter().take(num_tiles).map(|t| t.0).collect();
+
+        // Clear old worked_by for this city, set new ones
+        {
+            let mut world = self.world.borrow_mut();
+            // Clear all tiles previously worked by this city
+            let total_tiles = (world.tiles.width * world.tiles.height) as usize;
+            for i in 0..total_tiles {
+                if world.tiles.worked_by[i] == Some(city_id) {
+                    world.tiles.worked_by[i] = None;
+                }
+            }
+
+            // Mark center as worked by this city
+            let center_idx = world.tiles.idx(city_pos.x, city_pos.y);
+            world.tiles.worked_by[center_idx] = Some(city_id);
+
+            // Mark selected tiles as worked
+            for tile_pos in &selected {
+                let tile_idx = world.tiles.idx(tile_pos.x, tile_pos.y);
+                world.tiles.worked_by[tile_idx] = Some(city_id);
+            }
+
+            // Store worked tiles in city
+            let city_idx = world.cities.get(city_id).unwrap();
+            let mut all_worked = vec![city_pos];
+            all_worked.extend_from_slice(&selected);
+            world.cities.worked_tiles[city_idx] = all_worked;
+        }
+
+        // Calculate total yields from worked tiles
+        let (center_food, center_shields, center_commerce) =
+            self.calculate_tile_yield(city_pos.x, city_pos.y);
+        // City center minimum: {2, 1, 0} or terrain yield, whichever is better
+        let center_food = center_food.max(2);
+        let center_shields = center_shields.max(1);
+        let center_commerce = center_commerce.max(0);
+
+        let mut total_food = center_food;
+        let mut total_shields = center_shields;
+        let mut total_commerce = center_commerce;
+
+        for &(_, food, shields, commerce) in tile_yields.iter().take(num_tiles) {
+            total_food += food;
+            total_shields += shields;
+            total_commerce += commerce;
+        }
+
+        // Fire on_calculate_city_yields hook for mod bonuses
+        let code = format!(
+            r#"
+            local ctx = {{
+                city_id = {city_id},
+                food = {food},
+                shields = {shields},
+                commerce = {commerce}
+            }}
+            ctx = fire_hook("on_calculate_city_yields", ctx)
+            return ctx
+            "#,
+            city_id = (city_id.generation as i64) << 32 | city_id.index as i64,
+            food = total_food,
+            shields = total_shields,
+            commerce = total_commerce,
+        );
+
+        if let Ok(table) = self.scripts.lua.load(&code).eval::<mlua::Table>() {
+            total_food = table.get::<i64>("food").unwrap_or(total_food as i64) as i32;
+            total_shields = table.get::<i64>("shields").unwrap_or(total_shields as i64) as i32;
+            total_commerce =
+                table.get::<i64>("commerce").unwrap_or(total_commerce as i64) as i32;
+        }
+
+        // Update cached yields
+        {
+            let mut world = self.world.borrow_mut();
+            let city_idx = world.cities.get(city_id).unwrap();
+            world.cities.food_per_turn[city_idx] = total_food;
+            world.cities.shields_per_turn[city_idx] = total_shields;
+            world.cities.commerce_per_turn[city_idx] = total_commerce;
+        }
     }
 
     fn handle_attack_unit(
@@ -2983,6 +3168,190 @@ mod tests {
     }
 
     // ── City radius tests (Phase 6.4) ───────────────────────────────
+
+    // ── Tile yield tests (Phase 6.5) ───────────────────────────────
+
+    #[test]
+    fn test_tile_yield_grassland() {
+        let engine = Engine::new_game(&test_config()).unwrap();
+        let (food, shields, commerce) = engine.calculate_tile_yield(5, 5);
+        assert_eq!((food, shields, commerce), (2, 1, 0));
+    }
+
+    #[test]
+    fn test_tile_yield_plains() {
+        let engine = Engine::new_game(&test_config()).unwrap();
+        {
+            let mut world = engine.world.borrow_mut();
+            let idx = world.tiles.idx(5, 5);
+            world.tiles.terrain[idx] = crate::tile::Terrain::Plains;
+        }
+        let (food, shields, commerce) = engine.calculate_tile_yield(5, 5);
+        assert_eq!((food, shields, commerce), (1, 1, 1));
+    }
+
+    #[test]
+    fn test_tile_yield_hill() {
+        let engine = Engine::new_game(&test_config()).unwrap();
+        {
+            let mut world = engine.world.borrow_mut();
+            let idx = world.tiles.idx(5, 5);
+            world.tiles.terrain[idx] = crate::tile::Terrain::Hill;
+        }
+        let (food, shields, commerce) = engine.calculate_tile_yield(5, 5);
+        assert_eq!((food, shields, commerce), (1, 2, 0));
+    }
+
+    #[test]
+    fn test_tile_yield_road_adds_commerce() {
+        let engine = Engine::new_game(&test_config()).unwrap();
+        {
+            let mut world = engine.world.borrow_mut();
+            let idx = world.tiles.idx(5, 5);
+            world.tiles.road_level[idx] = 1;
+        }
+        let (food, shields, commerce) = engine.calculate_tile_yield(5, 5);
+        assert_eq!((food, shields, commerce), (2, 1, 1));
+    }
+
+    // ── City tile assignment tests (Phase 6.6) ──────────────────────
+
+    #[test]
+    fn test_city_pop1_works_center_plus_one() {
+        let mut engine = Engine::new_game(&test_config()).unwrap();
+        let settler_id = spawn_settler(&engine, PlayerId(0), TileCoord { x: 5, y: 5 });
+
+        engine.submit_command(
+            PlayerId(0),
+            Command::FoundCity {
+                settler_id,
+                name: "Rome".to_string(),
+            },
+        );
+
+        let world = engine.world.borrow();
+        let (_, idx) = world.cities.iter_alive().next().unwrap();
+        // Pop 1: center + 1 tile = 2 worked tiles
+        assert_eq!(
+            world.cities.worked_tiles[idx].len(),
+            2,
+            "pop-1 city should work center + 1 tile"
+        );
+        // food_per_turn should be center (min 2) + best adjacent tile (grassland=2)
+        assert!(
+            world.cities.food_per_turn[idx] >= 4,
+            "pop-1 city on grassland should produce at least 4 food, got {}",
+            world.cities.food_per_turn[idx]
+        );
+    }
+
+    #[test]
+    fn test_city_pop3_works_center_plus_three() {
+        let mut engine = Engine::new_game(&test_config()).unwrap();
+        let settler_id = spawn_settler(&engine, PlayerId(0), TileCoord { x: 5, y: 5 });
+
+        engine.submit_command(
+            PlayerId(0),
+            Command::FoundCity {
+                settler_id,
+                name: "Rome".to_string(),
+            },
+        );
+
+        // Manually set population to 3 and reassign
+        let city_id = {
+            let mut world = engine.world.borrow_mut();
+            let (cid, idx) = world.cities.iter_alive().next().unwrap();
+            world.cities.population[idx] = 3;
+            cid
+        };
+        engine.reassign_city_tiles(city_id);
+
+        let world = engine.world.borrow();
+        let idx = world.cities.get(city_id).unwrap();
+        assert_eq!(
+            world.cities.worked_tiles[idx].len(),
+            4,
+            "pop-3 city should work center + 3 tiles"
+        );
+    }
+
+    #[test]
+    fn test_two_cities_no_double_work() {
+        let mut engine = Engine::new_game(&test_config()).unwrap();
+        // Found two cities 3 tiles apart (just outside minimum spacing)
+        let settler1 = spawn_settler(&engine, PlayerId(0), TileCoord { x: 3, y: 5 });
+        engine.submit_command(
+            PlayerId(0),
+            Command::FoundCity {
+                settler_id: settler1,
+                name: "Rome".to_string(),
+            },
+        );
+        let settler2 = spawn_settler(&engine, PlayerId(0), TileCoord { x: 7, y: 5 });
+        engine.submit_command(
+            PlayerId(0),
+            Command::FoundCity {
+                settler_id: settler2,
+                name: "Milan".to_string(),
+            },
+        );
+
+        // Check no tile is worked by two different cities
+        let world = engine.world.borrow();
+        let total_tiles = (world.tiles.width * world.tiles.height) as usize;
+        for i in 0..total_tiles {
+            if let Some(_cid) = world.tiles.worked_by[i] {
+                // This tile is worked — it should only be worked by one city
+                // (the worked_by array prevents double-working by design)
+            }
+        }
+        // More directly: check the cities don't share worked tiles
+        let cities: Vec<_> = world.cities.iter_alive().collect();
+        if cities.len() == 2 {
+            let (_, idx0) = cities[0];
+            let (_, idx1) = cities[1];
+            let tiles0: std::collections::HashSet<_> =
+                world.cities.worked_tiles[idx0].iter().collect();
+            let tiles1: std::collections::HashSet<_> =
+                world.cities.worked_tiles[idx1].iter().collect();
+            let overlap: Vec<_> = tiles0.intersection(&tiles1).collect();
+            assert!(
+                overlap.is_empty(),
+                "two cities should not share worked tiles, overlap: {:?}",
+                overlap
+            );
+        }
+    }
+
+    #[test]
+    fn test_city_yield_on_mixed_terrain() {
+        let mut engine = Engine::new_game(&test_config()).unwrap();
+        // Set some tiles to hill and plains around (5,5)
+        {
+            let mut world = engine.world.borrow_mut();
+            let idx = world.tiles.idx(5, 6);
+            world.tiles.terrain[idx] = crate::tile::Terrain::Hill;
+            let idx = world.tiles.idx(4, 5);
+            world.tiles.terrain[idx] = crate::tile::Terrain::Plains;
+        }
+        let settler_id = spawn_settler(&engine, PlayerId(0), TileCoord { x: 5, y: 5 });
+        engine.submit_command(
+            PlayerId(0),
+            Command::FoundCity {
+                settler_id,
+                name: "Rome".to_string(),
+            },
+        );
+
+        let world = engine.world.borrow();
+        let (_, idx) = world.cities.iter_alive().next().unwrap();
+        // Should have some shields from the hill
+        assert!(
+            world.cities.shields_per_turn[idx] >= 2,
+            "city near hill should produce shields"
+        );
+    }
 
     #[test]
     fn test_city_radius_center_of_map() {
