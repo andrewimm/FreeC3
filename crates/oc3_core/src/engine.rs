@@ -1608,7 +1608,7 @@ impl Engine {
         }
     }
 
-    /// Updates fog of war visibility for a player based on their unit positions.
+    /// Updates fog of war visibility for a player based on their units and cities.
     pub fn update_visibility(&self, player: PlayerId) {
         let mut world = self.world.borrow_mut();
 
@@ -1626,24 +1626,32 @@ impl Engine {
             }
         }
 
-        // Collect unit positions and sight ranges for this player
-        let sight_data: Vec<(crate::types::TileCoord, i32)> = world
-            .units
-            .iter_alive()
-            .filter(|&(_, idx)| world.units.owner[idx] == player)
-            .map(|(_, idx)| {
-                let pos = world.units.position[idx];
-                // Default sight range is 1, hills give +1
-                let tile_idx = world.tiles.idx(pos.x, pos.y);
-                let on_hill = world.tiles.terrain[tile_idx] == crate::tile::Terrain::Hill;
-                let sight_range = if on_hill { 2 } else { 1 };
-                (pos, sight_range)
-            })
-            .collect();
+        // Collect visibility sources: units + cities
+        let mut sight_data: Vec<(crate::types::TileCoord, i32)> = Vec::new();
+
+        // Units: default sight range 1, hills give +1
+        for (_, idx) in world.units.iter_alive() {
+            if world.units.owner[idx] != player {
+                continue;
+            }
+            let pos = world.units.position[idx];
+            let tile_idx = world.tiles.idx(pos.x, pos.y);
+            let on_hill = world.tiles.terrain[tile_idx] == crate::tile::Terrain::Hill;
+            let sight_range = if on_hill { 2 } else { 1 };
+            sight_data.push((pos, sight_range));
+        }
+
+        // Cities: sight range 2
+        for (_, idx) in world.cities.iter_alive() {
+            if world.cities.owner[idx] != player {
+                continue;
+            }
+            sight_data.push((world.cities.position[idx], 2));
+        }
 
         // Set tiles within sight range to Visible
         for (pos, range) in sight_data {
-            // Set the unit's own tile as visible
+            // Set the source's own tile as visible
             world
                 .tiles
                 .set_visibility(player, pos.x, pos.y, crate::tile::Visibility::Visible);
@@ -4295,6 +4303,124 @@ mod tests {
         assert!(
             has_set_prod,
             "available commands should include SetProduction for owned city"
+        );
+    }
+
+    #[test]
+    fn test_city_provides_visibility_on_founding() {
+        let mut engine = Engine::new_game(&test_config()).unwrap();
+        let _city_id = found_city(&mut engine, PlayerId(0), TileCoord { x: 5, y: 5 }, "Rome");
+
+        // City provides sight range 2 — tiles within Chebyshev distance 2 should be visible
+        let view = engine.player_view(PlayerId(0));
+        let visible_coords: Vec<(u32, u32)> = view
+            .visible_tiles
+            .iter()
+            .filter(|t| t.visibility == crate::tile::Visibility::Visible)
+            .map(|t| (t.coord.x, t.coord.y))
+            .collect();
+
+        // Should include tiles at distance 2
+        assert!(
+            visible_coords.contains(&(3, 5)),
+            "tile at (3,5) should be visible (distance 2 from city)"
+        );
+        assert!(
+            visible_coords.contains(&(7, 5)),
+            "tile at (7,5) should be visible (distance 2 from city)"
+        );
+        assert!(
+            visible_coords.contains(&(5, 3)),
+            "tile at (5,3) should be visible (distance 2 from city)"
+        );
+        assert!(
+            visible_coords.contains(&(5, 7)),
+            "tile at (5,7) should be visible (distance 2 from city)"
+        );
+    }
+
+    #[test]
+    fn test_city_visibility_persists_without_units() {
+        let mut engine = Engine::new_game(&test_config()).unwrap();
+
+        // Spawn a settler, found a city, then destroy any remaining units
+        let _city_id = found_city(&mut engine, PlayerId(0), TileCoord { x: 5, y: 5 }, "Rome");
+
+        // Destroy all units for player 0
+        {
+            let mut world = engine.world.borrow_mut();
+            let ids: Vec<crate::id::UnitId> = world
+                .units
+                .iter_alive()
+                .filter(|&(_, idx)| world.units.owner[idx] == PlayerId(0))
+                .map(|(uid, _)| uid)
+                .collect();
+            for uid in ids {
+                world.units.destroy(uid);
+            }
+        }
+
+        // Recalculate visibility — city should still provide vision
+        engine.update_visibility(PlayerId(0));
+
+        let view = engine.player_view(PlayerId(0));
+        let visible_coords: Vec<(u32, u32)> = view
+            .visible_tiles
+            .iter()
+            .filter(|t| t.visibility == crate::tile::Visibility::Visible)
+            .map(|t| (t.coord.x, t.coord.y))
+            .collect();
+
+        // City center and surrounding tiles should still be visible
+        assert!(
+            visible_coords.contains(&(5, 5)),
+            "city tile should be visible even without units"
+        );
+        assert!(
+            visible_coords.contains(&(4, 5)),
+            "adjacent tile should be visible from city"
+        );
+        assert!(
+            visible_coords.contains(&(6, 5)),
+            "adjacent tile should be visible from city"
+        );
+    }
+
+    #[test]
+    fn test_city_visibility_combines_with_unit_visibility() {
+        let mut engine = Engine::new_game(&test_config()).unwrap();
+
+        // Found city at (5,5) — provides sight range 2
+        let _city_id = found_city(&mut engine, PlayerId(0), TileCoord { x: 5, y: 5 }, "Rome");
+
+        // Spawn warrior at (1,1) — provides sight range 1 (or 2 on hill)
+        let _warrior = spawn_warrior(&engine, PlayerId(0), TileCoord { x: 1, y: 1 });
+        engine.update_visibility(PlayerId(0));
+
+        let view = engine.player_view(PlayerId(0));
+        let visible_coords: Vec<(u32, u32)> = view
+            .visible_tiles
+            .iter()
+            .filter(|t| t.visibility == crate::tile::Visibility::Visible)
+            .map(|t| (t.coord.x, t.coord.y))
+            .collect();
+
+        // Both city area and warrior area should be visible
+        assert!(
+            visible_coords.contains(&(5, 5)),
+            "city tile should be visible"
+        );
+        assert!(
+            visible_coords.contains(&(1, 1)),
+            "warrior tile should be visible"
+        );
+        assert!(
+            visible_coords.contains(&(1, 2)),
+            "tile near warrior should be visible"
+        );
+        assert!(
+            visible_coords.contains(&(3, 5)),
+            "tile at range 2 from city should be visible"
         );
     }
 }
