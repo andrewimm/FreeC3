@@ -232,16 +232,31 @@ impl Engine {
 
                 let pos = world.units.position[idx];
 
-                // Move destinations: adjacent passable tiles
+                // Move destinations: adjacent passable tiles (category-aware)
                 let neighbors = world.tiles.neighbors(pos.x, pos.y);
+                let type_id = world.units.unit_type[idx];
+                let is_naval = world
+                    .unit_types
+                    .get(type_id)
+                    .is_some_and(|ut| ut.category == "naval");
                 let mut valid_dests = Vec::new();
                 for dest in &neighbors {
                     let tile_idx = world.tiles.idx(dest.x, dest.y);
                     let terrain = world.tiles.terrain[tile_idx];
-                    if !matches!(
-                        terrain,
-                        crate::tile::Terrain::Ocean | crate::tile::Terrain::Mountain
-                    ) {
+                    let passable = if is_naval {
+                        matches!(
+                            terrain,
+                            crate::tile::Terrain::Ocean | crate::tile::Terrain::Coast
+                        )
+                    } else {
+                        !matches!(
+                            terrain,
+                            crate::tile::Terrain::Ocean
+                                | crate::tile::Terrain::Coast
+                                | crate::tile::Terrain::Mountain
+                        )
+                    };
+                    if passable {
                         valid_dests.push(*dest);
                     }
                 }

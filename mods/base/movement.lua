@@ -25,8 +25,8 @@ register_hook("on_calculate_movement_cost", function(ctx)
         return ctx
     end
 
-    -- Land/civilian units: cannot enter ocean (coast is also impassable for land units)
-    if terrain == "ocean" then
+    -- Land/civilian units: cannot enter ocean or coast
+    if terrain == "ocean" or terrain == "coast" then
         ctx.cost = -1
         ctx.blocked = true
         return ctx
@@ -64,7 +64,7 @@ register_hook("on_calculate_movement_cost", function(ctx)
     if terrain == "hill" or terrain == "forest" or terrain == "jungle" then
         ctx.cost = 6
     elseif terrain == "grassland" or terrain == "plains" or terrain == "desert"
-        or terrain == "tundra" or terrain == "coast" then
+        or terrain == "tundra" then
         ctx.cost = 3
     else
         ctx.cost = 3
