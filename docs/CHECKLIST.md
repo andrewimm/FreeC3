@@ -1467,7 +1467,7 @@ This is a living document. Each task has a checkbox, a short description, accept
   - Commit: ___
 
 ### 6.16 — Serialization with cities
-- [ ] **Verify save/load round-trip with cities**
+- [x] **Verify save/load round-trip with cities**
   - Create a game with cities at various growth stages and production states
   - Serialize the full World (including CityStore, worked tiles, tile ownership)
   - Deserialize and verify all city state matches
