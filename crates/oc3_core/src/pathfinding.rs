@@ -1,0 +1,599 @@
+// Pathfinding module for OC3.
+//
+// ## Design Decision: Movement Cost Cache Key Granularity
+//
+// The `MovementCostCache` is keyed by `(UnitTypeId, destination TileCoord)`,
+// NOT by `(UnitId, from, to)`.
+//
+// Rationale: In Civ3, the movement cost to enter a tile depends on the tile's
+// terrain and the unit's type (land/sea/air), not on which specific tile you're
+// coming from. The exception is river crossings (which cost extra when crossing
+// a river edge). For river support, the cache key may later need to include the
+// edge direction, but for now terrain-only is correct.
+//
+// If a mod needs per-unit costs (e.g., a unit with a special ability that halves
+// forest cost), it should use traits checked at pathfinding time, not per-unit
+// cache entries. The cache is per unit *type*.
+//
+// ## Integer Costs
+//
+// All movement costs are `i32`. After the integer-thirds migration (Task 7.5),
+// 1 full movement point = 3 internal units, road cost = 1, grassland = 3,
+// hill/forest = 6, etc. The pathfinder is scale-agnostic — it works with
+// whatever i32 values the cost function provides.
+
+use std::cmp::Ordering;
+use std::collections::{BinaryHeap, HashMap};
+
+use crate::types::{TileCoord, UnitTypeId};
+
+/// Sentinel value for impassable tiles. The Lua hook uses -1 to signal
+/// impassable; we convert to this constant at the boundary.
+pub const IMPASSABLE: i32 = i32::MAX;
+
+/// Caches per-turn movement costs keyed by (unit type, destination tile).
+/// Avoids redundant Lua hook calls during pathfinding.
+pub struct MovementCostCache {
+    costs: HashMap<(UnitTypeId, TileCoord), i32>,
+}
+
+impl MovementCostCache {
+    pub fn new() -> Self {
+        Self {
+            costs: HashMap::new(),
+        }
+    }
+
+    /// Clears all cached values. Called at turn start or when terrain changes.
+    pub fn invalidate(&mut self) {
+        self.costs.clear();
+    }
+
+    /// Returns the cached cost or computes it via `compute_fn`, caches the
+    /// result, and returns it.
+    pub fn get_or_compute(
+        &mut self,
+        unit_type: UnitTypeId,
+        tile: TileCoord,
+        compute_fn: impl FnOnce(UnitTypeId, TileCoord) -> i32,
+    ) -> i32 {
+        *self
+            .costs
+            .entry((unit_type, tile))
+            .or_insert_with(|| compute_fn(unit_type, tile))
+    }
+}
+
+impl Default for MovementCostCache {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// Result of a successful pathfinding search.
+#[derive(Debug, Clone)]
+pub struct PathResult {
+    /// Full path from start to goal, inclusive.
+    pub tiles: Vec<TileCoord>,
+    /// Cumulative movement cost at each step (index 0 is always 0 for start tile).
+    pub costs: Vec<i32>,
+    /// Total movement cost of the path (equal to `costs.last()`).
+    pub total_cost: i32,
+}
+
+/// Chebyshev distance between two tiles, accounting for map wrapping.
+/// Returns the minimum distance considering wrap_x if `map_width > 0` and wrapping is enabled.
+pub fn chebyshev_heuristic(a: TileCoord, b: TileCoord, map_width: u32, wrap_x: bool) -> i32 {
+    let mut dx = (a.x as i64 - b.x as i64).unsigned_abs() as i32;
+    if wrap_x && map_width > 0 {
+        dx = dx.min(map_width as i32 - dx);
+    }
+    let dy = (a.y as i64 - b.y as i64).unsigned_abs() as i32;
+    dx.max(dy)
+}
+
+/// A* node for the priority queue.
+#[derive(Debug, Clone, Eq, PartialEq)]
+struct AStarNode {
+    coord: TileCoord,
+    f_cost: i32,
+    g_cost: i32,
+    /// Number of tiles in the path so far (for tie-breaking: prefer fewer tiles).
+    steps: u32,
+}
+
+impl Ord for AStarNode {
+    fn cmp(&self, other: &Self) -> Ordering {
+        // Min-heap: lower f_cost is better. Tie-break on fewer steps.
+        other
+            .f_cost
+            .cmp(&self.f_cost)
+            .then(other.steps.cmp(&self.steps))
+    }
+}
+
+impl PartialOrd for AStarNode {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+/// Finds the shortest path from `start` to `goal` using A*.
+///
+/// - `cost_fn(tile) -> i32`: cost to enter `tile`. Returns `IMPASSABLE` if the
+///   tile cannot be entered.
+/// - `neighbors_fn(tile) -> Vec<TileCoord>`: returns adjacent tiles.
+/// - `heuristic_fn(from, to) -> i32`: admissible heuristic (e.g., Chebyshev distance).
+///
+/// Returns `None` if the goal is unreachable or impassable.
+pub fn find_path(
+    start: TileCoord,
+    goal: TileCoord,
+    cost_fn: impl Fn(TileCoord) -> i32,
+    neighbors_fn: impl Fn(TileCoord) -> Vec<TileCoord>,
+    heuristic_fn: impl Fn(TileCoord, TileCoord) -> i32,
+) -> Option<PathResult> {
+    // Trivial case: start == goal
+    if start == goal {
+        return Some(PathResult {
+            tiles: vec![start],
+            costs: vec![0],
+            total_cost: 0,
+        });
+    }
+
+    // Goal itself is impassable → no path
+    if cost_fn(goal) == IMPASSABLE {
+        return None;
+    }
+
+    let mut open = BinaryHeap::new();
+    let mut g_costs: HashMap<TileCoord, i32> = HashMap::new();
+    let mut came_from: HashMap<TileCoord, TileCoord> = HashMap::new();
+
+    let h = heuristic_fn(start, goal);
+    open.push(AStarNode {
+        coord: start,
+        f_cost: h,
+        g_cost: 0,
+        steps: 0,
+    });
+    g_costs.insert(start, 0);
+
+    while let Some(current) = open.pop() {
+        if current.coord == goal {
+            // Reconstruct path
+            let mut path = vec![goal];
+            let mut node = goal;
+            while let Some(&prev) = came_from.get(&node) {
+                path.push(prev);
+                node = prev;
+            }
+            path.reverse();
+
+            // Build cumulative costs
+            let mut costs = Vec::with_capacity(path.len());
+            costs.push(0);
+            let mut cumulative = 0i32;
+            for tile in path.iter().skip(1) {
+                let tile_cost = cost_fn(*tile);
+                cumulative += tile_cost;
+                costs.push(cumulative);
+            }
+
+            return Some(PathResult {
+                tiles: path,
+                costs,
+                total_cost: cumulative,
+            });
+        }
+
+        // Skip if we've found a better path to this node already
+        let current_g = match g_costs.get(&current.coord) {
+            Some(&g) if g < current.g_cost => continue,
+            _ => current.g_cost,
+        };
+
+        for neighbor in neighbors_fn(current.coord) {
+            let move_cost = cost_fn(neighbor);
+            if move_cost == IMPASSABLE {
+                continue;
+            }
+
+            let new_g = current_g.saturating_add(move_cost);
+            let existing_g = g_costs.get(&neighbor).copied().unwrap_or(i32::MAX);
+
+            if new_g < existing_g {
+                g_costs.insert(neighbor, new_g);
+                came_from.insert(neighbor, current.coord);
+                let h = heuristic_fn(neighbor, goal);
+                open.push(AStarNode {
+                    coord: neighbor,
+                    f_cost: new_g.saturating_add(h),
+                    g_cost: new_g,
+                    steps: current.steps + 1,
+                });
+            }
+        }
+    }
+
+    None // Goal unreachable
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::tile::{Terrain, TileStore};
+
+    // ── Movement Cost Cache tests ──────────────────────────────────
+
+    #[test]
+    fn test_cache_first_lookup_calls_compute() {
+        let mut cache = MovementCostCache::new();
+        let mut called = false;
+        let cost = cache.get_or_compute(
+            UnitTypeId(0),
+            TileCoord { x: 1, y: 1 },
+            |_, _| {
+                called = true;
+                3
+            },
+        );
+        assert!(called);
+        assert_eq!(cost, 3);
+    }
+
+    #[test]
+    fn test_cache_second_lookup_uses_cache() {
+        let mut cache = MovementCostCache::new();
+        let tile = TileCoord { x: 2, y: 3 };
+        let ut = UnitTypeId(0);
+
+        let mut call_count = 0;
+        cache.get_or_compute(ut, tile, |_, _| {
+            call_count += 1;
+            5
+        });
+        // Second call should NOT invoke compute_fn
+        let cost = cache.get_or_compute(ut, tile, |_, _| {
+            call_count += 1;
+            99
+        });
+        assert_eq!(call_count, 1);
+        assert_eq!(cost, 5);
+    }
+
+    #[test]
+    fn test_cache_invalidate_forces_recompute() {
+        let mut cache = MovementCostCache::new();
+        let tile = TileCoord { x: 0, y: 0 };
+        let ut = UnitTypeId(0);
+
+        cache.get_or_compute(ut, tile, |_, _| 3);
+        cache.invalidate();
+
+        let mut called_after = false;
+        let cost = cache.get_or_compute(ut, tile, |_, _| {
+            called_after = true;
+            7
+        });
+        assert!(called_after);
+        assert_eq!(cost, 7);
+    }
+
+    #[test]
+    fn test_cache_different_unit_types_independent() {
+        let mut cache = MovementCostCache::new();
+        let tile = TileCoord { x: 1, y: 1 };
+
+        let cost_a = cache.get_or_compute(UnitTypeId(0), tile, |_, _| 3);
+        let cost_b = cache.get_or_compute(UnitTypeId(1), tile, |_, _| 6);
+
+        assert_eq!(cost_a, 3);
+        assert_eq!(cost_b, 6);
+    }
+
+    // ── Test helper: map_from_ascii ────────────────────────────────
+
+    /// Creates a TileStore from an ASCII grid. Each character maps to a terrain:
+    /// - `.` = Grassland
+    /// - `M` = Mountain
+    /// - `H` = Hill
+    /// - `F` = Forest
+    /// - `J` = Jungle
+    /// - `O` = Ocean
+    /// - `C` = Coast
+    /// - `P` = Plains
+    /// - `D` = Desert
+    /// - `T` = Tundra
+    /// - `R` = Road (Grassland with road_level=1)
+    ///
+    /// Lines are separated by newlines. First line = row 0 (y=0).
+    fn map_from_ascii(grid: &str, wrap_x: bool) -> TileStore {
+        let lines: Vec<&str> = grid.lines().map(|l| l.trim()).filter(|l| !l.is_empty()).collect();
+        let height = lines.len() as u32;
+        let width = lines[0].len() as u32;
+        let mut store = TileStore::new(width, height, wrap_x, Terrain::Grassland, 2);
+
+        for (y, line) in lines.iter().enumerate() {
+            for (x, ch) in line.chars().enumerate() {
+                let idx = store.idx(x as u32, y as u32);
+                match ch {
+                    '.' => store.terrain[idx] = Terrain::Grassland,
+                    'M' => store.terrain[idx] = Terrain::Mountain,
+                    'H' => store.terrain[idx] = Terrain::Hill,
+                    'F' => store.terrain[idx] = Terrain::Forest,
+                    'J' => store.terrain[idx] = Terrain::Jungle,
+                    'O' => store.terrain[idx] = Terrain::Ocean,
+                    'C' => store.terrain[idx] = Terrain::Coast,
+                    'P' => store.terrain[idx] = Terrain::Plains,
+                    'D' => store.terrain[idx] = Terrain::Desert,
+                    'T' => store.terrain[idx] = Terrain::Tundra,
+                    'R' => {
+                        store.terrain[idx] = Terrain::Grassland;
+                        store.road_level[idx] = 1;
+                    }
+                    _ => panic!("unknown terrain char: {ch}"),
+                }
+            }
+        }
+
+        store
+    }
+
+    /// Simple cost function from a TileStore: grassland/plains/etc = 1, hill/forest/jungle = 2, road = 1, mountain/ocean = IMPASSABLE
+    fn simple_cost_fn(tiles: &TileStore) -> impl Fn(TileCoord) -> i32 + '_ {
+        move |coord: TileCoord| {
+            let idx = tiles.idx(coord.x, coord.y);
+            if tiles.road_level[idx] > 0 {
+                return 1;
+            }
+            match tiles.terrain[idx] {
+                Terrain::Mountain | Terrain::Ocean => IMPASSABLE,
+                Terrain::Hill | Terrain::Forest | Terrain::Jungle => 2,
+                _ => 1,
+            }
+        }
+    }
+
+    fn make_neighbors_fn(tiles: &TileStore) -> impl Fn(TileCoord) -> Vec<TileCoord> + '_ {
+        move |coord: TileCoord| tiles.neighbors(coord.x, coord.y)
+    }
+
+    fn make_heuristic(
+        map_width: u32,
+        wrap_x: bool,
+    ) -> impl Fn(TileCoord, TileCoord) -> i32 {
+        move |a, b| chebyshev_heuristic(a, b, map_width, wrap_x)
+    }
+
+    // ── A* Pathfinding tests ───────────────────────────────────────
+
+    #[test]
+    fn test_path_start_equals_goal() {
+        let tiles = map_from_ascii("...", false);
+        let start = TileCoord { x: 1, y: 0 };
+        let result = find_path(
+            start,
+            start,
+            simple_cost_fn(&tiles),
+            make_neighbors_fn(&tiles),
+            make_heuristic(tiles.width, tiles.wrap_x),
+        );
+        let path = result.unwrap();
+        assert_eq!(path.tiles, vec![start]);
+        assert_eq!(path.total_cost, 0);
+    }
+
+    #[test]
+    fn test_path_straight_line_flat_terrain() {
+        // 10x1 strip of grassland
+        let tiles = map_from_ascii("..........", false);
+        let start = TileCoord { x: 0, y: 0 };
+        let goal = TileCoord { x: 9, y: 0 };
+        let result = find_path(
+            start,
+            goal,
+            simple_cost_fn(&tiles),
+            make_neighbors_fn(&tiles),
+            make_heuristic(tiles.width, tiles.wrap_x),
+        );
+        let path = result.unwrap();
+        assert_eq!(path.tiles.len(), 10); // start + 9 steps
+        assert_eq!(path.tiles[0], start);
+        assert_eq!(*path.tiles.last().unwrap(), goal);
+        assert_eq!(path.total_cost, 9);
+    }
+
+    #[test]
+    fn test_path_around_obstacle() {
+        // Wall of mountains at column 2, rows 0-3. Gap at row 4.
+        let tiles = map_from_ascii(
+            "..M..
+             ..M..
+             ..M..
+             ..M..
+             .....",
+            false,
+        );
+        let start = TileCoord { x: 0, y: 0 };
+        let goal = TileCoord { x: 4, y: 0 };
+        let result = find_path(
+            start,
+            goal,
+            simple_cost_fn(&tiles),
+            make_neighbors_fn(&tiles),
+            make_heuristic(tiles.width, tiles.wrap_x),
+        );
+        let path = result.unwrap();
+        // Path must not pass through any mountain tile (column 2, rows 0-3)
+        for tile in &path.tiles {
+            if tile.x == 2 && tile.y < 4 {
+                panic!("path went through mountain at {:?}", tile);
+            }
+        }
+        assert_eq!(*path.tiles.last().unwrap(), goal);
+    }
+
+    #[test]
+    fn test_path_no_path_exists() {
+        // Goal surrounded by mountains
+        let tiles = map_from_ascii(
+            ".MMM.
+             .M.M.
+             .MMM.
+             .....",
+            false,
+        );
+        let start = TileCoord { x: 0, y: 3 };
+        let goal = TileCoord { x: 2, y: 1 };
+        let result = find_path(
+            start,
+            goal,
+            simple_cost_fn(&tiles),
+            make_neighbors_fn(&tiles),
+            make_heuristic(tiles.width, tiles.wrap_x),
+        );
+        assert!(result.is_none());
+    }
+
+    #[test]
+    fn test_path_diagonal_movement() {
+        // 5x5 grassland, diagonal path should be 4 steps
+        let tiles = map_from_ascii(
+            ".....
+             .....
+             .....
+             .....
+             .....",
+            false,
+        );
+        let start = TileCoord { x: 0, y: 0 };
+        let goal = TileCoord { x: 4, y: 4 };
+        let result = find_path(
+            start,
+            goal,
+            simple_cost_fn(&tiles),
+            make_neighbors_fn(&tiles),
+            make_heuristic(tiles.width, tiles.wrap_x),
+        );
+        let path = result.unwrap();
+        // Diagonal: 4 steps (0,0)->(1,1)->(2,2)->(3,3)->(4,4)
+        assert_eq!(path.tiles.len(), 5);
+        assert_eq!(path.total_cost, 4);
+    }
+
+    #[test]
+    fn test_path_prefers_roads() {
+        // Row 0 and 2 are grassland, row 1 is road
+        let tiles = map_from_ascii(
+            ".....
+             RRRRR
+             .....",
+            false,
+        );
+        let start = TileCoord { x: 0, y: 0 };
+        let goal = TileCoord { x: 4, y: 0 };
+        // Direct route: 4 cost. Via roads: 1(down) + 3*1(road) + 1(up) = 5. Actually...
+        // Road cost is 1 in this simple_cost_fn, same as grassland. So no preference.
+        // For this test, use a cost fn where roads cost less.
+        let cost_fn = |coord: TileCoord| {
+            let idx = tiles.idx(coord.x, coord.y);
+            if tiles.road_level[idx] > 0 {
+                return 1; // 1/3 of grassland in integer-thirds, but here just 1
+            }
+            match tiles.terrain[idx] {
+                Terrain::Mountain | Terrain::Ocean => IMPASSABLE,
+                _ => 3, // Make non-road grassland cost 3
+            }
+        };
+        let result = find_path(
+            start,
+            goal,
+            cost_fn,
+            make_neighbors_fn(&tiles),
+            make_heuristic(tiles.width, tiles.wrap_x),
+        );
+        let path = result.unwrap();
+        // Via road: down(3) + road road road(3) + up(3) = 9
+        // Direct: 3 + 3 + 3 + 3 = 12
+        // Road is cheaper, but diagonal to road:
+        // (0,0) -> (1,1) diag cost 1 (road) + (2,1) 1 + (3,1) 1 + (4,0) diag cost 3 = 6
+        // Actually let's just verify total cost is less than direct 12
+        assert!(path.total_cost < 12, "road path should be cheaper than direct; total_cost = {}", path.total_cost);
+        assert_eq!(*path.tiles.last().unwrap(), goal);
+    }
+
+    #[test]
+    fn test_path_wrapping_shortest() {
+        // 20x5 wrapping map. All grassland.
+        let row = "....................";
+        let grid = format!("{row}\n{row}\n{row}\n{row}\n{row}");
+        let tiles = map_from_ascii(&grid, true);
+        assert_eq!(tiles.width, 20);
+
+        let start = TileCoord { x: 1, y: 2 };
+        let goal = TileCoord { x: 19, y: 2 };
+        let result = find_path(
+            start,
+            goal,
+            simple_cost_fn(&tiles),
+            make_neighbors_fn(&tiles),
+            make_heuristic(tiles.width, tiles.wrap_x),
+        );
+        let path = result.unwrap();
+        // Wrapping left: (1,2) -> (0,2) -> (19,2) = 2 cost
+        assert_eq!(path.total_cost, 2);
+        assert_eq!(path.tiles.len(), 3);
+    }
+
+    #[test]
+    fn test_path_hill_costs() {
+        // 1x5 strip: ..H..
+        let tiles = map_from_ascii("..H..", false);
+        let start = TileCoord { x: 0, y: 0 };
+        let goal = TileCoord { x: 4, y: 0 };
+        let result = find_path(
+            start,
+            goal,
+            simple_cost_fn(&tiles),
+            make_neighbors_fn(&tiles),
+            make_heuristic(tiles.width, tiles.wrap_x),
+        );
+        let path = result.unwrap();
+        // Cost: 1 + 2 + 1 + 1 = 5 (enter tile 1=grass, tile 2=hill, tile 3=grass, tile 4=grass)
+        assert_eq!(path.total_cost, 5);
+    }
+
+    #[test]
+    fn test_path_goal_impassable_returns_none() {
+        let tiles = map_from_ascii("..M", false);
+        let start = TileCoord { x: 0, y: 0 };
+        let goal = TileCoord { x: 2, y: 0 }; // Mountain
+        let result = find_path(
+            start,
+            goal,
+            simple_cost_fn(&tiles),
+            make_neighbors_fn(&tiles),
+            make_heuristic(tiles.width, tiles.wrap_x),
+        );
+        assert!(result.is_none());
+    }
+
+    #[test]
+    fn test_heuristic_wrapping() {
+        let a = TileCoord { x: 1, y: 2 };
+        let b = TileCoord { x: 19, y: 2 };
+        // Without wrapping: dx=18, dy=0 → 18
+        assert_eq!(chebyshev_heuristic(a, b, 20, false), 18);
+        // With wrapping: dx=min(18, 20-18)=2, dy=0 → 2
+        assert_eq!(chebyshev_heuristic(a, b, 20, true), 2);
+    }
+
+    #[test]
+    fn test_heuristic_diagonal() {
+        let a = TileCoord { x: 0, y: 0 };
+        let b = TileCoord { x: 3, y: 4 };
+        assert_eq!(chebyshev_heuristic(a, b, 10, false), 4);
+    }
+}

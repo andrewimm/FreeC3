@@ -4,6 +4,7 @@ pub mod dynamic;
 pub mod engine;
 pub mod id;
 pub mod mapgen;
+pub mod pathfinding;
 pub mod protocol;
 pub mod scripting;
 pub mod tile;
