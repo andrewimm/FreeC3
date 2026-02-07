@@ -83,16 +83,24 @@ impl SimpleAgent {
     fn pick_exploration_goal(&mut self, view: &PlayerView, unit_pos: TileCoord) -> TileCoord {
         let wrap = Self::wrap_width(view);
 
-        // Find revealed-but-not-visible tiles — these are on the fog boundary
+        // Find revealed-but-not-visible tiles on passable terrain (fog boundary)
         let revealed_tiles: Vec<TileCoord> = view
             .visible_tiles
             .iter()
             .filter(|t| t.visibility == crate::tile::Visibility::Revealed)
+            .filter(|t| {
+                !matches!(
+                    t.terrain,
+                    crate::tile::Terrain::Ocean
+                        | crate::tile::Terrain::Mountain
+                        | crate::tile::Terrain::Coast
+                )
+            })
             .map(|t| t.coord)
             .collect();
 
         if !revealed_tiles.is_empty() {
-            // Pick the nearest revealed tile as our exploration target
+            // Pick the nearest revealed passable tile as our exploration target
             if let Some(nearest) = revealed_tiles
                 .iter()
                 .min_by_key(|t| Self::distance(unit_pos, **t, wrap))
@@ -101,14 +109,32 @@ impl SimpleAgent {
             }
         }
 
-        // No revealed tiles — pick a random distant tile to explore
+        // No passable revealed tiles — pick a random passable visible tile
+        let passable_tiles: Vec<TileCoord> = view
+            .visible_tiles
+            .iter()
+            .filter(|t| {
+                !matches!(
+                    t.terrain,
+                    crate::tile::Terrain::Ocean
+                        | crate::tile::Terrain::Mountain
+                        | crate::tile::Terrain::Coast
+                )
+            })
+            .map(|t| t.coord)
+            .collect();
+
+        if !passable_tiles.is_empty() {
+            let idx = self.rng.gen_range(0..passable_tiles.len());
+            return passable_tiles[idx];
+        }
+
+        // Absolute fallback: random tile on the map
         let w = view.map_width;
         let h = view.map_height;
-        let target_x = self.rng.gen_range(0..w);
-        let target_y = self.rng.gen_range(0..h);
         TileCoord {
-            x: target_x,
-            y: target_y,
+            x: self.rng.gen_range(0..w),
+            y: self.rng.gen_range(0..h),
         }
     }
 
@@ -359,10 +385,20 @@ impl Agent for SimpleAgent {
                     // Settlers: move toward the best city site
                     if unit.unit_type_name == "settler" {
                         if let Some(site) = self.pick_city_site(view, unit.position) {
-                            return Command::MoveUnit {
-                                unit_id: *unit_id,
-                                destination: site,
-                            };
+                            if valid_destinations.contains(&site) {
+                                return Command::MoveUnit {
+                                    unit_id: *unit_id,
+                                    destination: site,
+                                };
+                            }
+                            if let Some(dest) =
+                                self.move_toward_adjacent(valid_destinations, site, wrap)
+                            {
+                                return Command::MoveUnit {
+                                    unit_id: *unit_id,
+                                    destination: dest,
+                                };
+                            }
                         }
                         // No good site found — pick any adjacent destination to keep moving
                         if !valid_destinations.is_empty() {
@@ -389,25 +425,46 @@ impl Agent for SimpleAgent {
                         return Command::FortifyUnit { unit_id: *unit_id };
                     }
 
-                    // Chase visible enemies: move directly toward nearest enemy
+                    // Chase visible enemies: move toward nearest enemy via adjacent step
                     if let Some(nearest_enemy) = enemies
                         .iter()
                         .filter(|e| Self::distance(unit.position, e.position, wrap) <= 10)
                         .min_by_key(|e| Self::distance(unit.position, e.position, wrap))
                     {
-                        // Issue a long-distance move toward the enemy
-                        return Command::MoveUnit {
-                            unit_id: *unit_id,
-                            destination: nearest_enemy.position,
-                        };
+                        if valid_destinations.contains(&nearest_enemy.position) {
+                            return Command::MoveUnit {
+                                unit_id: *unit_id,
+                                destination: nearest_enemy.position,
+                            };
+                        }
+                        if let Some(dest) = self.move_toward_adjacent(
+                            valid_destinations,
+                            nearest_enemy.position,
+                            wrap,
+                        ) {
+                            return Command::MoveUnit {
+                                unit_id: *unit_id,
+                                destination: dest,
+                            };
+                        }
                     }
 
                     // Explore: move toward distant unseen/revealed tiles
                     let goal = self.pick_exploration_goal(view, unit.position);
-                    return Command::MoveUnit {
-                        unit_id: *unit_id,
-                        destination: goal,
-                    };
+                    if valid_destinations.contains(&goal) {
+                        return Command::MoveUnit {
+                            unit_id: *unit_id,
+                            destination: goal,
+                        };
+                    }
+                    if let Some(dest) =
+                        self.move_toward_adjacent(valid_destinations, goal, wrap)
+                    {
+                        return Command::MoveUnit {
+                            unit_id: *unit_id,
+                            destination: dest,
+                        };
+                    }
                 }
                 _ => continue,
             }
@@ -880,11 +937,13 @@ mod tests {
         let p0_unit = spawn_warrior(&engine, PlayerId(0), TileCoord { x: 2, y: 5 });
         let _enemy = spawn_warrior(&engine, PlayerId(1), TileCoord { x: 7, y: 5 });
 
-        // Manually make all tiles visible so AI can see the enemy
+        // Set all tiles to grassland and visible so the path is clear
         {
             let mut world = engine.world().borrow_mut();
             for y in 0..world.tiles.height {
                 for x in 0..world.tiles.width {
+                    let idx = world.tiles.idx(x, y);
+                    world.tiles.terrain[idx] = crate::tile::Terrain::Grassland;
                     world
                         .tiles
                         .set_visibility(PlayerId(0), x, y, crate::tile::Visibility::Visible);
@@ -897,15 +956,27 @@ mod tests {
         let available = engine.available_commands(PlayerId(0));
         let cmd = agent.decide(&view, &available);
 
-        // Should issue a move toward the enemy position
+        // Should issue a move toward the enemy (adjacent step, closer than start)
         match &cmd {
             Command::MoveUnit {
                 unit_id,
                 destination,
             } => {
                 assert_eq!(*unit_id, p0_unit);
-                // Destination should be the enemy's position (7,5)
-                assert_eq!(*destination, TileCoord { x: 7, y: 5 });
+                let initial_dist = SimpleAgent::distance(
+                    TileCoord { x: 2, y: 5 },
+                    TileCoord { x: 7, y: 5 },
+                    Some(10),
+                );
+                let new_dist =
+                    SimpleAgent::distance(*destination, TileCoord { x: 7, y: 5 }, Some(10));
+                assert!(
+                    new_dist < initial_dist,
+                    "AI should move closer to enemy: initial_dist={}, new_dist={}, dest={:?}",
+                    initial_dist,
+                    new_dist,
+                    destination
+                );
             }
             _ => panic!("AI should move toward visible enemy, got: {:?}", cmd),
         }
