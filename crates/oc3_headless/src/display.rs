@@ -101,8 +101,7 @@ pub fn render_ascii(view: &PlayerView, map_width: u32, map_height: u32) -> Strin
                 if let Some(city) = city_at_pos.get(&(x, y)) {
                     let color_idx = city.owner.0 as usize % PLAYER_COLORS.len();
                     if let Some(bg_color) = bg {
-                        write!(out, "{}{}^{}", bg_color, PLAYER_COLORS[color_idx], RESET)
-                            .unwrap();
+                        write!(out, "{}{}^{}", bg_color, PLAYER_COLORS[color_idx], RESET).unwrap();
                     } else {
                         write!(out, "{}^{}", PLAYER_COLORS[color_idx], RESET).unwrap();
                     }
@@ -118,8 +117,12 @@ pub fn render_ascii(view: &PlayerView, map_width: u32, map_height: u32) -> Strin
                         '+'
                     };
                     if let Some(bg_color) = bg {
-                        write!(out, "{}{}{}{}", bg_color, PLAYER_COLORS[color_idx], ch, RESET)
-                            .unwrap();
+                        write!(
+                            out,
+                            "{}{}{}{}",
+                            bg_color, PLAYER_COLORS[color_idx], ch, RESET
+                        )
+                        .unwrap();
                     } else {
                         write!(out, "{}{}{}", PLAYER_COLORS[color_idx], ch, RESET).unwrap();
                     }
@@ -128,8 +131,7 @@ pub fn render_ascii(view: &PlayerView, map_width: u32, map_height: u32) -> Strin
                 } else {
                     // Visible terrain with optional ownership background
                     if let Some(bg_color) = bg {
-                        write!(out, "{}{}{}", bg_color, terrain_char(tile.terrain), RESET)
-                            .unwrap();
+                        write!(out, "{}{}{}", bg_color, terrain_char(tile.terrain), RESET).unwrap();
                     } else {
                         out.push(terrain_char(tile.terrain));
                     }

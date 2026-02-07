@@ -18,10 +18,7 @@ pub struct SimpleAgent {
 
 impl SimpleAgent {
     pub fn new(rng: ChaCha8Rng) -> Self {
-        Self {
-            rng,
-            city_count: 0,
-        }
+        Self { rng, city_count: 0 }
     }
 
     /// Find the unit snapshot for a given ID.
@@ -310,8 +307,7 @@ impl Agent for SimpleAgent {
                     }
 
                     // Explore: move toward unseen tiles
-                    let dest =
-                        self.pick_exploration_dest(view, unit.position, valid_destinations);
+                    let dest = self.pick_exploration_dest(view, unit.position, valid_destinations);
                     return Command::MoveUnit {
                         unit_id: *unit_id,
                         destination: dest,
@@ -553,7 +549,10 @@ mod tests {
 
         // Should move the settler, not found a city (too close)
         assert!(
-            matches!(cmd, Command::MoveUnit { .. } | Command::SetProduction { .. }),
+            matches!(
+                cmd,
+                Command::MoveUnit { .. } | Command::SetProduction { .. }
+            ),
             "AI should move settler or set production when city is nearby, got: {:?}",
             cmd
         );

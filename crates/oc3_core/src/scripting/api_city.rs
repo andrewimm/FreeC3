@@ -185,10 +185,11 @@ mod tests {
     #[test]
     fn test_city_get_population() {
         let (scripts, world) = setup();
-        let city_id = world
-            .borrow_mut()
-            .cities
-            .spawn("Rome".to_string(), PlayerId(0), TileCoord { x: 5, y: 5 });
+        let city_id = world.borrow_mut().cities.spawn(
+            "Rome".to_string(),
+            PlayerId(0),
+            TileCoord { x: 5, y: 5 },
+        );
         let cid_lua = city_id_to_lua(city_id);
 
         let result: i64 = scripts
@@ -202,10 +203,11 @@ mod tests {
     #[test]
     fn test_city_get_name() {
         let (scripts, world) = setup();
-        let city_id = world
-            .borrow_mut()
-            .cities
-            .spawn("Athens".to_string(), PlayerId(0), TileCoord { x: 3, y: 3 });
+        let city_id = world.borrow_mut().cities.spawn(
+            "Athens".to_string(),
+            PlayerId(0),
+            TileCoord { x: 3, y: 3 },
+        );
         let cid_lua = city_id_to_lua(city_id);
 
         let result: String = scripts
@@ -219,10 +221,11 @@ mod tests {
     #[test]
     fn test_city_set_population() {
         let (scripts, world) = setup();
-        let city_id = world
-            .borrow_mut()
-            .cities
-            .spawn("Rome".to_string(), PlayerId(0), TileCoord { x: 5, y: 5 });
+        let city_id = world.borrow_mut().cities.spawn(
+            "Rome".to_string(),
+            PlayerId(0),
+            TileCoord { x: 5, y: 5 },
+        );
         let cid_lua = city_id_to_lua(city_id);
 
         scripts
@@ -255,14 +258,16 @@ mod tests {
             .borrow_mut()
             .cities
             .spawn("Rome".to_string(), PlayerId(0), TileCoord { x: 5, y: 5 });
-        world
-            .borrow_mut()
-            .cities
-            .spawn("Athens".to_string(), PlayerId(0), TileCoord { x: 3, y: 3 });
-        world
-            .borrow_mut()
-            .cities
-            .spawn("Thebes".to_string(), PlayerId(1), TileCoord { x: 7, y: 7 });
+        world.borrow_mut().cities.spawn(
+            "Athens".to_string(),
+            PlayerId(0),
+            TileCoord { x: 3, y: 3 },
+        );
+        world.borrow_mut().cities.spawn(
+            "Thebes".to_string(),
+            PlayerId(1),
+            TileCoord { x: 7, y: 7 },
+        );
 
         let count: i64 = scripts
             .lua

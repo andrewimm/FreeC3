@@ -771,6 +771,56 @@ impl Engine {
         result
     }
 
+    /// Returns only the outermost (border) tiles of the fat cross city radius.
+    /// These are the 12 tiles at Chebyshev distance 2 from center, excluding the
+    /// 4 corner tiles (where both |dx|==2 and |dy|==2).
+    fn city_border_tiles_static(
+        tiles: &crate::tile::TileStore,
+        center: crate::types::TileCoord,
+    ) -> Vec<crate::types::TileCoord> {
+        let mut result = Vec::new();
+        let width = tiles.width as i64;
+        let height = tiles.height as i64;
+        let wrap_x = tiles.wrap_x;
+
+        // Border tiles are those at max(|dx|,|dy|) == 2 within the fat cross
+        let offsets: [(i64, i64); 12] = [
+            (-1, -2),
+            (0, -2),
+            (1, -2),
+            (-2, -1),
+            (2, -1),
+            (-2, 0),
+            (2, 0),
+            (-2, 1),
+            (2, 1),
+            (-1, 2),
+            (0, 2),
+            (1, 2),
+        ];
+
+        for (dx, dy) in offsets {
+            let ny = center.y as i64 + dy;
+            if ny < 0 || ny >= height {
+                continue;
+            }
+            let nx = center.x as i64 + dx;
+            let actual_x = if wrap_x {
+                nx.rem_euclid(width) as u32
+            } else {
+                if nx < 0 || nx >= width {
+                    continue;
+                }
+                nx as u32
+            };
+            result.push(crate::types::TileCoord {
+                x: actual_x,
+                y: ny as u32,
+            });
+        }
+        result
+    }
+
     /// Calculates the yield (food, shields, commerce) for a tile by firing the Lua hook.
     pub fn calculate_tile_yield(&self, x: u32, y: u32) -> (i32, i32, i32) {
         let (terrain_str, road_level) = {
@@ -1734,12 +1784,18 @@ impl Engine {
             sight_data.push((pos, sight_range));
         }
 
-        // Cities: sight range 2
-        for (_, idx) in world.cities.iter_alive() {
-            if world.cities.owner[idx] != player {
-                continue;
+        // Cities: sight range 2 from border tiles
+        let city_positions: Vec<crate::types::TileCoord> = world
+            .cities
+            .iter_alive()
+            .filter(|&(_, idx)| world.cities.owner[idx] == player)
+            .map(|(_, idx)| world.cities.position[idx])
+            .collect();
+        for city_pos in city_positions {
+            let border = Self::city_border_tiles_static(&world.tiles, city_pos);
+            for tile in border {
+                sight_data.push((tile, 2));
             }
-            sight_data.push((world.cities.position[idx], 2));
         }
 
         // Set tiles within sight range to Visible
@@ -4478,13 +4534,18 @@ mod tests {
             visible_coords.contains(&(6, 5)),
             "adjacent tile should be visible from city"
         );
+        // Border tiles are at distance 2; sight range 2 from border means distance 4 is visible
+        assert!(
+            visible_coords.contains(&(5, 1)),
+            "tile 4 away from center (2 from border) should be visible"
+        );
     }
 
     #[test]
     fn test_city_visibility_combines_with_unit_visibility() {
         let mut engine = Engine::new_game(&test_config()).unwrap();
 
-        // Found city at (5,5) — provides sight range 2
+        // Found city at (5,5) — provides sight range 2 from border tiles
         let _city_id = found_city(&mut engine, PlayerId(0), TileCoord { x: 5, y: 5 }, "Rome");
 
         // Spawn warrior at (1,1) — provides sight range 1 (or 2 on hill)
@@ -4515,6 +4576,70 @@ mod tests {
         assert!(
             visible_coords.contains(&(3, 5)),
             "tile at range 2 from city should be visible"
+        );
+    }
+
+    #[test]
+    fn test_city_visibility_extends_from_border() {
+        let mut engine = Engine::new_game(&test_config()).unwrap();
+
+        // Found city at (5,5). Border tiles are at distance 2 (e.g., (5,3)).
+        // Sight range 2 from border means tiles up to distance 4 from center are visible.
+        let _city_id = found_city(&mut engine, PlayerId(0), TileCoord { x: 5, y: 5 }, "Rome");
+
+        // Destroy all units so only city provides vision
+        {
+            let mut world = engine.world.borrow_mut();
+            let ids: Vec<crate::id::UnitId> = world
+                .units
+                .iter_alive()
+                .filter(|&(_, idx)| world.units.owner[idx] == PlayerId(0))
+                .map(|(uid, _)| uid)
+                .collect();
+            for uid in ids {
+                world.units.destroy(uid);
+            }
+        }
+        engine.update_visibility(PlayerId(0));
+
+        let view = engine.player_view(PlayerId(0));
+        let visible_coords: Vec<(u32, u32)> = view
+            .visible_tiles
+            .iter()
+            .filter(|t| t.visibility == crate::tile::Visibility::Visible)
+            .map(|t| (t.coord.x, t.coord.y))
+            .collect();
+
+        // Center should be visible
+        assert!(
+            visible_coords.contains(&(5, 5)),
+            "city center should be visible"
+        );
+
+        // Distance 2 from center (border tile) should be visible
+        assert!(
+            visible_coords.contains(&(5, 3)),
+            "border tile at distance 2 should be visible"
+        );
+
+        // Distance 4 from center (2 from border at (5,3)) should be visible
+        assert!(
+            visible_coords.contains(&(5, 1)),
+            "tile at distance 4 from center should be visible (2 from border)"
+        );
+
+        // Distance 4 along x-axis: border at (7,5), sight +2 = (9,5)
+        assert!(
+            visible_coords.contains(&(9, 5)),
+            "tile at distance 4 along x from center should be visible"
+        );
+
+        // Distance 5 from center should NOT be visible (map is 10x10, (5,0) is distance 5)
+        // Border at (5,3) + sight 2 only reaches (5,1), not (5,0) which is distance 5
+        // Actually (5,0) is at distance 5 from center. No border tile is close enough.
+        assert!(
+            !visible_coords.contains(&(5, 0)),
+            "tile at distance 5 from center should NOT be visible"
         );
     }
 
@@ -4553,10 +4678,7 @@ mod tests {
 
         // Run multiple seeded games to verify defense bonus kicks in
         // Just verify the combat runs without error; the bonus is applied via Lua hook
-        let result = engine.submit_command(
-            PlayerId(0),
-            Command::AttackUnit { attacker, defender },
-        );
+        let result = engine.submit_command(PlayerId(0), Command::AttackUnit { attacker, defender });
         assert!(result.is_ok());
 
         // Verify combat events include CombatStarted + CombatResolved
@@ -4619,10 +4741,7 @@ mod tests {
 
         // Attack! With 1HP defender, attacker should win most of the time
         // Use a specific seed that guarantees attacker wins
-        let result = engine.submit_command(
-            PlayerId(0),
-            Command::AttackUnit { attacker, defender },
-        );
+        let result = engine.submit_command(PlayerId(0), Command::AttackUnit { attacker, defender });
         assert!(result.is_ok());
 
         // Check if attacker won
@@ -4633,7 +4752,10 @@ mod tests {
 
         if attacker_won {
             // Should have CityCaptured event
-            let capture_event = result.events.iter().find(|e| matches!(e, Event::CityCaptured { .. }));
+            let capture_event = result
+                .events
+                .iter()
+                .find(|e| matches!(e, Event::CityCaptured { .. }));
             assert!(
                 capture_event.is_some(),
                 "should have CityCaptured event when last defender defeated, events: {:?}",
@@ -4708,10 +4830,7 @@ mod tests {
             }
         }
 
-        let result = engine.submit_command(
-            PlayerId(0),
-            Command::AttackUnit { attacker, defender },
-        );
+        let result = engine.submit_command(PlayerId(0), Command::AttackUnit { attacker, defender });
 
         let attacker_won = result
             .events
