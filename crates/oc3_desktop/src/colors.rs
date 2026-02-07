@@ -1,0 +1,55 @@
+use oc3_core::tile::Terrain;
+use oc3_core::types::PlayerId;
+
+/// Map terrain types to RGB colors for rendering.
+pub fn terrain_color(terrain: Terrain) -> [f32; 3] {
+    match terrain {
+        Terrain::Grassland => [0.30, 0.60, 0.20],
+        Terrain::Plains => [0.70, 0.65, 0.30],
+        Terrain::Desert => [0.90, 0.85, 0.55],
+        Terrain::Tundra => [0.70, 0.75, 0.70],
+        Terrain::Hill => [0.55, 0.50, 0.30],
+        Terrain::Mountain => [0.50, 0.48, 0.45],
+        Terrain::Forest => [0.15, 0.45, 0.15],
+        Terrain::Jungle => [0.10, 0.40, 0.10],
+        Terrain::Coast => [0.35, 0.55, 0.80],
+        Terrain::Ocean => [0.15, 0.30, 0.60],
+    }
+}
+
+/// Map player IDs to distinct, high-contrast colors.
+pub fn player_color(player: PlayerId) -> [f32; 3] {
+    match player.0 {
+        0 => [0.90, 0.20, 0.20], // Red
+        1 => [0.20, 0.50, 0.90], // Blue
+        2 => [0.20, 0.80, 0.20], // Green
+        3 => [0.85, 0.70, 0.10], // Yellow
+        4 => [0.70, 0.30, 0.85], // Purple
+        5 => [0.90, 0.50, 0.15], // Orange
+        6 => [0.15, 0.80, 0.80], // Cyan
+        7 => [0.85, 0.40, 0.60], // Pink
+        _ => [0.60, 0.60, 0.60], // Gray fallback
+    }
+}
+
+/// Brown road tint: blend terrain color with brown.
+pub fn road_tint(base: [f32; 3]) -> [f32; 3] {
+    let road = [0.55, 0.40, 0.25];
+    let t = 0.3;
+    [
+        base[0] * (1.0 - t) + road[0] * t,
+        base[1] * (1.0 - t) + road[1] * t,
+        base[2] * (1.0 - t) + road[2] * t,
+    ]
+}
+
+/// Blend player ownership color into tile at 15%.
+pub fn ownership_tint(base: [f32; 3], player: PlayerId) -> [f32; 3] {
+    let pc = player_color(player);
+    let t = 0.15;
+    [
+        base[0] * (1.0 - t) + pc[0] * t,
+        base[1] * (1.0 - t) + pc[1] * t,
+        base[2] * (1.0 - t) + pc[2] * t,
+    ]
+}

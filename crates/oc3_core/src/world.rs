@@ -97,14 +97,13 @@ impl World {
                 continue;
             }
             let type_id = self.units.unit_type[idx];
-            let type_name = self
-                .unit_types
-                .get(type_id)
-                .map(|ut| ut.name.clone())
-                .unwrap_or_default();
+            let ut_ref = self.unit_types.get(type_id);
+            let type_name = ut_ref.map(|ut| ut.name.clone()).unwrap_or_default();
+            let category = ut_ref.map(|ut| ut.category.clone()).unwrap_or_default();
             known_units.push(UnitSnapshot {
                 id: _uid,
                 unit_type_name: type_name,
+                category,
                 owner: self.units.owner[idx],
                 position: pos,
                 hp: self.units.hp[idx],

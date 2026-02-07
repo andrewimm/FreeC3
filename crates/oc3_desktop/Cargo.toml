@@ -5,3 +5,12 @@ edition = "2021"
 
 [dependencies]
 oc3_core = { path = "../oc3_core" }
+wgpu = "28.0"
+winit = "0.30"
+glyphon = "0.10"
+bytemuck = { version = "1.25", features = ["derive"] }
+pollster = "0.4"
+env_logger = "0.11"
+log = "0.4"
+rand = "0.8"
+rand_chacha = "0.3"

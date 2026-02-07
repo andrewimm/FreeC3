@@ -274,6 +274,7 @@ pub struct TileSnapshot {
 pub struct UnitSnapshot {
     pub id: UnitId,
     pub unit_type_name: String,
+    pub category: String,
     pub owner: PlayerId,
     pub position: TileCoord,
     pub hp: i32,

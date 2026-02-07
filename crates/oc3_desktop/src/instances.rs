@@ -1,0 +1,82 @@
+/// GPU instance data for tile rendering. Must match tile.wgsl TileInstance.
+#[repr(C)]
+#[derive(Debug, Copy, Clone, bytemuck::Pod, bytemuck::Zeroable)]
+pub struct TileInstance {
+    pub position: [f32; 2],
+    pub color: [f32; 3],
+    pub visibility: f32,
+    pub border_color: [f32; 3],
+    pub border_mask: f32,
+}
+
+impl TileInstance {
+    pub const ATTRIBS: [wgpu::VertexAttribute; 5] = wgpu::vertex_attr_array![
+        0 => Float32x2,  // position
+        1 => Float32x3,  // color
+        2 => Float32,    // visibility
+        3 => Float32x3,  // border_color
+        4 => Float32,    // border_mask
+    ];
+
+    pub fn desc() -> wgpu::VertexBufferLayout<'static> {
+        wgpu::VertexBufferLayout {
+            array_stride: std::mem::size_of::<TileInstance>() as wgpu::BufferAddress,
+            step_mode: wgpu::VertexStepMode::Instance,
+            attributes: &Self::ATTRIBS,
+        }
+    }
+}
+
+/// GPU instance data for unit rendering. Must match unit.wgsl UnitInstance.
+#[repr(C)]
+#[derive(Debug, Copy, Clone, bytemuck::Pod, bytemuck::Zeroable)]
+pub struct UnitInstance {
+    pub position: [f32; 2],
+    pub color: [f32; 3],
+    pub shape: f32, // 0=circle (military), 1=diamond (civilian)
+    pub hp_frac: f32,
+    pub offset: [f32; 2],
+}
+
+impl UnitInstance {
+    pub const ATTRIBS: [wgpu::VertexAttribute; 5] = wgpu::vertex_attr_array![
+        0 => Float32x2,  // position
+        1 => Float32x3,  // color
+        2 => Float32,    // shape
+        3 => Float32,    // hp_frac
+        4 => Float32x2,  // offset
+    ];
+
+    pub fn desc() -> wgpu::VertexBufferLayout<'static> {
+        wgpu::VertexBufferLayout {
+            array_stride: std::mem::size_of::<UnitInstance>() as wgpu::BufferAddress,
+            step_mode: wgpu::VertexStepMode::Instance,
+            attributes: &Self::ATTRIBS,
+        }
+    }
+}
+
+/// GPU instance data for city rendering. Must match city.wgsl CityInstance.
+#[repr(C)]
+#[derive(Debug, Copy, Clone, bytemuck::Pod, bytemuck::Zeroable)]
+pub struct CityInstance {
+    pub position: [f32; 2],
+    pub color: [f32; 3],
+    pub population: f32,
+}
+
+impl CityInstance {
+    pub const ATTRIBS: [wgpu::VertexAttribute; 3] = wgpu::vertex_attr_array![
+        0 => Float32x2,  // position
+        1 => Float32x3,  // color
+        2 => Float32,    // population
+    ];
+
+    pub fn desc() -> wgpu::VertexBufferLayout<'static> {
+        wgpu::VertexBufferLayout {
+            array_stride: std::mem::size_of::<CityInstance>() as wgpu::BufferAddress,
+            step_mode: wgpu::VertexStepMode::Instance,
+            attributes: &Self::ATTRIBS,
+        }
+    }
+}

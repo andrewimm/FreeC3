@@ -1,0 +1,360 @@
+use std::sync::Arc;
+
+use wgpu::util::DeviceExt;
+use winit::window::Window;
+
+use crate::camera::CameraUniform;
+use crate::instances::{CityInstance, TileInstance, UnitInstance};
+
+pub struct Renderer {
+    pub surface: wgpu::Surface<'static>,
+    pub device: wgpu::Device,
+    pub queue: wgpu::Queue,
+    pub config: wgpu::SurfaceConfiguration,
+    pub window: Arc<Window>,
+
+    // Camera uniform
+    pub camera_buffer: wgpu::Buffer,
+    pub camera_bind_group: wgpu::BindGroup,
+
+    // Pipelines
+    pub tile_pipeline: wgpu::RenderPipeline,
+    pub unit_pipeline: wgpu::RenderPipeline,
+    pub city_pipeline: wgpu::RenderPipeline,
+
+    // Instance buffers (rebuilt each frame)
+    pub tile_buffer: Option<wgpu::Buffer>,
+    pub tile_count: u32,
+    pub unit_buffer: Option<wgpu::Buffer>,
+    pub unit_count: u32,
+    pub city_buffer: Option<wgpu::Buffer>,
+    pub city_count: u32,
+}
+
+impl Renderer {
+    pub fn new(window: Arc<Window>) -> Self {
+        let size = window.inner_size();
+
+        let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor {
+            backends: wgpu::Backends::all(),
+            ..Default::default()
+        });
+
+        let surface = instance.create_surface(window.clone()).unwrap();
+
+        let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+            power_preference: wgpu::PowerPreference::default(),
+            compatible_surface: Some(&surface),
+            force_fallback_adapter: false,
+        }))
+        .unwrap();
+
+        let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+            label: Some("oc3_device"),
+            required_features: wgpu::Features::empty(),
+            required_limits: wgpu::Limits::default(),
+            ..Default::default()
+        }))
+        .unwrap();
+
+        let surface_caps = surface.get_capabilities(&adapter);
+        let surface_format = surface_caps
+            .formats
+            .iter()
+            .find(|f| f.is_srgb())
+            .copied()
+            .unwrap_or(surface_caps.formats[0]);
+
+        let config = wgpu::SurfaceConfiguration {
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+            format: surface_format,
+            width: size.width.max(1),
+            height: size.height.max(1),
+            present_mode: wgpu::PresentMode::AutoVsync,
+            alpha_mode: surface_caps.alpha_modes[0],
+            view_formats: vec![],
+            desired_maximum_frame_latency: 2,
+        };
+        surface.configure(&device, &config);
+
+        // Camera uniform buffer and bind group
+        let camera_uniform = CameraUniform {
+            center: [0.0, 0.0],
+            zoom: 20.0,
+            aspect: 1.0,
+            viewport_w: size.width as f32,
+            viewport_h: size.height as f32,
+            _pad0: 0.0,
+            _pad1: 0.0,
+        };
+        let camera_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("camera_buffer"),
+            contents: bytemuck::cast_slice(&[camera_uniform]),
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+        });
+
+        let camera_bind_group_layout =
+            device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                entries: &[wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::VERTEX | wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                }],
+                label: Some("camera_bind_group_layout"),
+            });
+
+        let camera_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            layout: &camera_bind_group_layout,
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: camera_buffer.as_entire_binding(),
+            }],
+            label: Some("camera_bind_group"),
+        });
+
+        // Create pipelines
+        let tile_pipeline = Self::create_pipeline(
+            &device,
+            &camera_bind_group_layout,
+            surface_format,
+            "tile",
+            include_str!("shaders/tile.wgsl"),
+            TileInstance::desc(),
+            false,
+        );
+        let unit_pipeline = Self::create_pipeline(
+            &device,
+            &camera_bind_group_layout,
+            surface_format,
+            "unit",
+            include_str!("shaders/unit.wgsl"),
+            UnitInstance::desc(),
+            true,
+        );
+        let city_pipeline = Self::create_pipeline(
+            &device,
+            &camera_bind_group_layout,
+            surface_format,
+            "city",
+            include_str!("shaders/city.wgsl"),
+            CityInstance::desc(),
+            true,
+        );
+
+        Renderer {
+            surface,
+            device,
+            queue,
+            config,
+            window,
+            camera_buffer,
+            camera_bind_group,
+            tile_pipeline,
+            unit_pipeline,
+            city_pipeline,
+            tile_buffer: None,
+            tile_count: 0,
+            unit_buffer: None,
+            unit_count: 0,
+            city_buffer: None,
+            city_count: 0,
+        }
+    }
+
+    fn create_pipeline(
+        device: &wgpu::Device,
+        camera_layout: &wgpu::BindGroupLayout,
+        format: wgpu::TextureFormat,
+        name: &str,
+        wgsl_source: &str,
+        instance_layout: wgpu::VertexBufferLayout<'static>,
+        alpha_blend: bool,
+    ) -> wgpu::RenderPipeline {
+        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some(name),
+            source: wgpu::ShaderSource::Wgsl(wgsl_source.into()),
+        });
+
+        let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some(name),
+            bind_group_layouts: &[camera_layout],
+            ..Default::default()
+        });
+
+        let blend = if alpha_blend {
+            Some(wgpu::BlendState::ALPHA_BLENDING)
+        } else {
+            None
+        };
+
+        device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some(name),
+            layout: Some(&layout),
+            vertex: wgpu::VertexState {
+                module: &shader,
+                entry_point: Some("vs_main"),
+                buffers: &[instance_layout],
+                compilation_options: Default::default(),
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &shader,
+                entry_point: Some("fs_main"),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format,
+                    blend,
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+                compilation_options: Default::default(),
+            }),
+            primitive: wgpu::PrimitiveState {
+                topology: wgpu::PrimitiveTopology::TriangleList,
+                ..Default::default()
+            },
+            depth_stencil: None,
+            multisample: wgpu::MultisampleState::default(),
+            multiview_mask: None,
+            cache: None,
+        })
+    }
+
+    pub fn resize(&mut self, new_size: winit::dpi::PhysicalSize<u32>) {
+        if new_size.width > 0 && new_size.height > 0 {
+            self.config.width = new_size.width;
+            self.config.height = new_size.height;
+            self.surface.configure(&self.device, &self.config);
+        }
+    }
+
+    pub fn update_camera(&self, uniform: &CameraUniform) {
+        self.queue
+            .write_buffer(&self.camera_buffer, 0, bytemuck::cast_slice(&[*uniform]));
+    }
+
+    pub fn upload_tiles(&mut self, instances: &[TileInstance]) {
+        self.tile_count = instances.len() as u32;
+        if instances.is_empty() {
+            self.tile_buffer = None;
+            return;
+        }
+        self.tile_buffer = Some(self.device.create_buffer_init(
+            &wgpu::util::BufferInitDescriptor {
+                label: Some("tile_instances"),
+                contents: bytemuck::cast_slice(instances),
+                usage: wgpu::BufferUsages::VERTEX,
+            },
+        ));
+    }
+
+    pub fn upload_units(&mut self, instances: &[UnitInstance]) {
+        self.unit_count = instances.len() as u32;
+        if instances.is_empty() {
+            self.unit_buffer = None;
+            return;
+        }
+        self.unit_buffer = Some(self.device.create_buffer_init(
+            &wgpu::util::BufferInitDescriptor {
+                label: Some("unit_instances"),
+                contents: bytemuck::cast_slice(instances),
+                usage: wgpu::BufferUsages::VERTEX,
+            },
+        ));
+    }
+
+    pub fn upload_cities(&mut self, instances: &[CityInstance]) {
+        self.city_count = instances.len() as u32;
+        if instances.is_empty() {
+            self.city_buffer = None;
+            return;
+        }
+        self.city_buffer = Some(self.device.create_buffer_init(
+            &wgpu::util::BufferInitDescriptor {
+                label: Some("city_instances"),
+                contents: bytemuck::cast_slice(instances),
+                usage: wgpu::BufferUsages::VERTEX,
+            },
+        ));
+    }
+
+    pub fn render(
+        &self,
+        text_renderer: Option<(
+            &glyphon::TextRenderer,
+            &glyphon::TextAtlas,
+            &glyphon::Viewport,
+        )>,
+    ) -> Result<(), wgpu::SurfaceError> {
+        let output = self.surface.get_current_texture()?;
+        let view = output
+            .texture
+            .create_view(&wgpu::TextureViewDescriptor::default());
+
+        let mut encoder = self
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("render_encoder"),
+            });
+
+        {
+            let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("main_pass"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &view,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color {
+                            r: 0.05,
+                            g: 0.05,
+                            b: 0.08,
+                            a: 1.0,
+                        }),
+                        store: wgpu::StoreOp::Store,
+                    },
+                    depth_slice: None,
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+
+            // Pass 1: Tiles
+            if let Some(ref buf) = self.tile_buffer {
+                render_pass.set_pipeline(&self.tile_pipeline);
+                render_pass.set_bind_group(0, &self.camera_bind_group, &[]);
+                render_pass.set_vertex_buffer(0, buf.slice(..));
+                render_pass.draw(0..6, 0..self.tile_count);
+            }
+
+            // Pass 2: Cities
+            if let Some(ref buf) = self.city_buffer {
+                render_pass.set_pipeline(&self.city_pipeline);
+                render_pass.set_bind_group(0, &self.camera_bind_group, &[]);
+                render_pass.set_vertex_buffer(0, buf.slice(..));
+                render_pass.draw(0..6, 0..self.city_count);
+            }
+
+            // Pass 3: Units
+            if let Some(ref buf) = self.unit_buffer {
+                render_pass.set_pipeline(&self.unit_pipeline);
+                render_pass.set_bind_group(0, &self.camera_bind_group, &[]);
+                render_pass.set_vertex_buffer(0, buf.slice(..));
+                render_pass.draw(0..6, 0..self.unit_count);
+            }
+
+            // Pass 4: Text overlays
+            if let Some((tr, atlas, viewport)) = text_renderer {
+                let _ = tr.render(atlas, viewport, &mut render_pass);
+            }
+        }
+
+        self.queue.submit(std::iter::once(encoder.finish()));
+        output.present();
+
+        Ok(())
+    }
+}

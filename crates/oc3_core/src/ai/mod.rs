@@ -457,9 +457,7 @@ impl Agent for SimpleAgent {
                             destination: goal,
                         };
                     }
-                    if let Some(dest) =
-                        self.move_toward_adjacent(valid_destinations, goal, wrap)
-                    {
+                    if let Some(dest) = self.move_toward_adjacent(valid_destinations, goal, wrap) {
                         return Command::MoveUnit {
                             unit_id: *unit_id,
                             destination: dest,
