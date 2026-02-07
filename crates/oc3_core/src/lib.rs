@@ -1,3 +1,4 @@
+pub mod ai;
 pub mod dynamic;
 pub mod engine;
 pub mod id;

@@ -1020,7 +1020,7 @@ mod tests {
         }
     }
 
-    fn test_config_no_mods() -> GameConfig {
+    fn _test_config_no_mods() -> GameConfig {
         GameConfig {
             world: WorldConfig {
                 width: 10,
@@ -1694,11 +1694,11 @@ mod tests {
         // Capture final state
         let original_world = engine.world.borrow();
         let original_turn = engine.current_turn();
-        let original_p0_pos =
+        let _original_p0_pos =
             original_world.units.position[original_world.units.get(uid0).unwrap()];
-        let original_p1_fortified =
+        let _original_p1_fortified =
             original_world.units.fortified[original_world.units.get(uid1).unwrap()];
-        let original_unit_count = original_world.units.count();
+        let _original_unit_count = original_world.units.count();
         drop(original_world);
 
         // Build log and replay
@@ -2037,7 +2037,6 @@ mod tests {
 
         let world = engine.world.borrow();
         let attacker_alive = world.units.is_alive(attacker);
-        let defender_alive = world.units.is_alive(defender);
         drop(world);
 
         // Check PlayerView for both players — the dead unit should not appear
@@ -2338,7 +2337,7 @@ mod tests {
 
     #[test]
     fn test_available_commands_unit_surrounded_by_ocean() {
-        let mut engine = Engine::new_game(&test_config()).unwrap();
+        let engine = Engine::new_game(&test_config()).unwrap();
         let uid = spawn_warrior(&engine, PlayerId(0), TileCoord { x: 5, y: 5 });
         // Set all neighbors to ocean
         {
