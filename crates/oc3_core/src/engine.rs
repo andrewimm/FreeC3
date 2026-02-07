@@ -194,112 +194,142 @@ impl Engine {
 
     /// Returns the list of available commands for the given player.
     pub fn available_commands(&self, player: PlayerId) -> Vec<AvailableCommand> {
-        let world = self.world.borrow();
         let mut commands = Vec::new();
+        let mut settler_candidates: Vec<(crate::id::UnitId, crate::types::TileCoord)> = Vec::new();
 
-        for (uid, idx) in world.units.iter_alive() {
-            if world.units.owner[idx] != player {
-                continue;
-            }
+        {
+            let world = self.world.borrow();
 
-            let movement = world.units.movement[idx];
-            if movement <= 0 {
-                continue;
-            }
-
-            let pos = world.units.position[idx];
-
-            // Move destinations: adjacent passable tiles
-            let neighbors = world.tiles.neighbors(pos.x, pos.y);
-            let mut valid_dests = Vec::new();
-            for dest in &neighbors {
-                let tile_idx = world.tiles.idx(dest.x, dest.y);
-                let terrain = world.tiles.terrain[tile_idx];
-                if !matches!(
-                    terrain,
-                    crate::tile::Terrain::Ocean | crate::tile::Terrain::Mountain
-                ) {
-                    valid_dests.push(*dest);
-                }
-            }
-            if !valid_dests.is_empty() {
-                commands.push(AvailableCommand::Move {
-                    unit_id: uid,
-                    valid_destinations: valid_dests,
-                });
-            }
-
-            // Attack targets: adjacent enemy units on visible tiles
-            let mut targets = Vec::new();
-            for (other_uid, other_idx) in world.units.iter_alive() {
-                if world.units.owner[other_idx] == player {
+            for (uid, idx) in world.units.iter_alive() {
+                if world.units.owner[idx] != player {
                     continue;
                 }
-                let other_pos = world.units.position[other_idx];
-                if neighbors.contains(&other_pos) {
-                    // Check visibility
-                    let vis = world.tiles.get_visibility(player, other_pos.x, other_pos.y);
-                    if vis == crate::tile::Visibility::Visible {
-                        targets.push(other_uid);
+
+                let movement = world.units.movement[idx];
+                if movement <= 0 {
+                    continue;
+                }
+
+                let pos = world.units.position[idx];
+
+                // Move destinations: adjacent passable tiles
+                let neighbors = world.tiles.neighbors(pos.x, pos.y);
+                let mut valid_dests = Vec::new();
+                for dest in &neighbors {
+                    let tile_idx = world.tiles.idx(dest.x, dest.y);
+                    let terrain = world.tiles.terrain[tile_idx];
+                    if !matches!(
+                        terrain,
+                        crate::tile::Terrain::Ocean | crate::tile::Terrain::Mountain
+                    ) {
+                        valid_dests.push(*dest);
+                    }
+                }
+                if !valid_dests.is_empty() {
+                    commands.push(AvailableCommand::Move {
+                        unit_id: uid,
+                        valid_destinations: valid_dests,
+                    });
+                }
+
+                // Attack targets: adjacent enemy units on visible tiles
+                let mut targets = Vec::new();
+                for (other_uid, other_idx) in world.units.iter_alive() {
+                    if world.units.owner[other_idx] == player {
+                        continue;
+                    }
+                    let other_pos = world.units.position[other_idx];
+                    if neighbors.contains(&other_pos) {
+                        // Check visibility
+                        let vis = world.tiles.get_visibility(player, other_pos.x, other_pos.y);
+                        if vis == crate::tile::Visibility::Visible {
+                            targets.push(other_uid);
+                        }
+                    }
+                }
+                if !targets.is_empty() {
+                    commands.push(AvailableCommand::Attack {
+                        unit_id: uid,
+                        targets,
+                    });
+                }
+
+                // Fortify: if not already fortified
+                if !world.units.fortified[idx] {
+                    commands.push(AvailableCommand::Fortify { unit_id: uid });
+                }
+
+                // FoundCity candidate: if unit has found_city trait
+                let type_id = world.units.unit_type[idx];
+                if let Some(ut) = world.unit_types.get(type_id) {
+                    if ut.traits.contains(&"found_city".to_string()) {
+                        settler_candidates.push((uid, pos));
                     }
                 }
             }
-            if !targets.is_empty() {
-                commands.push(AvailableCommand::Attack {
-                    unit_id: uid,
-                    targets,
-                });
-            }
 
-            // Fortify: if not already fortified
-            if !world.units.fortified[idx] {
-                commands.push(AvailableCommand::Fortify { unit_id: uid });
-            }
+            // SetProduction: for each city owned by this player
+            // Build the base list of producible unit types (non-settler) + wealth
+            let base_options: Vec<crate::protocol::ProductionOption> = world
+                .unit_types
+                .iter()
+                .filter(|ut| !ut.traits.contains(&"found_city".to_string()))
+                .map(|ut| crate::protocol::ProductionOption {
+                    name: ut.name.clone(),
+                    item: crate::city::ProductionItem::Unit {
+                        unit_type_id: ut.id,
+                    },
+                    cost: ut.cost,
+                })
+                .collect();
+            let settler_options: Vec<crate::protocol::ProductionOption> = world
+                .unit_types
+                .iter()
+                .filter(|ut| ut.traits.contains(&"found_city".to_string()))
+                .map(|ut| crate::protocol::ProductionOption {
+                    name: ut.name.clone(),
+                    item: crate::city::ProductionItem::Unit {
+                        unit_type_id: ut.id,
+                    },
+                    cost: ut.cost,
+                })
+                .collect();
+            let wealth_option = crate::protocol::ProductionOption {
+                name: "wealth".to_string(),
+                item: crate::city::ProductionItem::Wealth,
+                cost: 0,
+            };
 
-            // FoundCity: if unit has found_city trait
-            let type_id = world.units.unit_type[idx];
-            if let Some(ut) = world.unit_types.get(type_id) {
-                if ut.traits.contains(&"found_city".to_string()) {
-                    commands.push(AvailableCommand::FoundCity { unit_id: uid });
+            let mut has_idle_city = false;
+            for (cid, idx) in world.cities.iter_alive() {
+                if world.cities.owner[idx] == player {
+                    if world.cities.producing[idx].is_none() {
+                        has_idle_city = true;
+                    }
+                    let mut options = base_options.clone();
+                    // Only offer settler-type units if this city has pop >= 3
+                    if world.cities.population[idx] >= 3 {
+                        options.extend(settler_options.iter().cloned());
+                    }
+                    options.push(wealth_option.clone());
+                    commands.push(AvailableCommand::SetProduction {
+                        city_id: cid,
+                        options,
+                    });
                 }
+            }
+
+            // EndTurn is only available when all cities have production set
+            if !has_idle_city {
+                commands.push(AvailableCommand::EndTurn);
             }
         }
 
-        // SetProduction: for each city owned by this player
-        // Build the list of producible unit types + wealth
-        let mut production_options: Vec<crate::protocol::ProductionOption> = world
-            .unit_types
-            .iter()
-            .map(|ut| crate::protocol::ProductionOption {
-                name: ut.name.clone(),
-                item: crate::city::ProductionItem::Unit {
-                    unit_type_id: ut.id,
-                },
-                cost: ut.cost,
-            })
-            .collect();
-        production_options.push(crate::protocol::ProductionOption {
-            name: "wealth".to_string(),
-            item: crate::city::ProductionItem::Wealth,
-            cost: 0,
-        });
-
-        let mut has_idle_city = false;
-        for (cid, idx) in world.cities.iter_alive() {
-            if world.cities.owner[idx] == player {
-                if world.cities.producing[idx].is_none() {
-                    has_idle_city = true;
-                }
-                commands.push(AvailableCommand::SetProduction {
-                    city_id: cid,
-                    options: production_options.clone(),
-                });
+        // FoundCity: check via Lua hook (requires dropping world borrow first)
+        for (uid, pos) in settler_candidates {
+            if self.check_can_found_city(pos).is_none() {
+                commands.push(AvailableCommand::FoundCity { unit_id: uid });
             }
-        }
-
-        // EndTurn is only available when all cities have production set
-        if !has_idle_city {
-            commands.push(AvailableCommand::EndTurn);
         }
 
         commands
@@ -738,6 +768,11 @@ impl Engine {
                 .collect()
         };
 
+        let (map_width, wrap_x) = {
+            let world = self.world.borrow();
+            (world.tiles.width, world.tiles.wrap_x)
+        };
+
         let city_pos_lua = city_positions
             .iter()
             .map(|(x, y)| format!("{{x={x}, y={y}}}"))
@@ -752,7 +787,9 @@ impl Engine {
                 terrain = "{terrain}",
                 blocked = false,
                 reason = "",
-                existing_cities = {{ {city_pos_lua} }}
+                existing_cities = {{ {city_pos_lua} }},
+                map_width = {map_width},
+                wrap_x = {wrap_x}
             }}
             ctx = fire_hook("on_can_found_city", ctx)
             return ctx
@@ -760,6 +797,7 @@ impl Engine {
             x = pos.x,
             y = pos.y,
             terrain = terrain_str,
+            wrap_x = if wrap_x { "true" } else { "false" },
         );
 
         match self.scripts.lua.load(&code).eval::<mlua::Table>() {
@@ -1086,6 +1124,23 @@ impl Engine {
             crate::city::ProductionItem::Wealth => ("wealth".to_string(), 0),
         };
 
+        // Defense-in-depth: reject settler production if city pop < 3
+        if let crate::city::ProductionItem::Unit { unit_type_id } = &item {
+            let world = self.world.borrow();
+            let is_settler = world
+                .unit_types
+                .get(*unit_type_id)
+                .is_some_and(|ut| ut.traits.contains(&"found_city".to_string()));
+            if is_settler {
+                let city_idx = world.cities.get(city_id).unwrap();
+                if world.cities.population[city_idx] < 3 {
+                    return CommandResult::err(GameError::Custom(
+                        "city needs population 3 or more to build a settler".to_string(),
+                    ));
+                }
+            }
+        }
+
         // Fire on_can_produce hook for validation (skip for wealth — always valid)
         if !matches!(item, crate::city::ProductionItem::Wealth) {
             let code = format!(
@@ -1311,19 +1366,23 @@ impl Engine {
                     });
 
                     // Spawn the produced unit
+                    let mut is_settler_type = false;
                     if let Some(crate::city::ProductionItem::Unit { unit_type_id }) = &producing {
-                        let unit_id = {
+                        let (unit_id, settler) = {
                             let mut world = self.world.borrow_mut();
                             if let Some(template) = world.unit_types.get(*unit_type_id).cloned() {
-                                Some(
+                                let is_settler =
+                                    template.traits.contains(&"found_city".to_string());
+                                let uid =
                                     world
                                         .units
-                                        .spawn(*unit_type_id, player, city_pos, &template),
-                                )
+                                        .spawn(*unit_type_id, player, city_pos, &template);
+                                (Some(uid), is_settler)
                             } else {
-                                None
+                                (None, false)
                             }
                         };
+                        is_settler_type = settler;
                         if let Some(uid) = unit_id {
                             events.push(Event::UnitProduced {
                                 city_id,
@@ -1335,6 +1394,7 @@ impl Engine {
                     }
 
                     // Reset production: clear producing and set overflow
+                    // Also reduce population by 2 (min 1) if a settler was produced
                     {
                         let mut world = self.world.borrow_mut();
                         let idx = match world.cities.get(city_id) {
@@ -1344,6 +1404,16 @@ impl Engine {
                         world.cities.producing[idx] = None;
                         world.cities.production_cost[idx] = 0;
                         world.cities.shield_stockpile[idx] = overflow;
+
+                        if is_settler_type {
+                            world.cities.population[idx] =
+                                (world.cities.population[idx] - 2).max(1);
+                        }
+                    }
+
+                    // Reassign worked tiles if settler cost reduced population
+                    if is_settler_type {
+                        self.reassign_city_tiles(city_id);
                     }
 
                     // Update visibility for new unit
@@ -4139,6 +4209,13 @@ mod tests {
             )
         };
 
+        // Grow city to pop 3 so settler production is allowed
+        {
+            let mut world = engine.world.borrow_mut();
+            let idx = world.cities.get(city_id).unwrap();
+            world.cities.population[idx] = 3;
+        }
+
         // Set production to warrior
         engine.submit_command(
             PlayerId(0),
@@ -5403,6 +5480,303 @@ mod tests {
             back.tiles.owner[tile_idx],
             Some(PlayerId(0)),
             "Tile at city center should be owned"
+        );
+    }
+
+    #[test]
+    fn test_wrapping_distance_blocks_city_founding() {
+        // On a wrapping map of width 10, cities at x=1 and x=9 are only distance 2 apart
+        let config = GameConfig {
+            world: WorldConfig {
+                width: 10,
+                height: 10,
+                wrap_x: true,
+                num_players: 2,
+                seed: 42,
+            },
+            mod_paths: vec!["base".to_string()],
+            units_per_player: vec![],
+            max_turns: None,
+        };
+        let mut engine = Engine::new_game(&config).unwrap();
+
+        // Found first city at x=1
+        let _city1 = found_city(&mut engine, PlayerId(0), TileCoord { x: 1, y: 5 }, "Rome");
+        set_production_warrior(&mut engine, PlayerId(0), _city1);
+
+        // Try to found city at x=9 — only 2 tiles away via wrapping, should be blocked
+        let settler2 = spawn_settler(&engine, PlayerId(0), TileCoord { x: 9, y: 5 });
+        let result = engine.submit_command(
+            PlayerId(0),
+            Command::FoundCity {
+                settler_id: settler2,
+                name: "Carthage".to_string(),
+            },
+        );
+        assert!(
+            !result.is_ok(),
+            "should block founding within wrapped distance 2"
+        );
+    }
+
+    #[test]
+    fn test_wrapping_distance_allows_city_founding_beyond_min_spacing() {
+        // On a wrapping map of width 10, cities at x=1 and x=6 are distance 5 apart
+        let config = GameConfig {
+            world: WorldConfig {
+                width: 10,
+                height: 10,
+                wrap_x: true,
+                num_players: 2,
+                seed: 42,
+            },
+            mod_paths: vec!["base".to_string()],
+            units_per_player: vec![],
+            max_turns: None,
+        };
+        let mut engine = Engine::new_game(&config).unwrap();
+
+        // Found first city at x=1
+        let _city1 = found_city(&mut engine, PlayerId(0), TileCoord { x: 1, y: 5 }, "Rome");
+        set_production_warrior(&mut engine, PlayerId(0), _city1);
+
+        // Found city at x=6 — distance 5 via wrapping (or 5 directly), should succeed
+        let settler2 = spawn_settler(&engine, PlayerId(0), TileCoord { x: 6, y: 5 });
+        let result = engine.submit_command(
+            PlayerId(0),
+            Command::FoundCity {
+                settler_id: settler2,
+                name: "Carthage".to_string(),
+            },
+        );
+        assert!(
+            result.is_ok(),
+            "should allow founding at distance > 2: {:?}",
+            result.errors
+        );
+    }
+
+    #[test]
+    fn test_found_city_suppressed_in_available_commands_when_too_close() {
+        let mut engine = Engine::new_game(&test_config()).unwrap();
+
+        // Found a city
+        let city_id = found_city(&mut engine, PlayerId(0), TileCoord { x: 5, y: 5 }, "Rome");
+        set_production_warrior(&mut engine, PlayerId(0), city_id);
+
+        // Spawn a settler 1 tile away (within minimum spacing)
+        let _settler = spawn_settler(&engine, PlayerId(0), TileCoord { x: 6, y: 5 });
+        engine.update_visibility(PlayerId(0));
+
+        let available = engine.available_commands(PlayerId(0));
+        let has_found_city = available
+            .iter()
+            .any(|c| matches!(c, AvailableCommand::FoundCity { .. }));
+        assert!(
+            !has_found_city,
+            "FoundCity should not be available when too close to existing city"
+        );
+    }
+
+    #[test]
+    fn test_settler_filtered_from_production_options_when_pop_less_than_3() {
+        let mut engine = Engine::new_game(&test_config()).unwrap();
+        let city_id = found_city(&mut engine, PlayerId(0), TileCoord { x: 5, y: 5 }, "Rome");
+        set_production_warrior(&mut engine, PlayerId(0), city_id);
+
+        // City has pop 1 (default) — settler should not be in options
+        let available = engine.available_commands(PlayerId(0));
+        for cmd in &available {
+            if let AvailableCommand::SetProduction {
+                city_id: cid,
+                options,
+            } = cmd
+            {
+                if *cid == city_id {
+                    assert!(
+                        !options.iter().any(|o| o.name == "settler"),
+                        "settler should not be in production options at pop 1"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn test_settler_available_in_production_options_when_pop_3() {
+        let mut engine = Engine::new_game(&test_config()).unwrap();
+        let city_id = found_city(&mut engine, PlayerId(0), TileCoord { x: 5, y: 5 }, "Rome");
+        set_production_warrior(&mut engine, PlayerId(0), city_id);
+
+        // Grow city to pop 3
+        {
+            let mut world = engine.world.borrow_mut();
+            let idx = world.cities.get(city_id).unwrap();
+            world.cities.population[idx] = 3;
+        }
+
+        let available = engine.available_commands(PlayerId(0));
+        for cmd in &available {
+            if let AvailableCommand::SetProduction {
+                city_id: cid,
+                options,
+            } = cmd
+            {
+                if *cid == city_id {
+                    assert!(
+                        options.iter().any(|o| o.name == "settler"),
+                        "settler should be in production options at pop 3"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn test_settler_production_rejected_when_city_pop_less_than_3() {
+        let mut engine = Engine::new_game(&test_config()).unwrap();
+        let city_id = found_city(&mut engine, PlayerId(0), TileCoord { x: 5, y: 5 }, "Rome");
+
+        let settler_type_id = {
+            let world = engine.world.borrow();
+            world.unit_types.get_by_name("settler").unwrap().id
+        };
+
+        // Try to set production to settler with pop 1
+        let result = engine.submit_command(
+            PlayerId(0),
+            Command::SetProduction {
+                city_id,
+                item: crate::city::ProductionItem::Unit {
+                    unit_type_id: settler_type_id,
+                },
+            },
+        );
+        assert!(
+            !result.is_ok(),
+            "setting settler production should fail at pop 1"
+        );
+    }
+
+    #[test]
+    fn test_settler_production_reduces_population_by_2() {
+        let mut engine = Engine::new_game(&test_config()).unwrap();
+        let city_id = found_city(&mut engine, PlayerId(0), TileCoord { x: 5, y: 5 }, "Rome");
+
+        // Grow city to pop 4 (food_stockpile=0 prevents growth during food processing)
+        {
+            let mut world = engine.world.borrow_mut();
+            let idx = world.cities.get(city_id).unwrap();
+            world.cities.population[idx] = 4;
+            world.cities.food_stockpile[idx] = 0;
+        }
+
+        let settler_type_id = {
+            let world = engine.world.borrow();
+            world.unit_types.get_by_name("settler").unwrap().id
+        };
+
+        // Set production to settler
+        engine.submit_command(
+            PlayerId(0),
+            Command::SetProduction {
+                city_id,
+                item: crate::city::ProductionItem::Unit {
+                    unit_type_id: settler_type_id,
+                },
+            },
+        );
+
+        // Complete production immediately by filling shields
+        {
+            let mut world = engine.world.borrow_mut();
+            let idx = world.cities.get(city_id).unwrap();
+            world.cities.shield_stockpile[idx] = 30; // settler cost is 30
+        }
+
+        // Record pop before turn processing
+        let pop_before = {
+            let world = engine.world.borrow();
+            let idx = world.cities.get(city_id).unwrap();
+            world.cities.population[idx]
+        };
+
+        // End turn for P0, then P1, so production processes for P0 at start of new turn
+        engine.submit_command(PlayerId(0), Command::EndTurn);
+        engine.submit_command(PlayerId(1), Command::EndTurn);
+
+        // Check that population dropped by at least 2 (settler cost)
+        let world = engine.world.borrow();
+        let idx = world.cities.get(city_id).unwrap();
+        let pop_after = world.cities.population[idx];
+        assert!(
+            pop_before - pop_after >= 2,
+            "settler production should reduce pop by at least 2 (was {}, now {})",
+            pop_before,
+            pop_after
+        );
+        // Verify a settler was actually produced
+        let settler_count = world
+            .units
+            .iter_alive()
+            .filter(|&(_, uidx)| {
+                world.units.owner[uidx] == PlayerId(0) && {
+                    let tid = world.units.unit_type[uidx];
+                    world
+                        .unit_types
+                        .get(tid)
+                        .is_some_and(|ut| ut.traits.contains(&"found_city".to_string()))
+                }
+            })
+            .count();
+        assert!(settler_count >= 1, "a settler should have been produced");
+    }
+
+    #[test]
+    fn test_settler_production_pop_min_1() {
+        let mut engine = Engine::new_game(&test_config()).unwrap();
+        let city_id = found_city(&mut engine, PlayerId(0), TileCoord { x: 5, y: 5 }, "Rome");
+
+        // Set pop to exactly 3 (minimum for settler); food_stockpile=0 prevents growth
+        {
+            let mut world = engine.world.borrow_mut();
+            let idx = world.cities.get(city_id).unwrap();
+            world.cities.population[idx] = 3;
+            world.cities.food_stockpile[idx] = 0;
+        }
+
+        let settler_type_id = {
+            let world = engine.world.borrow();
+            world.unit_types.get_by_name("settler").unwrap().id
+        };
+
+        // Set production to settler and complete it
+        engine.submit_command(
+            PlayerId(0),
+            Command::SetProduction {
+                city_id,
+                item: crate::city::ProductionItem::Unit {
+                    unit_type_id: settler_type_id,
+                },
+            },
+        );
+
+        {
+            let mut world = engine.world.borrow_mut();
+            let idx = world.cities.get(city_id).unwrap();
+            world.cities.shield_stockpile[idx] = 30;
+        }
+
+        // End turn for P0, then P1, so production processes for P0 at start of new turn
+        engine.submit_command(PlayerId(0), Command::EndTurn);
+        engine.submit_command(PlayerId(1), Command::EndTurn);
+
+        // Pop should be max(3-2, 1) = 1
+        let world = engine.world.borrow();
+        let idx = world.cities.get(city_id).unwrap();
+        assert_eq!(
+            world.cities.population[idx], 1,
+            "population should be 1 (min) after settler from pop 3"
         );
     }
 }

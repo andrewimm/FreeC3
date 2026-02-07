@@ -26,27 +26,56 @@ impl SimpleAgent {
         view.known_units.iter().find(|u| u.id == uid)
     }
 
-    /// Chebyshev distance between two positions.
-    fn distance(a: TileCoord, b: TileCoord) -> u32 {
-        let dx = (a.x as i64 - b.x as i64).unsigned_abs() as u32;
+    /// Chebyshev distance between two positions, optionally accounting for map wrapping.
+    fn distance(a: TileCoord, b: TileCoord, wrap_width: Option<u32>) -> u32 {
+        let mut dx = (a.x as i64 - b.x as i64).unsigned_abs() as u32;
+        if let Some(w) = wrap_width {
+            dx = dx.min(w - dx);
+        }
         let dy = (a.y as i64 - b.y as i64).unsigned_abs() as u32;
         dx.max(dy)
     }
 
+    /// Get the wrap_width parameter from a view (Some(width) if wrapping, None otherwise).
+    fn wrap_width(view: &PlayerView) -> Option<u32> {
+        if view.wrap_x {
+            Some(view.map_width)
+        } else {
+            None
+        }
+    }
+
     /// Pick the best move destination toward a target.
-    fn move_toward(&self, destinations: &[TileCoord], target: TileCoord) -> Option<TileCoord> {
+    fn move_toward(
+        &self,
+        destinations: &[TileCoord],
+        target: TileCoord,
+        wrap: Option<u32>,
+    ) -> Option<TileCoord> {
         destinations
             .iter()
-            .min_by_key(|d| Self::distance(**d, target))
+            .min_by_key(|d| Self::distance(**d, target, wrap))
             .copied()
     }
 
     /// Pick the best move destination away from a threat.
-    fn move_away(&self, destinations: &[TileCoord], threat: TileCoord) -> Option<TileCoord> {
+    fn move_away(
+        &self,
+        destinations: &[TileCoord],
+        threat: TileCoord,
+        wrap: Option<u32>,
+    ) -> Option<TileCoord> {
         destinations
             .iter()
-            .max_by_key(|d| Self::distance(**d, threat))
+            .max_by_key(|d| Self::distance(**d, threat, wrap))
             .copied()
+    }
+
+    /// Check if the player already has a settler unit.
+    fn has_settler_unit(view: &PlayerView) -> bool {
+        view.known_units
+            .iter()
+            .any(|u| u.owner == view.player && u.unit_type_name == "settler")
     }
 
     /// Find unseen tiles near a unit's position by checking which visible tile
@@ -126,9 +155,10 @@ impl SimpleAgent {
 
     /// Check if there's a friendly city within a given distance of a position.
     fn has_nearby_city(&self, view: &PlayerView, pos: TileCoord, max_dist: u32) -> bool {
+        let wrap = Self::wrap_width(view);
         view.own_cities
             .iter()
-            .any(|c| Self::distance(pos, c.position) <= max_dist)
+            .any(|c| Self::distance(pos, c.position, wrap) <= max_dist)
     }
 
     /// Count the player's military (non-civilian) units visible in the view.
@@ -143,6 +173,7 @@ impl SimpleAgent {
 impl Agent for SimpleAgent {
     fn decide(&mut self, view: &PlayerView, available: &[AvailableCommand]) -> Command {
         let my_player = view.player;
+        let wrap = Self::wrap_width(view);
 
         // 1. Found cities: if we have a settler and no city within 4 tiles, found one
         for cmd in available {
@@ -160,6 +191,7 @@ impl Agent for SimpleAgent {
         }
 
         // 2. Set production for idle cities
+        let has_settler = Self::has_settler_unit(view);
         for cmd in available {
             if let AvailableCommand::SetProduction { city_id, options } = cmd {
                 // Check if this city already has production set
@@ -169,10 +201,11 @@ impl Agent for SimpleAgent {
                     let military_count = self.count_military_units(view);
                     let city_count = view.own_cities.len();
 
-                    // Heuristic: warriors if < 3 military, settlers if < 3 cities, else warriors
+                    // Heuristic: warriors if < 3 military, settlers if < 3 cities
+                    // (but only if we don't already have a settler), else warriors
                     let target_name = if military_count < 3 {
                         "warrior"
-                    } else if city_count < 3 {
+                    } else if city_count < 3 && !has_settler {
                         "settler"
                     } else {
                         "warrior"
@@ -226,11 +259,15 @@ impl Agent for SimpleAgent {
                             if let Some(target_snap) = targets
                                 .iter()
                                 .filter_map(|tid| self.find_unit(view, *tid))
-                                .min_by_key(|e| Self::distance(unit.position, e.position))
+                                .min_by_key(|e| {
+                                    Self::distance(unit.position, e.position, wrap)
+                                })
                             {
-                                if let Some(retreat) =
-                                    self.move_away(valid_destinations, target_snap.position)
-                                {
+                                if let Some(retreat) = self.move_away(
+                                    valid_destinations,
+                                    target_snap.position,
+                                    wrap,
+                                ) {
                                     return Command::MoveUnit {
                                         unit_id: *unit_id,
                                         destination: retreat,
@@ -293,11 +330,11 @@ impl Agent for SimpleAgent {
                     // Chase visible enemies within 5 tiles
                     if let Some(nearest_enemy) = enemies
                         .iter()
-                        .filter(|e| Self::distance(unit.position, e.position) <= 5)
-                        .min_by_key(|e| Self::distance(unit.position, e.position))
+                        .filter(|e| Self::distance(unit.position, e.position, wrap) <= 5)
+                        .min_by_key(|e| Self::distance(unit.position, e.position, wrap))
                     {
                         if let Some(dest) =
-                            self.move_toward(valid_destinations, nearest_enemy.position)
+                            self.move_toward(valid_destinations, nearest_enemy.position, wrap)
                         {
                             return Command::MoveUnit {
                                 unit_id: *unit_id,
@@ -695,5 +732,89 @@ mod tests {
             total_units,
             engine.current_turn()
         );
+    }
+
+    #[test]
+    fn test_ai_does_not_build_settler_when_one_exists() {
+        use crate::protocol::AvailableCommand;
+
+        let engine = Engine::new_game(&test_config()).unwrap();
+        // Player has a settler and 3 warriors (triggers settler heuristic normally)
+        let _settler = spawn_settler(&engine, PlayerId(0), TileCoord { x: 5, y: 5 });
+        let _w1 = spawn_warrior(&engine, PlayerId(0), TileCoord { x: 3, y: 3 });
+        let _w2 = spawn_warrior(&engine, PlayerId(0), TileCoord { x: 4, y: 3 });
+        let _w3 = spawn_warrior(&engine, PlayerId(0), TileCoord { x: 3, y: 4 });
+        engine.update_visibility(PlayerId(0));
+
+        let mut agent = SimpleAgent::new(ChaCha8Rng::seed_from_u64(42));
+
+        // Create a view that simulates: 1 city, 3 military, 1 settler, city idle
+        let view = engine.player_view(PlayerId(0));
+
+        // Build fake available commands with SetProduction including settler
+        let settler_type_id = {
+            let world = engine.world().borrow();
+            world.unit_types.get_by_name("settler").unwrap().id
+        };
+        let warrior_type_id = {
+            let world = engine.world().borrow();
+            world.unit_types.get_by_name("warrior").unwrap().id
+        };
+
+        let available = vec![AvailableCommand::SetProduction {
+            city_id: crate::id::GenId {
+                index: 0,
+                generation: 0,
+            },
+            options: vec![
+                crate::protocol::ProductionOption {
+                    name: "warrior".to_string(),
+                    item: crate::city::ProductionItem::Unit {
+                        unit_type_id: warrior_type_id,
+                    },
+                    cost: 10,
+                },
+                crate::protocol::ProductionOption {
+                    name: "settler".to_string(),
+                    item: crate::city::ProductionItem::Unit {
+                        unit_type_id: settler_type_id,
+                    },
+                    cost: 30,
+                },
+            ],
+        }];
+
+        let cmd = agent.decide(&view, &available);
+
+        // AI should NOT pick settler since it already has one
+        if let Command::SetProduction { item, .. } = &cmd {
+            match item {
+                ProductionItem::Unit { unit_type_id } => {
+                    let world = engine.world().borrow();
+                    let ut = world.unit_types.get(*unit_type_id).unwrap();
+                    assert_ne!(
+                        ut.name, "settler",
+                        "AI should not build settler when one already exists"
+                    );
+                }
+                _ => {}
+            }
+        }
+    }
+
+    #[test]
+    fn test_ai_wrapping_distance() {
+        // Verify the distance function accounts for wrapping
+        let a = TileCoord { x: 1, y: 5 };
+        let b = TileCoord { x: 9, y: 5 };
+
+        // Without wrapping: distance is 8
+        assert_eq!(SimpleAgent::distance(a, b, None), 8);
+
+        // With wrapping on map width 10: distance is 2
+        assert_eq!(SimpleAgent::distance(a, b, Some(10)), 2);
+
+        // With wrapping on map width 20: distance is still 8 (non-wrapped is shorter)
+        assert_eq!(SimpleAgent::distance(a, b, Some(20)), 8);
     }
 }

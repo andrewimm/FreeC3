@@ -559,7 +559,8 @@ fn main() {
     let mut agents = make_agents(cli.players, cli.seed);
 
     if cli.save_log.is_some() {
-        let (result, log) = run_game_with_log(&config, &mut agents, cli.verbose, cli.quiet, cli.step);
+        let (result, log) =
+            run_game_with_log(&config, &mut agents, cli.verbose, cli.quiet, cli.step);
         print_summary(&result);
 
         if let Some(ref path) = cli.save_log {

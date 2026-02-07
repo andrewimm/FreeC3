@@ -13,6 +13,9 @@ register_hook("on_can_found_city", function(ctx)
     if ctx.existing_cities then
         for _, city_pos in ipairs(ctx.existing_cities) do
             local dx = math.abs(ctx.x - city_pos.x)
+            if ctx.wrap_x and ctx.map_width then
+                dx = math.min(dx, ctx.map_width - dx)
+            end
             local dy = math.abs(ctx.y - city_pos.y)
             local dist = math.max(dx, dy)
             if dist <= 2 then
