@@ -1,0 +1,507 @@
+use std::collections::HashMap;
+use std::fmt::Write;
+
+use crate::protocol::{Event, PlayerView, UnitSnapshot};
+use crate::tile::{Terrain, Visibility};
+
+/// ANSI color codes for player units.
+const PLAYER_COLORS: [&str; 8] = [
+    "\x1b[31m", // Red
+    "\x1b[34m", // Blue
+    "\x1b[32m", // Green
+    "\x1b[33m", // Yellow
+    "\x1b[35m", // Magenta
+    "\x1b[36m", // Cyan
+    "\x1b[91m", // Bright Red
+    "\x1b[94m", // Bright Blue
+];
+const RESET: &str = "\x1b[0m";
+const DIM: &str = "\x1b[2m";
+
+/// Map terrain to a single ASCII character.
+fn terrain_char(terrain: Terrain) -> char {
+    match terrain {
+        Terrain::Grassland => '.',
+        Terrain::Plains => 'p',
+        Terrain::Desert => 'd',
+        Terrain::Tundra => 't',
+        Terrain::Ocean => '~',
+        Terrain::Coast => ',',
+        Terrain::Mountain => 'M',
+        Terrain::Hill => 'H',
+        Terrain::Forest => 'F',
+        Terrain::Jungle => 'J',
+    }
+}
+
+/// Render a PlayerView as an ASCII map with ANSI color codes.
+///
+/// Shows terrain, units with player-colored numbers, and a unit legend.
+pub fn render_ascii(view: &PlayerView, map_width: u32, map_height: u32) -> String {
+    let mut out = String::new();
+
+    // Header
+    writeln!(out, "Turn {} — Player {}", view.turn, view.player.0).unwrap();
+    writeln!(out).unwrap();
+
+    // Build lookup tables
+    let tile_map: HashMap<(u32, u32), _> = view
+        .visible_tiles
+        .iter()
+        .map(|t| ((t.coord.x, t.coord.y), t))
+        .collect();
+
+    // Group units by position: (x,y) -> list of unit snapshots
+    let mut units_by_pos: HashMap<(u32, u32), Vec<&UnitSnapshot>> = HashMap::new();
+    for u in &view.known_units {
+        units_by_pos
+            .entry((u.position.x, u.position.y))
+            .or_default()
+            .push(u);
+    }
+
+    // Render grid
+    for y in 0..map_height {
+        for x in 0..map_width {
+            if let Some(tile) = tile_map.get(&(x, y)) {
+                // Check for units on this tile
+                if let Some(units) = units_by_pos.get(&(x, y)) {
+                    // Show unit count with player color
+                    let first_unit = units[0];
+                    let color_idx = first_unit.owner.0 as usize % PLAYER_COLORS.len();
+                    let count = units.len();
+                    let ch = if count <= 9 {
+                        (b'0' + count as u8) as char
+                    } else {
+                        '+'
+                    };
+                    write!(out, "{}{}{}", PLAYER_COLORS[color_idx], ch, RESET).unwrap();
+                } else if tile.visibility == Visibility::Revealed {
+                    // Dimmed terrain for revealed-but-not-visible
+                    write!(out, "{}{}{}", DIM, terrain_char(tile.terrain), RESET).unwrap();
+                } else {
+                    // Visible terrain
+                    out.push(terrain_char(tile.terrain));
+                }
+            } else {
+                // Unseen
+                out.push(' ');
+            }
+        }
+        writeln!(out).unwrap();
+    }
+
+    // Unit legend
+    if !view.known_units.is_empty() {
+        writeln!(out).unwrap();
+        writeln!(out, "Units:").unwrap();
+        for u in &view.known_units {
+            let color_idx = u.owner.0 as usize % PLAYER_COLORS.len();
+            let fortified = if u.fortified { " [fortified]" } else { "" };
+            writeln!(
+                out,
+                "  {}{} (P{}) at ({},{}) — {}/{} HP, {} mv{}{}",
+                PLAYER_COLORS[color_idx],
+                u.unit_type_name,
+                u.owner.0,
+                u.position.x,
+                u.position.y,
+                u.hp,
+                u.max_hp,
+                u.movement,
+                fortified,
+                RESET,
+            )
+            .unwrap();
+        }
+    }
+
+    out
+}
+
+/// Format an event as a human-readable one-line description.
+pub fn format_event(event: &Event) -> String {
+    match event {
+        Event::UnitMoved {
+            unit_id: _,
+            from,
+            to,
+            movement_left,
+        } => {
+            format!(
+                "Unit moved from ({},{}) to ({},{}) [{} mv left]",
+                from.x, from.y, to.x, to.y, movement_left
+            )
+        }
+        Event::MoveBlocked { unit_id: _, reason } => {
+            format!("Move blocked: {reason}")
+        }
+        Event::UnitFortified { unit_id: _ } => "Unit fortified".to_string(),
+        Event::TurnStarted { player, turn } => {
+            format!("=== Turn {turn} — Player {} ===", player.0)
+        }
+        Event::CityFounded {
+            city_id: _,
+            at,
+            name,
+        } => {
+            format!("City \"{name}\" founded at ({},{})", at.x, at.y)
+        }
+        Event::CombatStarted {
+            attacker: _,
+            defender: _,
+            tile,
+        } => {
+            format!("Combat at ({},{})", tile.x, tile.y)
+        }
+        Event::CombatRound {
+            round,
+            attacker_hp,
+            defender_hp,
+        } => {
+            format!("  Round {round}: attacker {attacker_hp} HP, defender {defender_hp} HP")
+        }
+        Event::CombatResolved {
+            winner: _,
+            loser: _,
+            winner_hp,
+        } => {
+            format!("  Winner with {winner_hp} HP remaining")
+        }
+        Event::UnitDestroyed { unit_id: _, at } => {
+            format!("Unit destroyed at ({},{})", at.x, at.y)
+        }
+        Event::PlayerEliminated { player } => {
+            format!("*** Player {} eliminated ***", player.0)
+        }
+        Event::GameOver { winner } => {
+            format!("*** GAME OVER — Player {} wins! ***", winner.0)
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::id::GenId;
+    use crate::protocol::TileSnapshot;
+    use crate::types::{PlayerId, TileCoord};
+
+    fn make_view() -> PlayerView {
+        // 5x3 map with a mix of terrain
+        let mut tiles = Vec::new();
+        let terrains = [
+            Terrain::Grassland,
+            Terrain::Plains,
+            Terrain::Forest,
+            Terrain::Hill,
+            Terrain::Ocean,
+        ];
+        for y in 0..3u32 {
+            for x in 0..5u32 {
+                tiles.push(TileSnapshot {
+                    coord: TileCoord { x, y },
+                    terrain: terrains[(x + y * 5) as usize % terrains.len()],
+                    improvement: None,
+                    road_level: 0,
+                    owner: None,
+                    visibility: if y == 2 && x >= 3 {
+                        Visibility::Revealed
+                    } else {
+                        Visibility::Visible
+                    },
+                });
+            }
+        }
+
+        let units = vec![
+            UnitSnapshot {
+                id: GenId {
+                    index: 0,
+                    generation: 0,
+                },
+                unit_type_name: "Warrior".to_string(),
+                owner: PlayerId(0),
+                position: TileCoord { x: 1, y: 1 },
+                hp: 3,
+                max_hp: 3,
+                movement: 1,
+                max_movement: 1,
+                fortified: false,
+            },
+            UnitSnapshot {
+                id: GenId {
+                    index: 1,
+                    generation: 0,
+                },
+                unit_type_name: "Warrior".to_string(),
+                owner: PlayerId(1),
+                position: TileCoord { x: 3, y: 0 },
+                hp: 2,
+                max_hp: 3,
+                movement: 0,
+                max_movement: 1,
+                fortified: true,
+            },
+        ];
+
+        PlayerView {
+            player: PlayerId(0),
+            turn: 5,
+            visible_tiles: tiles,
+            known_units: units,
+        }
+    }
+
+    #[test]
+    fn test_render_ascii_contains_header() {
+        let view = make_view();
+        let rendered = render_ascii(&view, 5, 3);
+        assert!(rendered.contains("Turn 5 — Player 0"));
+    }
+
+    #[test]
+    fn test_render_ascii_contains_terrain() {
+        let view = make_view();
+        let rendered = render_ascii(&view, 5, 3);
+        // Should contain terrain chars (some may be overridden by units)
+        assert!(rendered.contains('~') || rendered.contains('.') || rendered.contains('F'));
+    }
+
+    #[test]
+    fn test_render_ascii_contains_unit_legend() {
+        let view = make_view();
+        let rendered = render_ascii(&view, 5, 3);
+        assert!(rendered.contains("Units:"));
+        assert!(rendered.contains("Warrior"));
+        assert!(rendered.contains("3/3 HP"));
+        assert!(rendered.contains("2/3 HP"));
+        assert!(rendered.contains("[fortified]"));
+    }
+
+    #[test]
+    fn test_render_ascii_correct_dimensions() {
+        let view = make_view();
+        let rendered = render_ascii(&view, 5, 3);
+        // Count non-header, non-legend lines that form the map grid
+        let lines: Vec<&str> = rendered.lines().collect();
+        // Should have at least header + blank + 3 map rows = 5 lines
+        assert!(lines.len() >= 5);
+    }
+
+    #[test]
+    fn test_format_event_unit_moved() {
+        let event = Event::UnitMoved {
+            unit_id: GenId {
+                index: 0,
+                generation: 0,
+            },
+            from: TileCoord { x: 3, y: 4 },
+            to: TileCoord { x: 3, y: 5 },
+            movement_left: 0,
+        };
+        let s = format_event(&event);
+        assert!(s.contains("(3,4)"));
+        assert!(s.contains("(3,5)"));
+        assert!(s.contains("0 mv left"));
+    }
+
+    #[test]
+    fn test_format_event_combat_started() {
+        let event = Event::CombatStarted {
+            attacker: GenId {
+                index: 0,
+                generation: 0,
+            },
+            defender: GenId {
+                index: 1,
+                generation: 0,
+            },
+            tile: TileCoord { x: 5, y: 6 },
+        };
+        let s = format_event(&event);
+        assert!(s.contains("Combat"));
+        assert!(s.contains("(5,6)"));
+    }
+
+    #[test]
+    fn test_format_event_combat_round() {
+        let event = Event::CombatRound {
+            round: 3,
+            attacker_hp: 2,
+            defender_hp: 1,
+        };
+        let s = format_event(&event);
+        assert!(s.contains("Round 3"));
+        assert!(s.contains("attacker 2 HP"));
+        assert!(s.contains("defender 1 HP"));
+    }
+
+    #[test]
+    fn test_format_event_combat_resolved() {
+        let event = Event::CombatResolved {
+            winner: GenId {
+                index: 0,
+                generation: 0,
+            },
+            loser: GenId {
+                index: 1,
+                generation: 0,
+            },
+            winner_hp: 2,
+        };
+        let s = format_event(&event);
+        assert!(s.contains("Winner"));
+        assert!(s.contains("2 HP"));
+    }
+
+    #[test]
+    fn test_format_event_unit_destroyed() {
+        let event = Event::UnitDestroyed {
+            unit_id: GenId {
+                index: 1,
+                generation: 0,
+            },
+            at: TileCoord { x: 5, y: 6 },
+        };
+        let s = format_event(&event);
+        assert!(s.contains("destroyed"));
+        assert!(s.contains("(5,6)"));
+    }
+
+    #[test]
+    fn test_format_event_turn_started() {
+        let event = Event::TurnStarted {
+            player: PlayerId(0),
+            turn: 5,
+        };
+        let s = format_event(&event);
+        assert!(s.contains("Turn 5"));
+        assert!(s.contains("Player 0"));
+    }
+
+    #[test]
+    fn test_format_event_player_eliminated() {
+        let event = Event::PlayerEliminated {
+            player: PlayerId(1),
+        };
+        let s = format_event(&event);
+        assert!(s.contains("Player 1"));
+        assert!(s.contains("eliminated"));
+    }
+
+    #[test]
+    fn test_format_event_game_over() {
+        let event = Event::GameOver {
+            winner: PlayerId(0),
+        };
+        let s = format_event(&event);
+        assert!(s.contains("GAME OVER"));
+        assert!(s.contains("Player 0 wins"));
+    }
+
+    #[test]
+    fn test_format_event_move_blocked() {
+        let event = Event::MoveBlocked {
+            unit_id: GenId {
+                index: 0,
+                generation: 0,
+            },
+            reason: "not enough movement".to_string(),
+        };
+        let s = format_event(&event);
+        assert!(s.contains("blocked"));
+        assert!(s.contains("not enough movement"));
+    }
+
+    #[test]
+    fn test_format_event_unit_fortified() {
+        let event = Event::UnitFortified {
+            unit_id: GenId {
+                index: 0,
+                generation: 0,
+            },
+        };
+        let s = format_event(&event);
+        assert!(s.contains("fortified"));
+    }
+
+    #[test]
+    fn test_format_event_city_founded() {
+        let event = Event::CityFounded {
+            city_id: GenId {
+                index: 0,
+                generation: 0,
+            },
+            at: TileCoord { x: 5, y: 5 },
+            name: "Rome".to_string(),
+        };
+        let s = format_event(&event);
+        assert!(s.contains("Rome"));
+        assert!(s.contains("(5,5)"));
+    }
+
+    #[test]
+    fn test_format_all_event_variants_covered() {
+        // Ensure every event variant produces a non-empty string
+        let id0 = GenId {
+            index: 0,
+            generation: 0,
+        };
+        let id1 = GenId {
+            index: 1,
+            generation: 0,
+        };
+        let events = vec![
+            Event::UnitMoved {
+                unit_id: id0,
+                from: TileCoord { x: 0, y: 0 },
+                to: TileCoord { x: 1, y: 0 },
+                movement_left: 0,
+            },
+            Event::MoveBlocked {
+                unit_id: id0,
+                reason: "test".to_string(),
+            },
+            Event::UnitFortified { unit_id: id0 },
+            Event::TurnStarted {
+                player: PlayerId(0),
+                turn: 1,
+            },
+            Event::CityFounded {
+                city_id: id0,
+                at: TileCoord { x: 0, y: 0 },
+                name: "Test".to_string(),
+            },
+            Event::CombatStarted {
+                attacker: id0,
+                defender: id1,
+                tile: TileCoord { x: 0, y: 0 },
+            },
+            Event::CombatRound {
+                round: 1,
+                attacker_hp: 2,
+                defender_hp: 3,
+            },
+            Event::CombatResolved {
+                winner: id0,
+                loser: id1,
+                winner_hp: 1,
+            },
+            Event::UnitDestroyed {
+                unit_id: id1,
+                at: TileCoord { x: 0, y: 0 },
+            },
+            Event::PlayerEliminated {
+                player: PlayerId(1),
+            },
+            Event::GameOver {
+                winner: PlayerId(0),
+            },
+        ];
+        for event in &events {
+            let s = format_event(event);
+            assert!(!s.is_empty(), "format_event should produce non-empty string for {:?}", event);
+        }
+    }
+}
