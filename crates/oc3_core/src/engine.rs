@@ -4,8 +4,10 @@ use std::rc::Rc;
 
 use serde::{Deserialize, Serialize};
 
+use crate::pathfinding::{self, MovementCostCache, IMPASSABLE};
 use crate::protocol::{AvailableCommand, Command, CommandResult, Event, GameError, PlayerView};
 use crate::scripting::ScriptEngine;
+use crate::tile::Terrain;
 use crate::turn::{TurnStateMachine, TurnTransition};
 use crate::types::PlayerId;
 use crate::world::{World, WorldConfig};
@@ -23,6 +25,22 @@ pub struct GameConfig {
     pub max_turns: Option<u32>,
 }
 
+/// Converts a Terrain enum to the lowercase string used in Lua hooks.
+pub fn terrain_to_str(terrain: Terrain) -> &'static str {
+    match terrain {
+        Terrain::Grassland => "grassland",
+        Terrain::Plains => "plains",
+        Terrain::Desert => "desert",
+        Terrain::Tundra => "tundra",
+        Terrain::Ocean => "ocean",
+        Terrain::Coast => "coast",
+        Terrain::Mountain => "mountain",
+        Terrain::Hill => "hill",
+        Terrain::Forest => "forest",
+        Terrain::Jungle => "jungle",
+    }
+}
+
 /// The main game engine. Owns the world, script engine, and turn state.
 pub struct Engine {
     world: Rc<RefCell<World>>,
@@ -30,6 +48,7 @@ pub struct Engine {
     turn_state: TurnStateMachine,
     pub event_log: Vec<(u32, PlayerId, Command)>,
     max_turns: Option<u32>,
+    movement_cache: MovementCostCache,
 }
 
 impl Engine {
@@ -76,6 +95,7 @@ impl Engine {
             turn_state,
             event_log: Vec::new(),
             max_turns: config.max_turns,
+            movement_cache: MovementCostCache::new(),
         };
 
         // Spawn starting units if configured
@@ -418,6 +438,9 @@ impl Engine {
                     world.turn = turn;
                 }
 
+                // Invalidate movement cost cache at turn start
+                self.movement_cache.invalidate();
+
                 // Fire on_turn_start hook
                 self.fire_hook_simple(
                     "on_turn_start",
@@ -489,10 +512,9 @@ impl Engine {
         destination: crate::types::TileCoord,
     ) -> CommandResult {
         use crate::scripting::api_unit::unit_id_to_lua;
-        use crate::tile::Terrain;
 
         // Validate unit
-        let (from, movement, max_movement, owner, terrain_at_dest, road_level) = {
+        let (from, movement, max_movement, unit_type_id) = {
             let world = self.world.borrow();
             let idx = match world.units.get(unit_id) {
                 Some(i) => i,
@@ -505,106 +527,116 @@ impl Engine {
             if movement <= 0 {
                 return CommandResult::err(GameError::NotEnoughMovement);
             }
-            let max_movement = world.units.max_movement[idx];
-            let from = world.units.position[idx];
-
-            // Validate destination is adjacent
-            let neighbors = world.tiles.neighbors(from.x, from.y);
-            if !neighbors.contains(&destination) {
-                return CommandResult::err(GameError::InvalidTarget);
-            }
-
-            // Validate destination is in bounds
-            if !world.tiles.in_bounds(destination.x, destination.y) {
-                return CommandResult::err(GameError::InvalidTarget);
-            }
-
-            let dest_idx = world.tiles.idx(destination.x, destination.y);
-            let terrain = world.tiles.terrain[dest_idx];
-            let road = world.tiles.road_level[dest_idx];
-
             (
-                from,
+                world.units.position[idx],
                 movement,
-                max_movement,
-                world.units.owner[idx],
-                terrain,
-                road,
+                world.units.max_movement[idx],
+                world.units.unit_type[idx],
             )
         };
 
-        // Fire on_calculate_movement_cost hook
-        let terrain_str = match terrain_at_dest {
-            Terrain::Grassland => "grassland",
-            Terrain::Plains => "plains",
-            Terrain::Desert => "desert",
-            Terrain::Tundra => "tundra",
-            Terrain::Ocean => "ocean",
-            Terrain::Coast => "coast",
-            Terrain::Mountain => "mountain",
-            Terrain::Hill => "hill",
-            Terrain::Forest => "forest",
-            Terrain::Jungle => "jungle",
-        };
-
-        let cost = self.calculate_movement_cost(
-            unit_id_to_lua(unit_id),
-            from,
-            destination,
-            terrain_str,
-            road_level,
-        );
-
-        // Check if movement is blocked
-        if cost < 0 {
-            return CommandResult::ok(Event::MoveBlocked {
-                unit_id,
-                reason: format!("impassable terrain: {terrain_str}"),
-            });
+        // Validate destination is in bounds
+        {
+            let world = self.world.borrow();
+            if !world.tiles.in_bounds(destination.x, destination.y) {
+                return CommandResult::err(GameError::InvalidTarget);
+            }
         }
 
-        // Check if unit has enough movement.
-        // Civ3 rule: a unit at full movement can always move, even if cost > movement.
-        if movement < cost && movement < max_movement {
+        // Build path using A* pathfinder
+        let unit_id_lua = unit_id_to_lua(unit_id);
+        let path_result = self.find_unit_path(unit_id_lua, unit_type_id, from, destination);
+
+        let path = match path_result {
+            Some(p) => p,
+            None => {
+                return CommandResult::ok(Event::MoveBlocked {
+                    unit_id,
+                    reason: "no path".to_string(),
+                });
+            }
+        };
+
+        // Execute the path tile-by-tile
+        let mut events = Vec::new();
+        let mut current_pos = from;
+        let mut remaining_movement = movement;
+
+        for step_tile in path.tiles.iter().skip(1) {
+            // Calculate cost for this step
+            let step_cost = self.compute_tile_cost(unit_id_lua, unit_type_id, current_pos, *step_tile);
+
+            if step_cost == IMPASSABLE {
+                // Should not happen if pathfinder is correct, but safety check
+                events.push(Event::MoveBlocked {
+                    unit_id,
+                    reason: "impassable terrain".to_string(),
+                });
+                break;
+            }
+
+            // Check if unit has enough movement
+            // Civ3 rule: if movement > 0 (any remaining), the unit can always make one more move
+            // But if movement < cost AND movement < max_movement, it's blocked
+            if remaining_movement <= 0 {
+                break;
+            }
+            if remaining_movement < step_cost && remaining_movement < max_movement {
+                break;
+            }
+
+            let step_from = current_pos;
+
+            // Execute the move
+            {
+                let mut world = self.world.borrow_mut();
+                let idx = world.units.get(unit_id).unwrap();
+                world.units.position[idx] = *step_tile;
+                world.units.movement[idx] = (world.units.movement[idx] - step_cost).max(0);
+                world.units.has_moved[idx] = true;
+            }
+
+            remaining_movement = {
+                let world = self.world.borrow();
+                let idx = world.units.get(unit_id).unwrap();
+                world.units.movement[idx]
+            };
+
+            current_pos = *step_tile;
+
+            // Fire on_unit_moved hook
+            self.fire_hook_simple(
+                "on_unit_moved",
+                &[
+                    ("unit_id", unit_id_lua),
+                    ("from_x", step_from.x as i64),
+                    ("from_y", step_from.y as i64),
+                    ("to_x", step_tile.x as i64),
+                    ("to_y", step_tile.y as i64),
+                ],
+            );
+
+            // Update fog of war for the owner
+            self.update_visibility(player);
+
+            events.push(Event::UnitMoved {
+                unit_id,
+                from: step_from,
+                to: *step_tile,
+                movement_left: remaining_movement,
+            });
+
+            if remaining_movement <= 0 {
+                break;
+            }
+        }
+
+        if events.is_empty() {
+            // No movement happened (shouldn't normally happen if movement > 0 and path exists)
             return CommandResult::err(GameError::NotEnoughMovement);
         }
 
-        // Execute the move
-        {
-            let mut world = self.world.borrow_mut();
-            let idx = world.units.get(unit_id).unwrap();
-            world.units.position[idx] = destination;
-            world.units.movement[idx] = (world.units.movement[idx] - cost).max(0);
-            world.units.has_moved[idx] = true;
-        }
-
-        let movement_left = {
-            let world = self.world.borrow();
-            let idx = world.units.get(unit_id).unwrap();
-            world.units.movement[idx]
-        };
-
-        // Fire on_unit_moved hook
-        self.fire_hook_simple(
-            "on_unit_moved",
-            &[
-                ("unit_id", unit_id_to_lua(unit_id)),
-                ("from_x", from.x as i64),
-                ("from_y", from.y as i64),
-                ("to_x", destination.x as i64),
-                ("to_y", destination.y as i64),
-            ],
-        );
-
-        // Update fog of war for the owner
-        self.update_visibility(owner);
-
-        CommandResult::ok(Event::UnitMoved {
-            unit_id,
-            from,
-            to: destination,
-            movement_left,
-        })
+        CommandResult::with_events(events)
     }
 
     fn handle_fortify_unit(
@@ -1876,6 +1908,102 @@ impl Engine {
         }
     }
 
+    /// Computes the movement cost for a unit type entering a tile.
+    /// Uses the movement cache; on miss, fires the Lua hook.
+    /// Returns IMPASSABLE for blocked tiles.
+    fn compute_tile_cost(
+        &mut self,
+        unit_id_lua: i64,
+        unit_type_id: crate::types::UnitTypeId,
+        from: crate::types::TileCoord,
+        to: crate::types::TileCoord,
+    ) -> i32 {
+        let (terrain, road_level) = {
+            let world = self.world.borrow();
+            let tile_idx = world.tiles.idx(to.x, to.y);
+            (world.tiles.terrain[tile_idx], world.tiles.road_level[tile_idx])
+        };
+        let terrain_str = terrain_to_str(terrain);
+
+        // Check cache
+        if let Some(&cost) = self.movement_cache.costs.get(&(unit_type_id, to)) {
+            return cost;
+        }
+
+        // Cache miss: compute via Lua
+        let raw_cost = self.calculate_movement_cost(unit_id_lua, from, to, terrain_str, road_level);
+        let cost = if raw_cost < 0 { IMPASSABLE } else { raw_cost };
+        self.movement_cache.costs.insert((unit_type_id, to), cost);
+        cost
+    }
+
+    /// Finds a path for a unit from `from` to `goal` using A*.
+    /// Uses the movement cost cache and Lua hook for costs.
+    fn find_unit_path(
+        &mut self,
+        unit_id_lua: i64,
+        unit_type_id: crate::types::UnitTypeId,
+        from: crate::types::TileCoord,
+        goal: crate::types::TileCoord,
+    ) -> Option<pathfinding::PathResult> {
+        let (map_width, wrap_x) = {
+            let world = self.world.borrow();
+            (world.tiles.width, world.tiles.wrap_x)
+        };
+
+        // Pre-compute all neighbor data we need
+        // We use a closure-free approach: collect neighbors into a local cache
+        // to avoid borrow conflicts with self.
+        //
+        // For A*, we need:
+        // 1. cost_fn: needs self.movement_cache + self.calculate_movement_cost
+        // 2. neighbors_fn: needs self.world
+        // 3. heuristic_fn: pure function
+        //
+        // Strategy: pre-bake the entire TileStore's neighbor and cost data isn't
+        // feasible for large maps. Instead, we split self into disjoint parts.
+
+        // We'll use a RefCell-based approach: temporarily take ownership of the
+        // cache, run pathfinding, then put it back.
+        let mut cache = std::mem::take(&mut self.movement_cache);
+
+        let cost_fn = |coord: crate::types::TileCoord| -> i32 {
+            // Check cache
+            if let Some(&cost) = cache.costs.get(&(unit_type_id, coord)) {
+                return cost;
+            }
+
+            let (terrain, road_level) = {
+                let world = self.world.borrow();
+                let tile_idx = world.tiles.idx(coord.x, coord.y);
+                (world.tiles.terrain[tile_idx], world.tiles.road_level[tile_idx])
+            };
+            let terrain_str = terrain_to_str(terrain);
+            let raw_cost = self.calculate_movement_cost(
+                unit_id_lua, from, coord, terrain_str, road_level,
+            );
+            let cost = if raw_cost < 0 { IMPASSABLE } else { raw_cost };
+            cache.costs.insert((unit_type_id, coord), cost);
+            cost
+        };
+
+        let neighbors_fn = |coord: crate::types::TileCoord| -> Vec<crate::types::TileCoord> {
+            let world = self.world.borrow();
+            world.tiles.neighbors(coord.x, coord.y)
+        };
+
+        let heuristic_fn = |a: crate::types::TileCoord, b: crate::types::TileCoord| -> i32 {
+            pathfinding::chebyshev_heuristic(a, b, map_width, wrap_x)
+        };
+
+        let result = pathfinding::find_path(from, goal, cost_fn, neighbors_fn, heuristic_fn);
+
+        // Restore cache
+        self.movement_cache = cache;
+
+        result
+    }
+
     /// Updates fog of war visibility for a player based on their units and cities.
     pub fn update_visibility(&self, player: PlayerId) {
         let mut world = self.world.borrow_mut();
@@ -2301,7 +2429,7 @@ mod tests {
         match &result.events[0] {
             Event::MoveBlocked { unit_id, reason } => {
                 assert_eq!(*unit_id, uid);
-                assert!(reason.contains("mountain"));
+                assert!(reason.contains("no path"), "expected 'no path' in reason, got: {reason}");
             }
             other => panic!("expected MoveBlocked, got {:?}", other),
         }
@@ -2416,20 +2544,46 @@ mod tests {
     }
 
     #[test]
-    fn test_move_non_adjacent_rejected() {
+    fn test_move_to_unreachable_tile_blocked() {
+        // [REVISED] Was test_move_non_adjacent_rejected. Now that MoveUnit supports
+        // pathfinding to any reachable tile, we test that moving to an unreachable
+        // tile (surrounded by mountains) returns MoveBlocked.
         let mut engine = Engine::new_game(&test_config()).unwrap();
+        // Create a pocket surrounded by mountains
+        {
+            let mut world = engine.world.borrow_mut();
+            for &(x, y) in &[
+                (6, 6),
+                (6, 7),
+                (6, 8),
+                (7, 6),
+                (7, 8),
+                (8, 6),
+                (8, 7),
+                (8, 8),
+            ] {
+                let idx = world.tiles.idx(x, y);
+                world.tiles.terrain[idx] = crate::tile::Terrain::Mountain;
+            }
+        }
         let uid = spawn_warrior(&engine, PlayerId(0), TileCoord { x: 5, y: 5 });
 
-        // Try to move 2 tiles away
+        // Try to move to the tile inside the mountain pocket
         let result = engine.submit_command(
             PlayerId(0),
             Command::MoveUnit {
                 unit_id: uid,
-                destination: TileCoord { x: 5, y: 7 },
+                destination: TileCoord { x: 7, y: 7 },
             },
         );
-        assert!(!result.is_ok());
-        assert_eq!(result.errors[0], GameError::InvalidTarget);
+        assert!(result.is_ok()); // MoveBlocked is an event, not an error
+        match &result.events[0] {
+            Event::MoveBlocked { unit_id, reason } => {
+                assert_eq!(*unit_id, uid);
+                assert!(reason.contains("no path"));
+            }
+            other => panic!("expected MoveBlocked, got {:?}", other),
+        }
     }
 
     #[test]
@@ -2449,6 +2603,78 @@ mod tests {
         );
         assert!(!result.is_ok());
         assert_eq!(result.errors[0], GameError::InvalidUnit);
+    }
+
+    #[test]
+    fn test_move_non_adjacent_with_pathfinding() {
+        let mut engine = Engine::new_game(&test_config()).unwrap();
+        let uid = spawn_warrior(&engine, PlayerId(0), TileCoord { x: 5, y: 5 });
+        // Give the unit enough movement to go multiple tiles
+        {
+            let mut world = engine.world.borrow_mut();
+            let idx = world.units.get(uid).unwrap();
+            world.units.movement[idx] = 5;
+            world.units.max_movement[idx] = 5;
+        }
+
+        // Move 3 tiles away
+        let result = engine.submit_command(
+            PlayerId(0),
+            Command::MoveUnit {
+                unit_id: uid,
+                destination: TileCoord { x: 5, y: 8 },
+            },
+        );
+        assert!(result.is_ok(), "multi-tile move should succeed: {:?}", result.errors);
+        // Should have 3 UnitMoved events (one per step)
+        let move_events: Vec<_> = result
+            .events
+            .iter()
+            .filter(|e| matches!(e, Event::UnitMoved { .. }))
+            .collect();
+        assert_eq!(move_events.len(), 3, "expected 3 move events");
+
+        // Unit should be at destination
+        let world = engine.world.borrow();
+        let idx = world.units.get(uid).unwrap();
+        assert_eq!(world.units.position[idx], TileCoord { x: 5, y: 8 });
+        assert_eq!(world.units.movement[idx], 2); // 5 - 3 = 2
+    }
+
+    #[test]
+    fn test_move_pathfinding_routes_around_mountains() {
+        let mut engine = Engine::new_game(&test_config()).unwrap();
+        // Create a wall of mountains between start and destination
+        {
+            let mut world = engine.world.borrow_mut();
+            // Mountain wall at x=6, y=3..7
+            for y in 3..=7 {
+                let idx = world.tiles.idx(6, y);
+                world.tiles.terrain[idx] = crate::tile::Terrain::Mountain;
+            }
+        }
+        let uid = spawn_warrior(&engine, PlayerId(0), TileCoord { x: 5, y: 5 });
+        {
+            let mut world = engine.world.borrow_mut();
+            let idx = world.units.get(uid).unwrap();
+            world.units.movement[idx] = 20;
+            world.units.max_movement[idx] = 20;
+        }
+
+        // Move to the other side of the wall
+        let result = engine.submit_command(
+            PlayerId(0),
+            Command::MoveUnit {
+                unit_id: uid,
+                destination: TileCoord { x: 7, y: 5 },
+            },
+        );
+        assert!(result.is_ok(), "should find path around mountain wall");
+
+        // Verify unit arrived
+        let world = engine.world.borrow();
+        let idx = world.units.get(uid).unwrap();
+        assert_eq!(world.units.position[idx], TileCoord { x: 7, y: 5 });
     }
 
     #[test]

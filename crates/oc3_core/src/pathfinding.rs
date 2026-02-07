@@ -34,7 +34,7 @@ pub const IMPASSABLE: i32 = i32::MAX;
 /// Caches per-turn movement costs keyed by (unit type, destination tile).
 /// Avoids redundant Lua hook calls during pathfinding.
 pub struct MovementCostCache {
-    costs: HashMap<(UnitTypeId, TileCoord), i32>,
+    pub costs: HashMap<(UnitTypeId, TileCoord), i32>,
 }
 
 impl MovementCostCache {
@@ -129,7 +129,7 @@ impl PartialOrd for AStarNode {
 pub fn find_path(
     start: TileCoord,
     goal: TileCoord,
-    cost_fn: impl Fn(TileCoord) -> i32,
+    mut cost_fn: impl FnMut(TileCoord) -> i32,
     neighbors_fn: impl Fn(TileCoord) -> Vec<TileCoord>,
     heuristic_fn: impl Fn(TileCoord, TileCoord) -> i32,
 ) -> Option<PathResult> {
