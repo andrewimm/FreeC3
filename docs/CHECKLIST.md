@@ -1459,7 +1459,7 @@ This is a living document. Each task has a checkbox, a short description, accept
   - Commit: ___
 
 ### 6.15 — Deterministic replay with cities
-- [ ] **Verify replay determinism with cities**
+- [x] **Verify replay determinism with cities**
   - Play a game with city founding, growth, and production for 50 turns
   - Replay from command log
   - Assert: all city populations, food stockpiles, shield stockpiles, and unit positions match

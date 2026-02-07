@@ -1838,6 +1838,7 @@ mod tests {
     use crate::id::GenId;
     use crate::protocol::Event;
     use crate::types::TileCoord;
+    use rand::SeedableRng;
 
     fn test_config() -> GameConfig {
         GameConfig {
@@ -4760,6 +4761,138 @@ mod tests {
         assert!(
             engine.is_player_alive(PlayerId(1)),
             "player with city but no units should still be alive"
+        );
+    }
+
+    // ── Deterministic replay with cities ──────────────────────────
+
+    #[test]
+    fn test_deterministic_replay_with_cities() {
+        // Play a game with city founding, production, and growth for 50 turns
+        let config = GameConfig {
+            world: WorldConfig {
+                width: 15,
+                height: 10,
+                wrap_x: true,
+                num_players: 2,
+                seed: 42,
+            },
+            mod_paths: vec!["base".to_string()],
+            units_per_player: vec!["warrior".to_string(), "settler".to_string()],
+            max_turns: Some(50),
+        };
+
+        let mut engine = Engine::new_game(&config).unwrap();
+        let mut agents: Vec<Box<dyn crate::ai::Agent>> = (0..2)
+            .map(|i| {
+                Box::new(crate::ai::SimpleAgent::new(
+                    rand_chacha::ChaCha8Rng::seed_from_u64(100 + i),
+                )) as Box<dyn crate::ai::Agent>
+            })
+            .collect();
+
+        // Play 50 turns
+        loop {
+            if engine.is_game_over().is_some() {
+                break;
+            }
+            let current = engine.current_player();
+            if !engine.is_player_alive(current) {
+                engine.submit_command(current, Command::EndTurn);
+                continue;
+            }
+            let agent_idx = current.0 as usize;
+            let mut cmds = 0u32;
+            loop {
+                let view = engine.player_view(current);
+                let available = engine.available_commands(current);
+                let cmd = agents[agent_idx].decide(&view, &available);
+                let is_end = matches!(cmd, Command::EndTurn);
+                engine.submit_command(current, cmd);
+                if is_end {
+                    break;
+                }
+                cmds += 1;
+                if cmds > 500 {
+                    engine.submit_command(current, Command::EndTurn);
+                    break;
+                }
+            }
+        }
+
+        // Capture original state
+        let original_turn = engine.current_turn();
+        let original_world = engine.world().borrow();
+        let original_city_count = original_world.cities.count();
+        let original_unit_count = original_world.units.count();
+        let original_city_pops: Vec<(String, i32, i32)> = original_world
+            .cities
+            .iter_alive()
+            .map(|(_, idx)| {
+                (
+                    original_world.cities.name[idx].clone(),
+                    original_world.cities.population[idx],
+                    original_world.cities.food_stockpile[idx],
+                )
+            })
+            .collect();
+        drop(original_world);
+
+        // Build log and replay
+        let log = engine.to_game_log(&config);
+        let json = serde_json::to_string(&log).unwrap();
+        let log_back: GameLog = serde_json::from_str(&json).unwrap();
+        let replayed = log_back.replay().unwrap();
+
+        // Verify replay matches
+        assert_eq!(replayed.current_turn(), original_turn);
+        let replayed_world = replayed.world().borrow();
+        assert_eq!(
+            replayed_world.cities.count(),
+            original_city_count,
+            "Replayed game should have same number of cities"
+        );
+        assert_eq!(
+            replayed_world.units.count(),
+            original_unit_count,
+            "Replayed game should have same number of units"
+        );
+
+        // Verify city state matches exactly
+        let replayed_city_pops: Vec<(String, i32, i32)> = replayed_world
+            .cities
+            .iter_alive()
+            .map(|(_, idx)| {
+                (
+                    replayed_world.cities.name[idx].clone(),
+                    replayed_world.cities.population[idx],
+                    replayed_world.cities.food_stockpile[idx],
+                )
+            })
+            .collect();
+        assert_eq!(
+            original_city_pops, replayed_city_pops,
+            "City populations and food stockpiles should match after replay"
+        );
+
+        // Verify unit positions match
+        let mut original_positions: Vec<_> = engine
+            .world()
+            .borrow()
+            .units
+            .iter_alive()
+            .map(|(_, idx)| engine.world().borrow().units.position[idx])
+            .collect();
+        let mut replayed_positions: Vec<_> = replayed_world
+            .units
+            .iter_alive()
+            .map(|(_, idx)| replayed_world.units.position[idx])
+            .collect();
+        original_positions.sort_by_key(|p| (p.x, p.y));
+        replayed_positions.sort_by_key(|p| (p.x, p.y));
+        assert_eq!(
+            original_positions, replayed_positions,
+            "Unit positions should match after replay"
         );
     }
 }
