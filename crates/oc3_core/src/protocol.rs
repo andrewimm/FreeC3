@@ -22,6 +22,10 @@ pub enum Command {
         settler_id: UnitId,
         name: String,
     },
+    SetProduction {
+        city_id: CityId,
+        item: crate::city::ProductionItem,
+    },
     EndTurn,
 }
 
@@ -72,6 +76,29 @@ pub enum Event {
     },
     UnitDestroyed {
         unit_id: UnitId,
+        at: TileCoord,
+    },
+    CityGrew {
+        city_id: CityId,
+        new_population: i32,
+    },
+    CityStarved {
+        city_id: CityId,
+        new_population: i32,
+    },
+    ProductionSet {
+        city_id: CityId,
+        item_name: String,
+        cost: i32,
+    },
+    ProductionComplete {
+        city_id: CityId,
+        item_name: String,
+    },
+    UnitProduced {
+        city_id: CityId,
+        unit_id: UnitId,
+        unit_type: String,
         at: TileCoord,
     },
     PlayerEliminated {
@@ -158,6 +185,9 @@ pub enum AvailableCommand {
     },
     FoundCity {
         unit_id: UnitId,
+    },
+    SetProduction {
+        city_id: CityId,
     },
     EndTurn,
 }
@@ -393,6 +423,29 @@ mod tests {
             Event::UnitDestroyed {
                 unit_id: id1,
                 at: TileCoord { x: 3, y: 3 },
+            },
+            Event::CityGrew {
+                city_id: id0,
+                new_population: 2,
+            },
+            Event::CityStarved {
+                city_id: id0,
+                new_population: 1,
+            },
+            Event::ProductionSet {
+                city_id: id0,
+                item_name: "warrior".to_string(),
+                cost: 10,
+            },
+            Event::ProductionComplete {
+                city_id: id0,
+                item_name: "warrior".to_string(),
+            },
+            Event::UnitProduced {
+                city_id: id0,
+                unit_id: id1,
+                unit_type: "warrior".to_string(),
+                at: TileCoord { x: 5, y: 5 },
             },
             Event::PlayerEliminated {
                 player: PlayerId(1),

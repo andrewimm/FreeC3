@@ -178,6 +178,39 @@ pub fn format_event(event: &Event) -> String {
         Event::UnitDestroyed { unit_id: _, at } => {
             format!("Unit destroyed at ({},{})", at.x, at.y)
         }
+        Event::CityGrew {
+            city_id: _,
+            new_population,
+        } => {
+            format!("City grew to population {new_population}")
+        }
+        Event::CityStarved {
+            city_id: _,
+            new_population,
+        } => {
+            format!("City starved to population {new_population}")
+        }
+        Event::ProductionSet {
+            city_id: _,
+            item_name,
+            cost,
+        } => {
+            format!("Production set to {item_name} (cost: {cost})")
+        }
+        Event::ProductionComplete {
+            city_id: _,
+            item_name,
+        } => {
+            format!("Production complete: {item_name}")
+        }
+        Event::UnitProduced {
+            city_id: _,
+            unit_id: _,
+            unit_type,
+            at,
+        } => {
+            format!("Unit produced: {unit_type} at ({},{})", at.x, at.y)
+        }
         Event::PlayerEliminated { player } => {
             format!("*** Player {} eliminated ***", player.0)
         }
@@ -502,6 +535,29 @@ mod tests {
             Event::UnitDestroyed {
                 unit_id: id1,
                 at: TileCoord { x: 0, y: 0 },
+            },
+            Event::CityGrew {
+                city_id: id0,
+                new_population: 2,
+            },
+            Event::CityStarved {
+                city_id: id0,
+                new_population: 1,
+            },
+            Event::ProductionSet {
+                city_id: id0,
+                item_name: "warrior".to_string(),
+                cost: 10,
+            },
+            Event::ProductionComplete {
+                city_id: id0,
+                item_name: "warrior".to_string(),
+            },
+            Event::UnitProduced {
+                city_id: id0,
+                unit_id: id1,
+                unit_type: "warrior".to_string(),
+                at: TileCoord { x: 5, y: 5 },
             },
             Event::PlayerEliminated {
                 player: PlayerId(1),

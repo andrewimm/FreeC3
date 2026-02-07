@@ -82,8 +82,11 @@ impl Engine {
             let starting_positions = {
                 let w = engine.world.borrow();
                 let mut rng = w.rng.clone();
-                let positions =
-                    crate::mapgen::compute_starting_positions(&w.tiles, config.world.num_players, &mut rng);
+                let positions = crate::mapgen::compute_starting_positions(
+                    &w.tiles,
+                    config.world.num_players,
+                    &mut rng,
+                );
                 drop(w);
                 // Update the rng state in the world
                 engine.world.borrow_mut().rng = rng;
@@ -211,7 +214,10 @@ impl Engine {
             for dest in &neighbors {
                 let tile_idx = world.tiles.idx(dest.x, dest.y);
                 let terrain = world.tiles.terrain[tile_idx];
-                if !matches!(terrain, crate::tile::Terrain::Ocean | crate::tile::Terrain::Mountain) {
+                if !matches!(
+                    terrain,
+                    crate::tile::Terrain::Ocean | crate::tile::Terrain::Mountain
+                ) {
                     valid_dests.push(*dest);
                 }
             }
@@ -258,6 +264,13 @@ impl Engine {
             }
         }
 
+        // SetProduction: for each city owned by this player
+        for (cid, idx) in world.cities.iter_alive() {
+            if world.cities.owner[idx] == player {
+                commands.push(AvailableCommand::SetProduction { city_id: cid });
+            }
+        }
+
         // EndTurn is always available
         commands.push(AvailableCommand::EndTurn);
 
@@ -289,6 +302,9 @@ impl Engine {
             Command::FortifyUnit { unit_id } => self.handle_fortify_unit(player, unit_id),
             Command::FoundCity { settler_id, name } => {
                 self.handle_found_city(player, settler_id, name)
+            }
+            Command::SetProduction { city_id, item } => {
+                self.handle_set_production(player, city_id, item)
             }
         }
     }
@@ -340,6 +356,12 @@ impl Engine {
                         &[("unit_id", uid_lua), ("player_id", next_player.0 as i64)],
                     );
                 }
+
+                // Process city food/growth and production
+                let food_events = self.process_city_food(next_player);
+                events.extend(food_events);
+                let prod_events = self.process_city_production(next_player);
+                events.extend(prod_events);
 
                 events.push(Event::TurnStarted {
                     player: next_player,
@@ -823,11 +845,7 @@ impl Engine {
         }
 
         // Sort by food (desc), then shields (desc), then commerce (desc)
-        tile_yields.sort_by(|a, b| {
-            b.1.cmp(&a.1)
-                .then(b.2.cmp(&a.2))
-                .then(b.3.cmp(&a.3))
-        });
+        tile_yields.sort_by(|a, b| b.1.cmp(&a.1).then(b.2.cmp(&a.2)).then(b.3.cmp(&a.3)));
 
         // Pick the top N tiles (population count)
         let num_tiles = city_pop.max(0) as usize;
@@ -901,8 +919,9 @@ impl Engine {
         if let Ok(table) = self.scripts.lua.load(&code).eval::<mlua::Table>() {
             total_food = table.get::<i64>("food").unwrap_or(total_food as i64) as i32;
             total_shields = table.get::<i64>("shields").unwrap_or(total_shields as i64) as i32;
-            total_commerce =
-                table.get::<i64>("commerce").unwrap_or(total_commerce as i64) as i32;
+            total_commerce = table
+                .get::<i64>("commerce")
+                .unwrap_or(total_commerce as i64) as i32;
         }
 
         // Update cached yields
@@ -913,6 +932,314 @@ impl Engine {
             world.cities.shields_per_turn[city_idx] = total_shields;
             world.cities.commerce_per_turn[city_idx] = total_commerce;
         }
+    }
+
+    /// Sets the production item for a city owned by the player.
+    fn handle_set_production(
+        &mut self,
+        player: PlayerId,
+        city_id: crate::id::CityId,
+        item: crate::city::ProductionItem,
+    ) -> CommandResult {
+        // Validate city exists and player owns it
+        let (city_name, current_producing) = {
+            let world = self.world.borrow();
+            let idx = match world.cities.get(city_id) {
+                Some(i) => i,
+                None => return CommandResult::err(GameError::InvalidUnit),
+            };
+            if world.cities.owner[idx] != player {
+                return CommandResult::err(GameError::InvalidUnit);
+            }
+            (
+                world.cities.name[idx].clone(),
+                world.cities.producing[idx].clone(),
+            )
+        };
+
+        // Resolve the item to get its name and cost
+        let (item_name, cost) = match &item {
+            crate::city::ProductionItem::Unit { unit_type_id } => {
+                let world = self.world.borrow();
+                match world.unit_types.get(*unit_type_id) {
+                    Some(ut) => (ut.name.clone(), ut.cost),
+                    None => {
+                        return CommandResult::err(GameError::Custom(
+                            "unknown unit type".to_string(),
+                        ))
+                    }
+                }
+            }
+        };
+
+        // Fire on_can_produce hook for validation
+        let code = format!(
+            r#"
+            local ctx = {{
+                city_name = "{city_name}",
+                item_name = "{item_name}",
+                cost = {cost},
+                blocked = false,
+                reason = ""
+            }}
+            ctx = fire_hook("on_can_produce", ctx)
+            return ctx
+            "#,
+        );
+
+        if let Ok(table) = self.scripts.lua.load(&code).eval::<mlua::Table>() {
+            if table.get::<bool>("blocked").unwrap_or(false) {
+                let reason = table
+                    .get::<String>("reason")
+                    .unwrap_or_else(|_| "cannot produce this item".to_string());
+                return CommandResult::err(GameError::Custom(reason));
+            }
+        }
+
+        // If changing production item, reset shield stockpile
+        let reset_shields = current_producing.as_ref() != Some(&item);
+
+        {
+            let mut world = self.world.borrow_mut();
+            let idx = world.cities.get(city_id).unwrap();
+            world.cities.producing[idx] = Some(item);
+            world.cities.production_cost[idx] = cost;
+            if reset_shields {
+                world.cities.shield_stockpile[idx] = 0;
+            }
+        }
+
+        CommandResult::ok(Event::ProductionSet {
+            city_id,
+            item_name,
+            cost,
+        })
+    }
+
+    /// Processes city food and growth for all cities belonging to the given player.
+    /// Called at the start of a player's turn. Returns events for growth/starvation.
+    fn process_city_food(&self, player: PlayerId) -> Vec<Event> {
+        let mut events = Vec::new();
+
+        // Collect city data for cities owned by this player
+        let cities: Vec<(crate::id::CityId, usize)> = {
+            let world = self.world.borrow();
+            world
+                .cities
+                .iter_alive()
+                .filter(|&(_, idx)| world.cities.owner[idx] == player)
+                .collect()
+        };
+
+        for (city_id, _) in cities {
+            let (food_per_turn, food_stockpile, population) = {
+                let world = self.world.borrow();
+                let idx = match world.cities.get(city_id) {
+                    Some(i) => i,
+                    None => continue,
+                };
+                (
+                    world.cities.food_per_turn[idx],
+                    world.cities.food_stockpile[idx],
+                    world.cities.population[idx],
+                )
+            };
+
+            // Fire on_city_process_food hook
+            let code = format!(
+                r#"
+                local ctx = {{
+                    city_id = {city_id_lua},
+                    food_per_turn = {food_per_turn},
+                    food_stockpile = {food_stockpile},
+                    population = {population},
+                    net_food = 0,
+                    grew = false,
+                    starved = false
+                }}
+                ctx = fire_hook("on_city_process_food", ctx)
+                return ctx
+                "#,
+                city_id_lua = (city_id.generation as i64) << 32 | city_id.index as i64,
+            );
+
+            if let Ok(table) = self.scripts.lua.load(&code).eval::<mlua::Table>() {
+                let new_pop = table.get::<i64>("population").unwrap_or(population as i64) as i32;
+                let new_food_stockpile = table
+                    .get::<i64>("food_stockpile")
+                    .unwrap_or(food_stockpile as i64)
+                    as i32;
+                let grew = table.get::<bool>("grew").unwrap_or(false);
+                let starved = table.get::<bool>("starved").unwrap_or(false);
+
+                // Update city state
+                {
+                    let mut world = self.world.borrow_mut();
+                    let idx = match world.cities.get(city_id) {
+                        Some(i) => i,
+                        None => continue,
+                    };
+                    world.cities.population[idx] = new_pop;
+                    world.cities.food_stockpile[idx] = new_food_stockpile;
+                }
+
+                if grew {
+                    events.push(Event::CityGrew {
+                        city_id,
+                        new_population: new_pop,
+                    });
+                    // Reassign tiles when population changes
+                    self.reassign_city_tiles(city_id);
+                }
+
+                if starved {
+                    events.push(Event::CityStarved {
+                        city_id,
+                        new_population: new_pop,
+                    });
+                    // Reassign tiles when population changes
+                    self.reassign_city_tiles(city_id);
+                }
+            }
+        }
+
+        events
+    }
+
+    /// Processes city production for all cities belonging to the given player.
+    /// Called at the start of a player's turn, after food processing.
+    /// Returns events for production completion and unit spawning.
+    fn process_city_production(&mut self, player: PlayerId) -> Vec<Event> {
+        let mut events = Vec::new();
+
+        let cities: Vec<(crate::id::CityId, usize)> = {
+            let world = self.world.borrow();
+            world
+                .cities
+                .iter_alive()
+                .filter(|&(_, idx)| world.cities.owner[idx] == player)
+                .collect()
+        };
+
+        for (city_id, _) in cities {
+            let (shields_per_turn, shield_stockpile, production_cost, producing, city_pos) = {
+                let world = self.world.borrow();
+                let idx = match world.cities.get(city_id) {
+                    Some(i) => i,
+                    None => continue,
+                };
+                (
+                    world.cities.shields_per_turn[idx],
+                    world.cities.shield_stockpile[idx],
+                    world.cities.production_cost[idx],
+                    world.cities.producing[idx].clone(),
+                    world.cities.position[idx],
+                )
+            };
+
+            if producing.is_none() {
+                continue;
+            }
+
+            // Fire on_city_process_production hook
+            let producing_name = match &producing {
+                Some(crate::city::ProductionItem::Unit { unit_type_id }) => {
+                    let world = self.world.borrow();
+                    world
+                        .unit_types
+                        .get(*unit_type_id)
+                        .map(|ut| ut.name.clone())
+                        .unwrap_or_default()
+                }
+                None => continue,
+            };
+
+            let code = format!(
+                r#"
+                local ctx = {{
+                    city_id = {city_id_lua},
+                    producing = "{producing_name}",
+                    shields_per_turn = {shields_per_turn},
+                    shield_stockpile = {shield_stockpile},
+                    production_cost = {production_cost},
+                    production_complete = false,
+                    overflow = 0
+                }}
+                ctx = fire_hook("on_city_process_production", ctx)
+                return ctx
+                "#,
+                city_id_lua = (city_id.generation as i64) << 32 | city_id.index as i64,
+            );
+
+            if let Ok(table) = self.scripts.lua.load(&code).eval::<mlua::Table>() {
+                let new_shield_stockpile = table
+                    .get::<i64>("shield_stockpile")
+                    .unwrap_or(shield_stockpile as i64)
+                    as i32;
+                let complete = table.get::<bool>("production_complete").unwrap_or(false);
+                let overflow = table.get::<i64>("overflow").unwrap_or(0) as i32;
+
+                if complete {
+                    events.push(Event::ProductionComplete {
+                        city_id,
+                        item_name: producing_name.clone(),
+                    });
+
+                    // Spawn the produced unit
+                    match &producing {
+                        Some(crate::city::ProductionItem::Unit { unit_type_id }) => {
+                            let unit_id = {
+                                let mut world = self.world.borrow_mut();
+                                if let Some(template) = world.unit_types.get(*unit_type_id).cloned()
+                                {
+                                    Some(world.units.spawn(
+                                        *unit_type_id,
+                                        player,
+                                        city_pos,
+                                        &template,
+                                    ))
+                                } else {
+                                    None
+                                }
+                            };
+                            if let Some(uid) = unit_id {
+                                events.push(Event::UnitProduced {
+                                    city_id,
+                                    unit_id: uid,
+                                    unit_type: producing_name.clone(),
+                                    at: city_pos,
+                                });
+                            }
+                        }
+                        None => {}
+                    }
+
+                    // Reset production with overflow
+                    {
+                        let mut world = self.world.borrow_mut();
+                        let idx = match world.cities.get(city_id) {
+                            Some(i) => i,
+                            None => continue,
+                        };
+                        world.cities.shield_stockpile[idx] = overflow;
+                        // Keep producing the same item (auto-repeat)
+                    }
+
+                    // Update visibility for new unit
+                    self.update_visibility(player);
+                } else {
+                    // Just update shield stockpile
+                    let mut world = self.world.borrow_mut();
+                    let idx = match world.cities.get(city_id) {
+                        Some(i) => i,
+                        None => continue,
+                    };
+                    world.cities.shield_stockpile[idx] = new_shield_stockpile;
+                }
+            }
+        }
+
+        events
     }
 
     fn handle_attack_unit(
@@ -2713,8 +3040,7 @@ mod tests {
         let engine = Engine::new_game(&test_config()).unwrap();
         let cmds = engine.available_commands(PlayerId(0));
         assert!(
-            cmds.iter()
-                .any(|c| matches!(c, AvailableCommand::EndTurn)),
+            cmds.iter().any(|c| matches!(c, AvailableCommand::EndTurn)),
             "EndTurn should always be available"
         );
     }
@@ -2758,7 +3084,9 @@ mod tests {
         let cmds = engine.available_commands(PlayerId(0));
         // Should not have Move destinations
         assert!(
-            !cmds.iter().any(|c| matches!(c, AvailableCommand::Move { unit_id, .. } if *unit_id == uid)),
+            !cmds
+                .iter()
+                .any(|c| matches!(c, AvailableCommand::Move { unit_id, .. } if *unit_id == uid)),
             "unit surrounded by ocean should have no move destinations"
         );
     }
@@ -2796,7 +3124,9 @@ mod tests {
         }
         let cmds = engine.available_commands(PlayerId(0));
         assert!(
-            !cmds.iter().any(|c| matches!(c, AvailableCommand::Fortify { unit_id } if *unit_id == uid)),
+            !cmds
+                .iter()
+                .any(|c| matches!(c, AvailableCommand::Fortify { unit_id } if *unit_id == uid)),
             "already fortified unit should not have Fortify command"
         );
     }
@@ -2868,7 +3198,13 @@ mod tests {
             world.units.max_hp[idx] = 100;
         }
 
-        let result = engine.submit_command(PlayerId(0), Command::AttackUnit { attacker, defender: d1 });
+        let result = engine.submit_command(
+            PlayerId(0),
+            Command::AttackUnit {
+                attacker,
+                defender: d1,
+            },
+        );
         assert!(result.is_ok());
 
         // Should NOT have PlayerEliminated — player 1 still has d2
@@ -2945,7 +3281,11 @@ mod tests {
         for _ in 0..10 {
             let player = engine.current_player();
             let result = engine.submit_command(player, Command::EndTurn);
-            if result.events.iter().any(|e| matches!(e, Event::GameOver { .. })) {
+            if result
+                .events
+                .iter()
+                .any(|e| matches!(e, Event::GameOver { .. }))
+            {
                 game_over = true;
                 break;
             }
@@ -2975,7 +3315,11 @@ mod tests {
                 name: "Alexandria".to_string(),
             },
         );
-        assert!(result.is_ok(), "founding should succeed: {:?}", result.errors);
+        assert!(
+            result.is_ok(),
+            "founding should succeed: {:?}",
+            result.errors
+        );
 
         // Check events
         let has_city_founded = result
@@ -3020,9 +3364,7 @@ mod tests {
             },
         );
         assert!(!result.is_ok());
-        assert!(result.errors[0]
-            .to_string()
-            .contains("ocean"));
+        assert!(result.errors[0].to_string().contains("ocean"));
     }
 
     #[test]
@@ -3043,9 +3385,7 @@ mod tests {
             },
         );
         assert!(!result.is_ok());
-        assert!(result.errors[0]
-            .to_string()
-            .contains("mountain"));
+        assert!(result.errors[0].to_string().contains("mountain"));
     }
 
     #[test]
@@ -3072,9 +3412,7 @@ mod tests {
             },
         );
         assert!(!result.is_ok());
-        assert!(result.errors[0]
-            .to_string()
-            .contains("too close"));
+        assert!(result.errors[0].to_string().contains("too close"));
     }
 
     #[test]
@@ -3090,9 +3428,7 @@ mod tests {
             },
         );
         assert!(!result.is_ok());
-        assert!(result.errors[0]
-            .to_string()
-            .contains("found_city"));
+        assert!(result.errors[0].to_string().contains("found_city"));
     }
 
     #[test]
@@ -3400,11 +3736,565 @@ mod tests {
         let world = engine.world.borrow();
         let radius = Engine::city_radius_static(&world.tiles, TileCoord { x: 0, y: 5 });
         // Should wrap and still get 21 tiles
-        assert_eq!(radius.len(), 21, "wrapping map should still get full radius");
+        assert_eq!(
+            radius.len(),
+            21,
+            "wrapping map should still get full radius"
+        );
         // Should include tiles at x=9 (wrapped from x=-1) and x=8 (wrapped from x=-2)
+        assert!(radius.iter().any(|t| t.x == 9), "should wrap to x=9");
+    }
+
+    /// Helper: founds a city and returns the city_id
+    fn found_city(
+        engine: &mut Engine,
+        player: PlayerId,
+        pos: TileCoord,
+        name: &str,
+    ) -> crate::id::CityId {
+        let settler_id = spawn_settler(engine, player, pos);
+        let result = engine.submit_command(
+            player,
+            Command::FoundCity {
+                settler_id,
+                name: name.to_string(),
+            },
+        );
         assert!(
-            radius.iter().any(|t| t.x == 9),
-            "should wrap to x=9"
+            result.is_ok(),
+            "founding should succeed: {:?}",
+            result.errors
+        );
+        // Extract city_id from event
+        result
+            .events
+            .iter()
+            .find_map(|e| match e {
+                Event::CityFounded { city_id, .. } => Some(*city_id),
+                _ => None,
+            })
+            .expect("CityFounded event missing")
+    }
+
+    #[test]
+    fn test_set_production_warrior() {
+        let mut engine = Engine::new_game(&test_config()).unwrap();
+        let city_id = found_city(&mut engine, PlayerId(0), TileCoord { x: 5, y: 5 }, "Rome");
+
+        let warrior_type_id = {
+            let world = engine.world.borrow();
+            world.unit_types.get_by_name("warrior").unwrap().id
+        };
+
+        let result = engine.submit_command(
+            PlayerId(0),
+            Command::SetProduction {
+                city_id,
+                item: crate::city::ProductionItem::Unit {
+                    unit_type_id: warrior_type_id,
+                },
+            },
+        );
+        assert!(
+            result.is_ok(),
+            "set production should succeed: {:?}",
+            result.errors
+        );
+
+        // Check ProductionSet event
+        let has_event = result.events.iter().any(|e| {
+            matches!(e, Event::ProductionSet { item_name, cost, .. } if item_name == "warrior" && *cost == 10)
+        });
+        assert!(has_event, "should have ProductionSet event");
+
+        // Check city state
+        let world = engine.world.borrow();
+        let idx = world.cities.get(city_id).unwrap();
+        assert!(world.cities.producing[idx].is_some());
+        assert_eq!(world.cities.production_cost[idx], 10);
+        assert_eq!(world.cities.shield_stockpile[idx], 0);
+    }
+
+    #[test]
+    fn test_set_production_enemy_city_rejected() {
+        let mut engine = Engine::new_game(&test_config()).unwrap();
+        let city_id = found_city(&mut engine, PlayerId(0), TileCoord { x: 5, y: 5 }, "Rome");
+
+        let warrior_type_id = {
+            let world = engine.world.borrow();
+            world.unit_types.get_by_name("warrior").unwrap().id
+        };
+
+        // Player 1 tries to set production on Player 0's city
+        // First end Player 0's turn
+        engine.submit_command(PlayerId(0), Command::EndTurn);
+
+        let result = engine.submit_command(
+            PlayerId(1),
+            Command::SetProduction {
+                city_id,
+                item: crate::city::ProductionItem::Unit {
+                    unit_type_id: warrior_type_id,
+                },
+            },
+        );
+        assert!(
+            !result.is_ok(),
+            "should not allow setting production on enemy city"
+        );
+    }
+
+    #[test]
+    fn test_set_production_resets_shields_on_change() {
+        let mut engine = Engine::new_game(&test_config()).unwrap();
+        let city_id = found_city(&mut engine, PlayerId(0), TileCoord { x: 5, y: 5 }, "Rome");
+
+        let (warrior_type_id, settler_type_id) = {
+            let world = engine.world.borrow();
+            (
+                world.unit_types.get_by_name("warrior").unwrap().id,
+                world.unit_types.get_by_name("settler").unwrap().id,
+            )
+        };
+
+        // Set production to warrior
+        engine.submit_command(
+            PlayerId(0),
+            Command::SetProduction {
+                city_id,
+                item: crate::city::ProductionItem::Unit {
+                    unit_type_id: warrior_type_id,
+                },
+            },
+        );
+
+        // Manually add some shields
+        {
+            let mut world = engine.world.borrow_mut();
+            let idx = world.cities.get(city_id).unwrap();
+            world.cities.shield_stockpile[idx] = 5;
+        }
+
+        // Change to settler — shields should reset
+        engine.submit_command(
+            PlayerId(0),
+            Command::SetProduction {
+                city_id,
+                item: crate::city::ProductionItem::Unit {
+                    unit_type_id: settler_type_id,
+                },
+            },
+        );
+
+        let world = engine.world.borrow();
+        let idx = world.cities.get(city_id).unwrap();
+        assert_eq!(
+            world.cities.shield_stockpile[idx], 0,
+            "shields should reset when changing production"
+        );
+    }
+
+    #[test]
+    fn test_set_production_same_item_keeps_shields() {
+        let mut engine = Engine::new_game(&test_config()).unwrap();
+        let city_id = found_city(&mut engine, PlayerId(0), TileCoord { x: 5, y: 5 }, "Rome");
+
+        let warrior_type_id = {
+            let world = engine.world.borrow();
+            world.unit_types.get_by_name("warrior").unwrap().id
+        };
+
+        // Set production to warrior
+        engine.submit_command(
+            PlayerId(0),
+            Command::SetProduction {
+                city_id,
+                item: crate::city::ProductionItem::Unit {
+                    unit_type_id: warrior_type_id,
+                },
+            },
+        );
+
+        // Manually add some shields
+        {
+            let mut world = engine.world.borrow_mut();
+            let idx = world.cities.get(city_id).unwrap();
+            world.cities.shield_stockpile[idx] = 5;
+        }
+
+        // Set same production again — shields should be kept
+        engine.submit_command(
+            PlayerId(0),
+            Command::SetProduction {
+                city_id,
+                item: crate::city::ProductionItem::Unit {
+                    unit_type_id: warrior_type_id,
+                },
+            },
+        );
+
+        let world = engine.world.borrow();
+        let idx = world.cities.get(city_id).unwrap();
+        assert_eq!(
+            world.cities.shield_stockpile[idx], 5,
+            "shields should be kept when re-setting same production"
+        );
+    }
+
+    #[test]
+    fn test_city_food_accumulates_per_turn() {
+        let mut engine = Engine::new_game(&test_config()).unwrap();
+        let city_id = found_city(&mut engine, PlayerId(0), TileCoord { x: 5, y: 5 }, "Rome");
+
+        // Check initial yields
+        let (initial_food_per_turn, initial_population) = {
+            let world = engine.world.borrow();
+            let idx = world.cities.get(city_id).unwrap();
+            (
+                world.cities.food_per_turn[idx],
+                world.cities.population[idx],
+            )
+        };
+        assert_eq!(initial_population, 1);
+        // Net food = food_per_turn - (pop * 2) = food_per_turn - 2
+        let expected_net = initial_food_per_turn - 2;
+
+        // End turn for P0, P1 ends turn — P0's next turn will process cities
+        engine.submit_command(PlayerId(0), Command::EndTurn);
+        engine.submit_command(PlayerId(1), Command::EndTurn);
+
+        // After one full cycle, food stockpile should increase
+        let world = engine.world.borrow();
+        let idx = world.cities.get(city_id).unwrap();
+        assert_eq!(
+            world.cities.food_stockpile[idx], expected_net,
+            "food stockpile should be {} after 1 turn (food_per_turn={}, pop=1, consumption=2)",
+            expected_net, initial_food_per_turn
+        );
+    }
+
+    #[test]
+    fn test_city_growth_at_threshold() {
+        let mut engine = Engine::new_game(&test_config()).unwrap();
+        let city_id = found_city(&mut engine, PlayerId(0), TileCoord { x: 5, y: 5 }, "Rome");
+
+        // Growth threshold at pop 1: 10 + 2*1 = 12
+        // Set food stockpile just below threshold, so next turn's food pushes it over
+        let food_per_turn = {
+            let world = engine.world.borrow();
+            let idx = world.cities.get(city_id).unwrap();
+            world.cities.food_per_turn[idx]
+        };
+        let net_food = food_per_turn - 2; // pop=1, consumption=2
+                                          // Set stockpile so that one turn brings it to exactly threshold
+        let needed = 12; // food_needed_for_growth(1) = 10 + 2*1 = 12
+        let stockpile_to_set = needed - net_food;
+        {
+            let mut world = engine.world.borrow_mut();
+            let idx = world.cities.get(city_id).unwrap();
+            world.cities.food_stockpile[idx] = stockpile_to_set;
+        }
+
+        // End turn cycle
+        engine.submit_command(PlayerId(0), Command::EndTurn);
+        let result = engine.submit_command(PlayerId(1), Command::EndTurn);
+
+        // Check for growth event (emitted when P0's turn starts)
+        let has_growth = result.events.iter().any(|e| {
+            matches!(
+                e,
+                Event::CityGrew {
+                    new_population: 2,
+                    ..
+                }
+            )
+        });
+        assert!(
+            has_growth,
+            "city should grow to pop 2, events: {:?}",
+            result.events
+        );
+
+        let world = engine.world.borrow();
+        let idx = world.cities.get(city_id).unwrap();
+        assert_eq!(world.cities.population[idx], 2);
+    }
+
+    #[test]
+    fn test_city_starvation_reduces_pop() {
+        let mut engine = Engine::new_game(&test_config()).unwrap();
+        let city_id = found_city(&mut engine, PlayerId(0), TileCoord { x: 5, y: 5 }, "Rome");
+
+        // Set pop to 2, but zero food_per_turn so the city starves
+        {
+            let mut world = engine.world.borrow_mut();
+            let idx = world.cities.get(city_id).unwrap();
+            world.cities.population[idx] = 2;
+            world.cities.food_per_turn[idx] = 0; // 0 food, consumption = 2*2=4, net=-4
+            world.cities.food_stockpile[idx] = 0;
+        }
+
+        // End turn cycle
+        engine.submit_command(PlayerId(0), Command::EndTurn);
+        let result = engine.submit_command(PlayerId(1), Command::EndTurn);
+
+        let has_starvation = result.events.iter().any(|e| {
+            matches!(
+                e,
+                Event::CityStarved {
+                    new_population: 1,
+                    ..
+                }
+            )
+        });
+        assert!(
+            has_starvation,
+            "city should starve to pop 1, events: {:?}",
+            result.events
+        );
+
+        let world = engine.world.borrow();
+        let idx = world.cities.get(city_id).unwrap();
+        assert_eq!(world.cities.population[idx], 1);
+        assert_eq!(
+            world.cities.food_stockpile[idx], 0,
+            "food stockpile should reset on starvation"
+        );
+    }
+
+    #[test]
+    fn test_city_pop1_cannot_starve_below_1() {
+        let mut engine = Engine::new_game(&test_config()).unwrap();
+        let city_id = found_city(&mut engine, PlayerId(0), TileCoord { x: 5, y: 5 }, "Rome");
+
+        // Set food_per_turn to 0 at pop 1 — city should not go below 1
+        {
+            let mut world = engine.world.borrow_mut();
+            let idx = world.cities.get(city_id).unwrap();
+            world.cities.food_per_turn[idx] = 0;
+            world.cities.food_stockpile[idx] = 0;
+        }
+
+        engine.submit_command(PlayerId(0), Command::EndTurn);
+        let result = engine.submit_command(PlayerId(1), Command::EndTurn);
+
+        // Should NOT have starvation event (pop can't drop below 1)
+        let has_starvation = result
+            .events
+            .iter()
+            .any(|e| matches!(e, Event::CityStarved { .. }));
+        assert!(
+            !has_starvation,
+            "pop 1 city should not emit starvation event"
+        );
+
+        let world = engine.world.borrow();
+        let idx = world.cities.get(city_id).unwrap();
+        assert_eq!(world.cities.population[idx], 1);
+        assert_eq!(world.cities.food_stockpile[idx], 0);
+    }
+
+    #[test]
+    fn test_city_production_accumulates_shields() {
+        let mut engine = Engine::new_game(&test_config()).unwrap();
+        let city_id = found_city(&mut engine, PlayerId(0), TileCoord { x: 5, y: 5 }, "Rome");
+
+        let warrior_type_id = {
+            let world = engine.world.borrow();
+            world.unit_types.get_by_name("warrior").unwrap().id
+        };
+
+        // Set production
+        engine.submit_command(
+            PlayerId(0),
+            Command::SetProduction {
+                city_id,
+                item: crate::city::ProductionItem::Unit {
+                    unit_type_id: warrior_type_id,
+                },
+            },
+        );
+
+        let shields_per_turn = {
+            let world = engine.world.borrow();
+            let idx = world.cities.get(city_id).unwrap();
+            world.cities.shields_per_turn[idx]
+        };
+
+        // End turn cycle
+        engine.submit_command(PlayerId(0), Command::EndTurn);
+        engine.submit_command(PlayerId(1), Command::EndTurn);
+
+        let world = engine.world.borrow();
+        let idx = world.cities.get(city_id).unwrap();
+        // If production isn't complete, shields should have accumulated
+        if world.cities.shield_stockpile[idx] < 10 {
+            assert_eq!(
+                world.cities.shield_stockpile[idx], shields_per_turn,
+                "shields should accumulate by shields_per_turn each cycle"
+            );
+        }
+    }
+
+    #[test]
+    fn test_city_production_completes_and_spawns_unit() {
+        let mut engine = Engine::new_game(&test_config()).unwrap();
+        let city_id = found_city(&mut engine, PlayerId(0), TileCoord { x: 5, y: 5 }, "Rome");
+
+        let warrior_type_id = {
+            let world = engine.world.borrow();
+            world.unit_types.get_by_name("warrior").unwrap().id
+        };
+
+        // Set production
+        engine.submit_command(
+            PlayerId(0),
+            Command::SetProduction {
+                city_id,
+                item: crate::city::ProductionItem::Unit {
+                    unit_type_id: warrior_type_id,
+                },
+            },
+        );
+
+        // Set shields just below cost so next turn completes it
+        // warrior cost = 10
+        {
+            let mut world = engine.world.borrow_mut();
+            let idx = world.cities.get(city_id).unwrap();
+            let shields_per_turn = world.cities.shields_per_turn[idx];
+            // Set stockpile so stockpile + shields_per_turn >= 10
+            world.cities.shield_stockpile[idx] = (10 - shields_per_turn).max(0);
+        }
+
+        // Count units before
+        let units_before = {
+            let world = engine.world.borrow();
+            world
+                .units
+                .iter_alive()
+                .filter(|&(_, idx)| world.units.owner[idx] == PlayerId(0))
+                .count()
+        };
+
+        // End turn cycle
+        engine.submit_command(PlayerId(0), Command::EndTurn);
+        let result = engine.submit_command(PlayerId(1), Command::EndTurn);
+
+        // Check for production complete event
+        let has_complete = result.events.iter().any(
+            |e| matches!(e, Event::ProductionComplete { item_name, .. } if item_name == "warrior"),
+        );
+        assert!(
+            has_complete,
+            "should have ProductionComplete event, events: {:?}",
+            result.events
+        );
+
+        // Check for UnitProduced event
+        let has_unit = result.events.iter().any(|e| {
+            matches!(e, Event::UnitProduced { unit_type, at, .. } if unit_type == "warrior" && *at == TileCoord { x: 5, y: 5 })
+        });
+        assert!(
+            has_unit,
+            "should have UnitProduced event, events: {:?}",
+            result.events
+        );
+
+        // Count units after — should be one more
+        let units_after = {
+            let world = engine.world.borrow();
+            world
+                .units
+                .iter_alive()
+                .filter(|&(_, idx)| world.units.owner[idx] == PlayerId(0))
+                .count()
+        };
+        assert_eq!(
+            units_after,
+            units_before + 1,
+            "should have one more unit after production"
+        );
+    }
+
+    #[test]
+    fn test_city_production_overflow_carries_over() {
+        let mut engine = Engine::new_game(&test_config()).unwrap();
+        let city_id = found_city(&mut engine, PlayerId(0), TileCoord { x: 5, y: 5 }, "Rome");
+
+        let warrior_type_id = {
+            let world = engine.world.borrow();
+            world.unit_types.get_by_name("warrior").unwrap().id
+        };
+
+        // Set production
+        engine.submit_command(
+            PlayerId(0),
+            Command::SetProduction {
+                city_id,
+                item: crate::city::ProductionItem::Unit {
+                    unit_type_id: warrior_type_id,
+                },
+            },
+        );
+
+        let shields_per_turn = {
+            let world = engine.world.borrow();
+            let idx = world.cities.get(city_id).unwrap();
+            world.cities.shields_per_turn[idx]
+        };
+
+        // Set shields so completion will have overflow
+        // warrior cost = 10, set stockpile to 10 - shields_per_turn + 3
+        // After turn: stockpile = 10-spt+3 + spt = 13 => overflow = 13-10 = 3
+        {
+            let mut world = engine.world.borrow_mut();
+            let idx = world.cities.get(city_id).unwrap();
+            world.cities.shield_stockpile[idx] = 10 - shields_per_turn + 3;
+        }
+
+        // End turn cycle
+        engine.submit_command(PlayerId(0), Command::EndTurn);
+        engine.submit_command(PlayerId(1), Command::EndTurn);
+
+        let world = engine.world.borrow();
+        let idx = world.cities.get(city_id).unwrap();
+        assert_eq!(
+            world.cities.shield_stockpile[idx], 3,
+            "overflow of 3 shields should carry over"
+        );
+    }
+
+    #[test]
+    fn test_city_no_production_set_does_not_accumulate() {
+        let mut engine = Engine::new_game(&test_config()).unwrap();
+        let _city_id = found_city(&mut engine, PlayerId(0), TileCoord { x: 5, y: 5 }, "Rome");
+
+        // Don't set any production
+
+        // End turn cycle
+        engine.submit_command(PlayerId(0), Command::EndTurn);
+        engine.submit_command(PlayerId(1), Command::EndTurn);
+
+        // No production events should fire
+        let world = engine.world.borrow();
+        for (_, idx) in world.cities.iter_alive() {
+            assert_eq!(world.cities.shield_stockpile[idx], 0);
+        }
+    }
+
+    #[test]
+    fn test_available_commands_includes_set_production_for_city() {
+        let mut engine = Engine::new_game(&test_config()).unwrap();
+        let city_id = found_city(&mut engine, PlayerId(0), TileCoord { x: 5, y: 5 }, "Rome");
+
+        let commands = engine.available_commands(PlayerId(0));
+        let has_set_prod = commands.iter().any(
+            |c| matches!(c, AvailableCommand::SetProduction { city_id: cid } if *cid == city_id),
+        );
+        assert!(
+            has_set_prod,
+            "available commands should include SetProduction for owned city"
         );
     }
 }

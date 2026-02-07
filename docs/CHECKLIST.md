@@ -1053,10 +1053,448 @@ This is a living document. Each task has a checkbox, a short description, accept
 
 ---
 
+## Phase 6: Cities and Production
+
+**Phase goal:** Settlers found cities. Cities work tiles for food/shields/commerce. Cities grow in population. Cities produce units. The base mod defines all production and growth rules in Lua. The AI founds cities and builds units.
+
+### 6.1 — City storage (SoA)
+- [x] **Create `oc3_core/src/city.rs` with `CityStore`**
+  - Fields:
+    - Bookkeeping: `generation: Vec<u32>`, `alive: Vec<bool>`, `free_list: Vec<u32>`, `count: usize`
+    - Identity: `name: Vec<String>`, `owner: Vec<PlayerId>`
+    - Spatial: `position: Vec<TileCoord>`
+    - Population: `population: Vec<i32>` (starts at 1)
+    - Food: `food_stockpile: Vec<i32>`, `food_per_turn: Vec<i32>` (cached, recalculated on changes)
+    - Production: `shield_stockpile: Vec<i32>`, `shields_per_turn: Vec<i32>` (cached)
+    - Commerce: `commerce_per_turn: Vec<i32>` (cached)
+    - Build queue: `producing: Vec<Option<ProductionItem>>`, `production_cost: Vec<i32>`
+    - Dynamic: `dynamic: DynamicColumns`
+  - `CityStore::new() -> Self`
+  - `CityStore::spawn(name, owner, position) -> CityId` — same generational pattern as UnitStore
+  - `CityStore::destroy(id) -> bool`
+  - `CityStore::get(id) -> Option<usize>`
+  - `CityStore::is_alive(id) -> bool`
+  - `CityStore::iter_alive()` — same pattern as UnitStore
+  - AC: Spawn, destroy, get, iterate all work. Stale handles return None.
+  - Commit: fffc85b
+
+- [x] **Define `ProductionItem` enum**
+  - `ProductionItem::Unit { unit_type_id: UnitTypeId }`
+  - Future variants (not yet implemented): `Building { building_id: BuildingId }`, `Wonder { wonder_id: WonderId }`
+  - Derive `Debug, Clone, Serialize, Deserialize`
+  - AC: Compiles, serializes
+  - Commit: fffc85b
+
+- [x] **Write CityStore tests**
+  - Test: spawn a city, verify fields (name, owner, position, population=1)
+  - Test: spawn 3, destroy middle, spawn new — reuses slot
+  - Test: stale CityId returns None
+  - Test: `iter_alive()` skips destroyed cities
+  - AC: `cargo test -p oc3_core city` — all pass
+  - Commit: fffc85b
+
+### 6.2 — Add CityStore to World
+- [x] **Add `cities: CityStore` field to `World` struct**
+  - Initialize as empty in `World::new()`
+  - AC: World compiles, serialization round-trip still works
+  - Commit: fffc85b
+
+- [x] **Add city data to `PlayerView`**
+  - `CitySnapshot` struct: `id: CityId, name: String, owner: PlayerId, position: TileCoord, population: i32`
+  - For the owning player, include extra detail: `food_stockpile, food_per_turn, shield_stockpile, shields_per_turn, commerce_per_turn, producing: Option<String>` (production item name)
+  - Add to `PlayerView`: `own_cities: Vec<CitySnapshot>`, `known_cities: Vec<CitySnapshot>` (enemy cities on visible tiles, with limited info)
+  - AC: `PlayerView` includes city data. Own cities have full detail, enemy cities have only name/owner/position/population.
+  - Commit: fffc85b
+
+### 6.3 — Found city command
+- [x] **Add `Command::FoundCity` and related events to protocol**
+  - `Command::FoundCity { settler_id: UnitId, name: String }`
+  - `Event::CityFounded { city_id: CityId, position: TileCoord, name: String, owner: PlayerId }`
+  - `Event::UnitConsumed { unit_id: UnitId, reason: String }` — generic event for units consumed by actions
+  - AC: Types compile and serialize
+  - Commit: de8e7bd
+
+- [x] **Implement found city command handler in engine**
+  - Validate: settler exists, player owns it, unit has the `found_city` trait
+  - Validate: no existing city on this tile
+  - Validate: not on ocean/mountain (fire `on_can_found_city` hook — base mod defines valid terrain)
+  - Create city in CityStore at settler's position
+  - Destroy the settler unit (consumed)
+  - Set tile ownership: tiles within city radius belong to the founding player
+  - Fire `on_city_founded` hook with `{city_id, player_id, x, y}`
+  - Recalculate fog of war (city provides visibility)
+  - Return `CityFounded` + `UnitConsumed` events
+  - AC: Settler founds a city, settler is consumed, city appears in CityStore and PlayerView
+  - Depends on: 6.1, 6.2
+  - Commit: de8e7bd
+
+- [x] **Write `mods/base/city.lua` — city founding rules**
+  - Register `on_can_found_city` hook:
+    - Block founding on ocean, coast, mountain
+    - Block founding adjacent to existing city (within 2 tiles — Civ3 minimum city spacing)
+    - Set `ctx.blocked = true` and `ctx.reason = "..."` if invalid
+  - AC: File loads, hook prevents founding on ocean and too close to other cities
+  - Commit: de8e7bd
+
+- [x] **Update `mods/base/mod.lua` to require city.lua**
+  - AC: City hooks are active
+  - Commit: de8e7bd
+
+- [x] **Test city founding**
+  - Test: settler on grassland founds city successfully. Settler is consumed. City exists with population 1.
+  - Test: attempt to found on ocean — blocked
+  - Test: attempt to found on mountain — blocked
+  - Test: attempt to found adjacent to existing city (within 2 tiles) — blocked
+  - Test: non-settler unit (warrior) cannot found city — error (no `found_city` trait)
+  - Test: founding city sets tile ownership in radius
+  - Test: city appears in owning player's `PlayerView.own_cities`
+  - Test: city appears in enemy player's `PlayerView.known_cities` if on visible tile
+  - AC: All pass
+  - Commit: de8e7bd
+
+### 6.4 — City radius and worked tiles
+- [x] **Implement city radius calculation**
+  - `World::city_radius(city_pos: TileCoord) -> Vec<TileCoord>` — returns all tiles within the city's workable radius
+  - Civ3 uses a 21-tile "fat cross" radius for a size-1+ city. Simplify initially: use all tiles within Chebyshev distance 2 (5×5 minus corners = 21 tiles). This can be refined later. Leave a `TODO` comment about this.
+  - AC: City at (5,5) returns 21 tiles. City at (0,0) on a non-wrapping map returns fewer (clipped to bounds). City on a wrapping map wraps correctly.
+  - Commit: de8e7bd
+
+- [x] **Test city radius**
+  - Test: center of map returns 21 tiles
+  - Test: corner of non-wrapping map returns correct reduced set
+  - Test: edge of wrapping map wraps x-coordinate correctly
+  - AC: All pass
+  - Commit: de8e7bd
+
+### 6.5 — Tile yields
+- [x] **Write `mods/base/yields.lua`**
+  - Define a `TILE_YIELDS` table mapping terrain to `{food, shields, commerce}`:
+    - Grassland: {2, 1, 0}
+    - Plains: {1, 1, 1}
+    - Desert: {0, 1, 0}
+    - Tundra: {1, 0, 0}
+    - Hill: {1, 2, 0}
+    - Forest: {1, 2, 0}
+    - Jungle: {1, 0, 0}
+    - Coast: {1, 0, 2}
+    - Ocean: {1, 0, 2}
+    - Mountain: {0, 1, 0} (not normally workable, but define for completeness)
+  - Bonus for improvements (placeholder, improvements not yet implemented):
+    - Road adds +1 commerce
+  - Register `on_calculate_tile_yield` hook:
+    - Reads terrain from `Tile.get(x, y, "terrain")`
+    - Returns `{food, shields, commerce}` from the table
+    - Applies road bonus if `Tile.get(x, y, "road_level") > 0`
+  - AC: File loads, hook returns correct yields for each terrain type
+  - Commit: 6284e0e
+
+- [x] **Update `mods/base/mod.lua` to require yields.lua**
+  - AC: Yield hooks are active
+  - Commit: 6284e0e
+
+- [x] **Expose yield calculation to engine**
+  - `Engine::calculate_tile_yield(x, y) -> (i32, i32, i32)` — fires `on_calculate_tile_yield` hook, returns (food, shields, commerce)
+  - This is called by the city processing logic to compute what each worked tile produces
+  - AC: Grassland returns (2, 1, 0). Plains returns (1, 1, 1). Hill returns (1, 2, 0).
+  - Commit: 6284e0e
+
+- [x] **Test tile yields**
+  - Test: each terrain type returns expected base yields
+  - Test: road adds +1 commerce
+  - Test: mod can override yield (register a higher-priority hook that changes a value)
+  - AC: All pass
+  - Commit: 6284e0e
+
+### 6.6 — City tile assignment (simple model)
+- [x] **Implement automatic tile assignment for cities**
+  - For now, use a simple model: a city of population N works N tiles plus the city center tile (which always produces a minimum yield of {2, 1, 0} or terrain yield, whichever is better).
+  - Tile selection: greedily pick the highest-yield tiles within the city radius, prioritizing food, then shields, then commerce. Tiles already worked by another city cannot be double-worked.
+  - Store which tiles each city works: add `worked_tiles: Vec<Vec<TileCoord>>` to CityStore (one Vec per city)
+  - `Engine::reassign_city_tiles(city_id)` — recalculates optimal tile assignment
+  - Fire `on_assign_city_tiles` hook so mods can customize the assignment logic
+  - AC: A population-1 city works the city center + 1 best tile. A population-3 city works center + 3 tiles.
+  - Depends on: 6.4, 6.5
+  - Commit: 6284e0e
+
+- [x] **Implement city yield totals**
+  - After tile assignment, sum up yields across all worked tiles:
+    - `food_per_turn[idx]` = sum of food from worked tiles
+    - `shields_per_turn[idx]` = sum of shields from worked tiles
+    - `commerce_per_turn[idx]` = sum of commerce from worked tiles
+  - Fire `on_calculate_city_yields` hook with the totals — mods can apply building bonuses, government modifiers, etc.
+  - AC: City on grassland with pop 1 produces at least {2+2, 1+1, 0+0} = {4, 2, 0} food/shields/commerce (center + one grassland tile)
+  - Commit: 6284e0e
+
+- [x] **Track tile-to-city assignment globally**
+  - Add `worked_by: Vec<Option<CityId>>` to `TileStore` — which city (if any) is working each tile
+  - Prevents double-working: tile assignment skips tiles with `worked_by != None` for a different city
+  - AC: Two adjacent cities don't double-count overlapping tiles
+  - Commit: 6284e0e
+
+- [x] **Test city tile assignment**
+  - Test: pop-1 city on grassland works center + 1 best tile
+  - Test: pop-3 city works center + 3 tiles
+  - Test: two cities with overlapping radius don't double-work tiles
+  - Test: city on plains/hill mix picks tiles with correct priority
+  - AC: All pass
+  - Commit: 6284e0e
+
+### 6.7 — Food and city growth
+- [x] **Write `mods/base/growth.lua`**
+  - Define food consumption: 2 food per population per turn (Civ3 standard)
+  - Define growth threshold: `food_needed = 10 + 2 * population` (simplified Civ3 formula; actual Civ3 varies by difficulty — this is a reasonable base. Leave a `TODO` comment to refine this later.)
+  - Register `on_city_process_food` hook:
+    - `net_food = food_per_turn - (population * 2)`
+    - `food_stockpile += net_food`
+    - If `food_stockpile >= food_needed`: grow (population += 1, food_stockpile -= food_needed)
+    - If `food_stockpile < 0` and `population > 1`: starve (population -= 1, food_stockpile = 0)
+  - AC: File loads without error
+  - Commit: 69546df
+
+- [x] **Update `mods/base/mod.lua` to require growth.lua**
+  - AC: Growth hook is active
+  - Commit: 69546df
+
+- [x] **Add food processing events to protocol**
+  - `Event::CityGrew { city_id: CityId, new_population: i32 }`
+  - `Event::CityStarved { city_id: CityId, new_population: i32 }`
+  - ~~`Event::CityFoodUpdate { city_id: CityId, food_stockpile: i32, net_food: i32 }` (informational, for UI)~~ [REVISED] Omitted — CityGrew/CityStarved events are sufficient for now; UI can read city state directly
+  - AC: Types compile and serialize
+  - Commit: 69546df
+
+- [x] **Wire food processing into turn lifecycle**
+  - During `on_turn_start` processing (after unit hooks), iterate all cities for the current player
+  - For each city: fire `on_city_process_food` hook
+  - Read back population changes from the Lua context
+  - If population changed: emit `CityGrew` or `CityStarved` event, recalculate tile assignment (city works more/fewer tiles), recalculate yields
+  - AC: City on high-food terrain gains population over multiple turns
+  - Depends on: 6.6
+  - Commit: 69546df
+
+- [x] **Test city growth**
+  - Test: city with net food > 0 accumulates food each turn
+  - Test: city reaches growth threshold, population increases by 1, food stockpile reduced
+  - Test: after growth, city works one more tile
+  - Test: city with net food < 0 (e.g., desert with high population) eventually starves
+  - Test: population cannot drop below 1 from starvation
+  - Test: growth is deterministic across replay
+  - AC: All pass
+  - Commit: 69546df
+
+### 6.8 — Production: building units
+- [x] **Add production commands and events to protocol**
+  - `Command::SetProduction { city_id: CityId, item: ProductionItem }`
+  - `Event::ProductionSet { city_id: CityId, item_name: String, cost: i32 }`
+  - `Event::ProductionComplete { city_id: CityId, item: ProductionItem }`
+  - `Event::UnitProduced { city_id: CityId, unit_id: UnitId, unit_type: String, at: TileCoord }`
+  - AC: Types compile and serialize
+  - Commit: 69546df
+
+- [x] **Implement set production command handler**
+  - Validate: city exists, player owns it
+  - Validate: production item is valid (unit type exists, fire `on_can_produce` hook for mod-level checks)
+  - Set `producing[idx]` and `production_cost[idx]` (looked up from UnitType cost)
+  - Do NOT reset `shield_stockpile` (Civ3 preserves partial production, but caps overflow — implement the cap later)
+  - Return `ProductionSet` event
+  - AC: City's production is set. Subsequent turns accumulate shields toward it.
+  - Commit: 69546df
+
+- [x] **Write `mods/base/production.lua`**
+  - Register `on_can_produce` hook:
+    - Check if the city's owner has the required tech (placeholder: always allow for now, since tech isn't implemented)
+    - Check civ-specific units: `requires_civ` field on UnitType
+    - Set `ctx.blocked = true` with reason if not allowed
+  - Register `on_city_process_production` hook:
+    - `shield_stockpile += shields_per_turn`
+    - If `shield_stockpile >= production_cost`:
+      - Set `ctx.production_complete = true`
+      - Set `ctx.overflow = shield_stockpile - production_cost` (for next item)
+  - AC: File loads without error
+  - Commit: 69546df
+
+- [x] **Update `mods/base/mod.lua` to require production.lua**
+  - AC: Production hooks are active
+  - Commit: 69546df
+
+- [x] **Wire production processing into turn lifecycle**
+  - After food processing, for each city: fire `on_city_process_production` hook
+  - If `ctx.production_complete` is true:
+    - If producing a unit: spawn the unit at the city's tile, emit `UnitProduced` event
+    - Set `shield_stockpile` to overflow amount
+    - Clear `producing` (city needs a new production order)
+    - Fire `on_production_complete` hook (mods can auto-select next production, etc.)
+    - Emit `ProductionComplete` event
+  - AC: City accumulates shields and eventually produces a unit
+  - Depends on: 6.7 (turn lifecycle ordering)
+  - Commit: 69546df
+
+- [x] **Test unit production**
+  - Test: city set to produce warriors (cost 10). With 2 shields/turn, warrior appears after 5 turns.
+  - Test: produced unit appears at city's tile with full HP and movement
+  - Test: shield stockpile resets (with overflow) after completion
+  - Test: city with no production set accumulates no shields (or stockpiles — decide and document)
+  - Test: producing a unit type with `requires_civ` set to a different civ is blocked
+  - AC: All pass
+  - Commit: 69546df
+
+- [x] **Test production + growth interaction**
+  - Test: city grows AND produces in the same turn (food processed before production)
+  - Test: growing city reassigns tiles, potentially increasing shields_per_turn, which is reflected in subsequent turns
+  - AC: All pass
+  - Commit: 69546df
+
+### 6.9 — City visibility
+- [ ] **Cities provide visibility**
+  - A city provides sight range to its owner (sight range 2, like a unit on a hill)
+  - When a city is founded, recalculate visibility for the owner
+  - Cities are always visible — they don't need to "move" to update fog of war, but they do need to be included in the visibility source list
+  - AC: Founding a city reveals tiles around it
+  - Commit: ___
+
+- [ ] **Refactor visibility calculation to support multiple source types**
+  - Currently visibility is computed from unit positions. Generalize:
+    - Visibility sources: units (sight range from unit type or default) + cities (sight range 2)
+    - `World::recalculate_visibility(player)` iterates all sources for that player
+  - AC: Visibility is the union of all unit sight ranges and all city sight ranges. Existing unit visibility tests still pass.
+  - Commit: ___
+
+- [ ] **Test city visibility**
+  - Test: founding a city makes tiles within range 2 visible
+  - Test: destroying all units near a city — city still provides visibility
+  - Test: city visibility combines with unit visibility correctly
+  - AC: All pass
+  - Commit: ___
+
+### 6.10 — City in combat (basic)
+- [ ] **Cities as defensive positions**
+  - Units in a city tile get a defense bonus. Register `on_pre_combat` hook in base mod:
+    - If defender is on a city tile, apply +50% defense bonus (Civ3 standard for a city without walls)
+  - Fire `on_city_tile_defense` hook so mods can add building-based bonuses later (walls, etc.)
+  - AC: Defending in a city gives +50% defense
+  - Commit: ___
+
+- [ ] **City capture**
+  - When all defending units on a city tile are destroyed and an enemy unit moves in:
+    - Fire `on_city_captured` hook with `{city_id, old_owner, new_owner, capturing_unit}`
+    - Default behavior (base mod): transfer city ownership, population reduced by 1 (minimum 1)
+    - Alternative (base mod hook, lower priority): if capturing unit has no units left, city is razed (destroyed)
+  - Emit `Event::CityCaptured { city_id, old_owner, new_owner }` or `Event::CityRazed { city_id, position }`
+  - Recalculate tile ownership, fog of war for both players
+  - AC: Attacking into undefended city transfers ownership. Population drops by 1.
+  - Commit: ___
+
+- [ ] **Test city defense and capture**
+  - Test: warrior defending in city has higher effective defense than on open grassland
+  - Test: enemy warrior defeats city defender and captures city — city changes owner, population reduced
+  - Test: capturing player can see tiles in city radius
+  - Test: old owner loses visibility from that city
+  - Test: city capture events are correct and include both old and new owner
+  - AC: All pass
+  - Commit: ___
+
+### 6.11 — City names
+- [ ] **Write `mods/base/city_names.lua`**
+  - Define per-civilization city name lists (at minimum for a "default" civ):
+    ```lua
+    CITY_NAMES = {
+        default = {"Alexandria", "Byzantium", "Carthage", "Damascus", "Eridu", "Florence", "Gao", "Heliopolis", "Isin", "Jerusalem", "Lagos", "Memphis", "Nara", "Olympia", "Persepolis", "Qarth", "Rome", "Susa", "Thebes", "Uruk", "Venice", "Waset", "Xian", "Yerevan", "Zara"},
+    }
+    ```
+  - Register a helper function `CityNames.next(civ_name)` that returns the next unused name for that civilization
+  - Track which names have been used in a Lua-side table
+  - AC: File loads. Calling `CityNames.next("default")` returns sequential names.
+  - Commit: ___
+
+- [ ] **Update `mods/base/mod.lua` to require city_names.lua**
+  - AC: City names are available
+  - Commit: ___
+
+### 6.12 — Lua API: City access
+- [ ] **Create `oc3_core/src/scripting/api_city.rs`**
+  - `City.get(city_id, attr)` — read: name, owner, x, y, population, food_stockpile, shields_per_turn, producing, etc.
+  - `City.set(city_id, attr, value)` — write mutable fields
+  - `City.get_worked_tiles(city_id)` — returns array of {x, y} tables
+  - `City.cities_for_player(player_id)` — returns array of city IDs for a player
+  - Register in Lua globals as `City` table
+  - AC: Can read and write city attributes from Lua
+  - Depends on: 6.1
+  - Commit: ___
+
+- [ ] **Test City Lua API**
+  - Found a city from Rust, read its population from Lua — returns 1
+  - Set population from Lua to 5, verify from Rust
+  - `City.cities_for_player` returns correct cities
+  - Invalid city ID returns nil
+  - AC: All pass
+  - Commit: ___
+
+### 6.13 — Update headless AI
+- [ ] **Teach AI to found cities**
+  - If the AI controls a settler and there's no city within 4 tiles, found a city
+  - If no settlers exist and a city has no production set, produce a warrior (or settler if the AI has fewer than 3 cities)
+  - AC: AI founds cities and produces units in headless games
+  - Commit: ___
+
+- [ ] **Teach AI to set production**
+  - On `ProductionComplete` or when a city has no production set: choose what to build
+  - Simple heuristic: if fewer than 3 military units, build warriors. If fewer than 3 cities, build settlers. Otherwise, build warriors.
+  - AC: AI cities produce units continuously
+  - Commit: ___
+
+- [ ] **Test AI plays a full game with cities**
+  - Run a headless game for 200 turns with 2 AI players
+  - Assert: at least 1 city was founded by each player
+  - Assert: at least 1 unit was produced by a city
+  - Assert: no panics, no infinite loops
+  - AC: Test passes
+  - Commit: ___
+
+### 6.14 — ASCII display update
+- [ ] **Update ASCII map printer to show cities**
+  - Cities displayed as `^` on the map with the player's color
+  - All tiles within a city's radius get a background color indicating ownership (the lighter ANSI version of the player's color, eg bright red, bright blue). This also requires player colors to be restricted to the normal colors for now.
+  - City info line shows: name, owner, population, producing
+  - Example: Alexandria (P0, pop 3, building Warrior 7/10)
+  - AC: Headless output clearly shows cities with relevant info
+  - Commit: ___
+
+### 6.15 — Deterministic replay with cities
+- [ ] **Verify replay determinism with cities**
+  - Play a game with city founding, growth, and production for 50 turns
+  - Replay from command log
+  - Assert: all city populations, food stockpiles, shield stockpiles, and unit positions match
+  - AC: Test passes — city processing is fully deterministic
+  - Commit: ___
+
+### 6.16 — Serialization with cities
+- [ ] **Verify save/load round-trip with cities**
+  - Create a game with cities at various growth stages and production states
+  - Serialize the full World (including CityStore, worked tiles, tile ownership)
+  - Deserialize and verify all city state matches
+  - Also verify: `worked_by` in TileStore, `owner` in TileStore are preserved
+  - AC: Test passes
+  - Commit: ___
+
+### Phase 6 Exit Criteria
+- [ ] All Phase 0–6 tests pass
+- [ ] Settlers found cities. The settler is consumed.
+- [ ] Cities work tiles based on population. Tile yields are defined in Lua.
+- [ ] Cities grow from food surplus. Growth thresholds defined in Lua.
+- [ ] Cities produce units from shield accumulation. Production rules in Lua.
+- [ ] City defense bonus works (+50% for units in city)
+- [ ] City capture transfers ownership and reduces population
+- [ ] Cities provide visibility (fog of war)
+- [ ] Two adjacent cities don't double-work overlapping tiles
+- [ ] AI founds cities, sets production, and builds units
+- [ ] Headless game runs 200+ turns with city mechanics, no panics
+- [ ] Deterministic replay preserves city state exactly
+- [ ] Save/load round-trip preserves all city and tile ownership data
+- [ ] `cargo clippy --workspace -- -D warnings` clean
+- [ ] At this point, the game has two major pillars: military (movement + combat) and economy (cities + production). It feels like a real (minimal) Civ game.
+
 ## Notes for Future Phases
 
-After Phase 5, the next priorities are:
-- **Phase 6**: Cities and production — second major game system
+After Phase 6, the next priorities are:
 - **Phase 7**: Multi-tile pathfinding (A*)
 - **Phase 8**: Desktop rendering with wgpu
 
