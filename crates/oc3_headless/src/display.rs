@@ -1,20 +1,30 @@
 use std::collections::HashMap;
 use std::fmt::Write;
 
-use oc3_core::protocol::{Event, PlayerView, UnitSnapshot};
+use oc3_core::protocol::{CitySnapshot, Event, PlayerView, UnitSnapshot};
 use oc3_core::tile::{Terrain, Visibility};
+use oc3_core::types::PlayerId;
 
-/// ANSI color codes for player units.
-const PLAYER_COLORS: [&str; 8] = [
+/// ANSI color codes for player units (normal intensity).
+const PLAYER_COLORS: [&str; 6] = [
     "\x1b[31m", // Red
     "\x1b[34m", // Blue
     "\x1b[32m", // Green
     "\x1b[33m", // Yellow
     "\x1b[35m", // Magenta
     "\x1b[36m", // Cyan
-    "\x1b[91m", // Bright Red
-    "\x1b[94m", // Bright Blue
 ];
+
+/// ANSI bright background colors for city territory.
+const PLAYER_BG_COLORS: [&str; 6] = [
+    "\x1b[101m", // Bright Red background
+    "\x1b[104m", // Bright Blue background
+    "\x1b[102m", // Bright Green background
+    "\x1b[103m", // Bright Yellow background
+    "\x1b[105m", // Bright Magenta background
+    "\x1b[106m", // Bright Cyan background
+];
+
 const RESET: &str = "\x1b[0m";
 const DIM: &str = "\x1b[2m";
 
@@ -36,7 +46,8 @@ fn terrain_char(terrain: Terrain) -> char {
 
 /// Render a PlayerView as an ASCII map with ANSI color codes.
 ///
-/// Shows terrain, units with player-colored numbers, and a unit legend.
+/// Shows terrain, units with player-colored numbers, cities as `^`,
+/// city territory with background colors, and legends for units and cities.
 pub fn render_ascii(view: &PlayerView, map_width: u32, map_height: u32) -> String {
     let mut out = String::new();
 
@@ -60,13 +71,44 @@ pub fn render_ascii(view: &PlayerView, map_width: u32, map_height: u32) -> Strin
             .push(u);
     }
 
+    // Build city position lookup (own + known)
+    let mut city_at_pos: HashMap<(u32, u32), &CitySnapshot> = HashMap::new();
+    for c in &view.own_cities {
+        city_at_pos.insert((c.position.x, c.position.y), c);
+    }
+    for c in &view.known_cities {
+        city_at_pos.insert((c.position.x, c.position.y), c);
+    }
+
+    // Build tile ownership lookup from visible tiles
+    let mut tile_owner: HashMap<(u32, u32), PlayerId> = HashMap::new();
+    for tile in &view.visible_tiles {
+        if let Some(owner) = tile.owner {
+            tile_owner.insert((tile.coord.x, tile.coord.y), owner);
+        }
+    }
+
     // Render grid
     for y in 0..map_height {
         for x in 0..map_width {
             if let Some(tile) = tile_map.get(&(x, y)) {
-                // Check for units on this tile
-                if let Some(units) = units_by_pos.get(&(x, y)) {
-                    // Show unit count with player color
+                // Determine background color from tile ownership
+                let bg = tile_owner
+                    .get(&(x, y))
+                    .map(|owner| PLAYER_BG_COLORS[owner.0 as usize % PLAYER_BG_COLORS.len()]);
+
+                // Check for city on this tile first (highest priority)
+                if let Some(city) = city_at_pos.get(&(x, y)) {
+                    let color_idx = city.owner.0 as usize % PLAYER_COLORS.len();
+                    if let Some(bg_color) = bg {
+                        write!(out, "{}{}^{}", bg_color, PLAYER_COLORS[color_idx], RESET)
+                            .unwrap();
+                    } else {
+                        write!(out, "{}^{}", PLAYER_COLORS[color_idx], RESET).unwrap();
+                    }
+                }
+                // Then check for units
+                else if let Some(units) = units_by_pos.get(&(x, y)) {
                     let first_unit = units[0];
                     let color_idx = first_unit.owner.0 as usize % PLAYER_COLORS.len();
                     let count = units.len();
@@ -75,13 +117,22 @@ pub fn render_ascii(view: &PlayerView, map_width: u32, map_height: u32) -> Strin
                     } else {
                         '+'
                     };
-                    write!(out, "{}{}{}", PLAYER_COLORS[color_idx], ch, RESET).unwrap();
+                    if let Some(bg_color) = bg {
+                        write!(out, "{}{}{}{}", bg_color, PLAYER_COLORS[color_idx], ch, RESET)
+                            .unwrap();
+                    } else {
+                        write!(out, "{}{}{}", PLAYER_COLORS[color_idx], ch, RESET).unwrap();
+                    }
                 } else if tile.visibility == Visibility::Revealed {
-                    // Dimmed terrain for revealed-but-not-visible
                     write!(out, "{}{}{}", DIM, terrain_char(tile.terrain), RESET).unwrap();
                 } else {
-                    // Visible terrain
-                    out.push(terrain_char(tile.terrain));
+                    // Visible terrain with optional ownership background
+                    if let Some(bg_color) = bg {
+                        write!(out, "{}{}{}", bg_color, terrain_char(tile.terrain), RESET)
+                            .unwrap();
+                    } else {
+                        out.push(terrain_char(tile.terrain));
+                    }
                 }
             } else {
                 // Unseen
@@ -111,6 +162,33 @@ pub fn render_ascii(view: &PlayerView, map_width: u32, map_height: u32) -> Strin
                 u.movement,
                 fortified,
                 RESET,
+            )
+            .unwrap();
+        }
+    }
+
+    // City info section
+    let all_cities: Vec<&CitySnapshot> = view
+        .own_cities
+        .iter()
+        .chain(view.known_cities.iter())
+        .collect();
+    if !all_cities.is_empty() {
+        writeln!(out).unwrap();
+        writeln!(out, "Cities:").unwrap();
+        for c in &all_cities {
+            let color_idx = c.owner.0 as usize % PLAYER_COLORS.len();
+            let prod_str = match (&c.producing, c.shield_stockpile) {
+                (Some(name), Some(shields)) => {
+                    format!(", building {} ({} shields)", name, shields)
+                }
+                (Some(name), None) => format!(", building {}", name),
+                _ => String::new(),
+            };
+            writeln!(
+                out,
+                "  {}{} (P{}, pop {}{}){}",
+                PLAYER_COLORS[color_idx], c.name, c.owner.0, c.population, prod_str, RESET,
             )
             .unwrap();
         }
@@ -236,7 +314,7 @@ mod tests {
     use super::*;
     use oc3_core::id::GenId;
     use oc3_core::protocol::TileSnapshot;
-    use oc3_core::types::{PlayerId, TileCoord};
+    use oc3_core::types::TileCoord;
 
     fn make_view() -> PlayerView {
         // 5x3 map with a mix of terrain
@@ -337,6 +415,61 @@ mod tests {
         let rendered = render_ascii(&view, 5, 3);
         let lines: Vec<&str> = rendered.lines().collect();
         assert!(lines.len() >= 5);
+    }
+
+    #[test]
+    fn test_render_ascii_shows_cities() {
+        let mut view = make_view();
+        view.own_cities.push(CitySnapshot {
+            id: GenId {
+                index: 0,
+                generation: 0,
+            },
+            name: "Rome".to_string(),
+            owner: PlayerId(0),
+            position: TileCoord { x: 2, y: 1 },
+            population: 3,
+            food_stockpile: Some(5),
+            food_per_turn: Some(2),
+            shield_stockpile: Some(7),
+            shields_per_turn: Some(3),
+            commerce_per_turn: Some(1),
+            producing: Some("Warrior".to_string()),
+        });
+        let rendered = render_ascii(&view, 5, 3);
+        assert!(rendered.contains('^'), "Should show city as ^");
+        assert!(rendered.contains("Cities:"), "Should have city legend");
+        assert!(rendered.contains("Rome"), "Should show city name");
+        assert!(rendered.contains("pop 3"), "Should show population");
+    }
+
+    #[test]
+    fn test_render_ascii_city_territory_has_background() {
+        let mut view = make_view();
+        // Mark a tile as owned
+        view.visible_tiles[6].owner = Some(PlayerId(0)); // tile at (1,1)
+        view.own_cities.push(CitySnapshot {
+            id: GenId {
+                index: 0,
+                generation: 0,
+            },
+            name: "Rome".to_string(),
+            owner: PlayerId(0),
+            position: TileCoord { x: 2, y: 1 },
+            population: 1,
+            food_stockpile: Some(0),
+            food_per_turn: Some(0),
+            shield_stockpile: Some(0),
+            shields_per_turn: Some(0),
+            commerce_per_turn: Some(0),
+            producing: None,
+        });
+        let rendered = render_ascii(&view, 5, 3);
+        // Should contain ANSI background escape codes for owned tiles
+        assert!(
+            rendered.contains("\x1b[101m") || rendered.contains("\x1b[104m"),
+            "Owned tiles should have background color"
+        );
     }
 
     #[test]

@@ -1450,7 +1450,7 @@ This is a living document. Each task has a checkbox, a short description, accept
   - Commit: ___
 
 ### 6.14 — ASCII display update
-- [ ] **Update ASCII map printer to show cities**
+- [x] **Update ASCII map printer to show cities**
   - Cities displayed as `^` on the map with the player's color
   - All tiles within a city's radius get a background color indicating ownership (the lighter ANSI version of the player's color, eg bright red, bright blue). This also requires player colors to be restricted to the normal colors for now.
   - City info line shows: name, owner, population, producing
