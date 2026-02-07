@@ -310,6 +310,17 @@ pub fn format_event(event: &Event) -> String {
         Event::TilesRevealed { player, tiles } => {
             format!("Player {} revealed {} new tiles", player.0, tiles.len())
         }
+        Event::MoveInterrupted {
+            unit_id,
+            at,
+            reason,
+            ..
+        } => {
+            format!(
+                "Unit {}/{} interrupted at ({},{}) — {:?}",
+                unit_id.index, unit_id.generation, at.x, at.y, reason
+            )
+        }
         Event::PlayerEliminated { player } => {
             format!("*** Player {} eliminated ***", player.0)
         }
@@ -728,6 +739,12 @@ mod tests {
             Event::TilesRevealed {
                 player: PlayerId(0),
                 tiles: vec![TileCoord { x: 1, y: 1 }],
+            },
+            Event::MoveInterrupted {
+                unit_id: id0,
+                at: TileCoord { x: 3, y: 0 },
+                reason: oc3_core::protocol::MoveInterruptReason::EnemySpotted,
+                remaining_path: vec![TileCoord { x: 4, y: 0 }],
             },
             Event::PlayerEliminated {
                 player: PlayerId(1),

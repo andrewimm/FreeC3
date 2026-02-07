@@ -544,7 +544,7 @@ impl Engine {
 
         // Build path using A* pathfinder
         let unit_id_lua = unit_id_to_lua(unit_id);
-        let path_result = self.find_unit_path(unit_id_lua, unit_type_id, from, destination);
+        let path_result = self.find_unit_path(player, unit_id_lua, unit_type_id, from, destination);
 
         let path = match path_result {
             Some(p) => p,
@@ -561,10 +561,12 @@ impl Engine {
         let mut current_pos = from;
         let mut remaining_movement = movement;
 
-        for step_tile in path.tiles.iter().skip(1) {
+        for step_idx in 1..path.tiles.len() {
+            let step_tile = path.tiles[step_idx];
+
             // Calculate cost for this step
             let step_cost =
-                self.compute_tile_cost(unit_id_lua, unit_type_id, current_pos, *step_tile);
+                self.compute_tile_cost(unit_id_lua, unit_type_id, current_pos, step_tile);
 
             if step_cost == IMPASSABLE {
                 // Should not happen if pathfinder is correct, but safety check
@@ -583,13 +585,31 @@ impl Engine {
                 break;
             }
 
+            // ZoC check: if current tile is in enemy ZoC AND next tile is also in enemy ZoC,
+            // the unit must stop (cannot move ZoC-to-ZoC).
+            if self.is_zoc_tile(player, current_pos) && self.is_zoc_tile(player, step_tile) {
+                // Set movement to 0 (pinned)
+                {
+                    let mut world = self.world.borrow_mut();
+                    let idx = world.units.get(unit_id).unwrap();
+                    world.units.movement[idx] = 0;
+                }
+                events.push(Event::MoveInterrupted {
+                    unit_id,
+                    at: current_pos,
+                    reason: crate::protocol::MoveInterruptReason::ZoneOfControl,
+                    remaining_path: path.tiles[step_idx..].to_vec(),
+                });
+                break;
+            }
+
             let step_from = current_pos;
 
             // Execute the move
             {
                 let mut world = self.world.borrow_mut();
                 let idx = world.units.get(unit_id).unwrap();
-                world.units.position[idx] = *step_tile;
+                world.units.position[idx] = step_tile;
                 world.units.movement[idx] = (world.units.movement[idx] - step_cost).max(0);
                 world.units.has_moved[idx] = true;
             }
@@ -600,7 +620,7 @@ impl Engine {
                 world.units.movement[idx]
             };
 
-            current_pos = *step_tile;
+            current_pos = step_tile;
 
             // Capture visible tiles before fog update for reveal detection
             let visible_before: std::collections::HashSet<(u32, u32)> = {
@@ -638,7 +658,7 @@ impl Engine {
             events.push(Event::UnitMoved {
                 unit_id,
                 from: step_from,
-                to: *step_tile,
+                to: step_tile,
                 movement_left: remaining_movement,
             });
 
@@ -663,8 +683,30 @@ impl Engine {
             if !newly_revealed.is_empty() {
                 events.push(Event::TilesRevealed {
                     player,
-                    tiles: newly_revealed,
+                    tiles: newly_revealed.clone(),
                 });
+            }
+
+            // Check for enemy-spotted interrupt: if newly revealed tiles contain enemy units,
+            // and there are more steps in the path, stop movement.
+            if step_idx < path.tiles.len() - 1 {
+                let enemy_spotted = {
+                    let world = self.world.borrow();
+                    newly_revealed.iter().any(|tile| {
+                        world.units.iter_alive().any(|(_, uidx)| {
+                            world.units.owner[uidx] != player && world.units.position[uidx] == *tile
+                        })
+                    })
+                };
+                if enemy_spotted {
+                    events.push(Event::MoveInterrupted {
+                        unit_id,
+                        at: current_pos,
+                        reason: crate::protocol::MoveInterruptReason::EnemySpotted,
+                        remaining_path: path.tiles[(step_idx + 1)..].to_vec(),
+                    });
+                    break;
+                }
             }
 
             if remaining_movement <= 0 {
@@ -1985,6 +2027,7 @@ impl Engine {
     /// Uses the movement cost cache and Lua hook for costs.
     fn find_unit_path(
         &mut self,
+        player: PlayerId,
         unit_id_lua: i64,
         unit_type_id: crate::types::UnitTypeId,
         from: crate::types::TileCoord,
@@ -2011,27 +2054,48 @@ impl Engine {
         // cache, run pathfinding, then put it back.
         let mut cache = std::mem::take(&mut self.movement_cache);
 
-        let cost_fn = |coord: crate::types::TileCoord| -> i32 {
-            // Check cache
-            if let Some(&cost) = cache.costs.get(&(unit_type_id, coord)) {
-                return cost;
-            }
+        let cost_fn =
+            |edge_from: crate::types::TileCoord, edge_to: crate::types::TileCoord| -> i32 {
+                // Check cache for base terrain cost
+                let base_cost = if let Some(&cost) = cache.costs.get(&(unit_type_id, edge_to)) {
+                    cost
+                } else {
+                    let (terrain, road_level) = {
+                        let world = self.world.borrow();
+                        let tile_idx = world.tiles.idx(edge_to.x, edge_to.y);
+                        (
+                            world.tiles.terrain[tile_idx],
+                            world.tiles.road_level[tile_idx],
+                        )
+                    };
+                    let terrain_str = terrain_to_str(terrain);
+                    let raw_cost = self.calculate_movement_cost(
+                        unit_id_lua,
+                        edge_from,
+                        edge_to,
+                        terrain_str,
+                        road_level,
+                    );
+                    let cost = if raw_cost < 0 { IMPASSABLE } else { raw_cost };
+                    cache.costs.insert((unit_type_id, edge_to), cost);
+                    cost
+                };
 
-            let (terrain, road_level) = {
-                let world = self.world.borrow();
-                let tile_idx = world.tiles.idx(coord.x, coord.y);
-                (
-                    world.tiles.terrain[tile_idx],
-                    world.tiles.road_level[tile_idx],
-                )
+                if base_cost == IMPASSABLE {
+                    return IMPASSABLE;
+                }
+
+                // ZoC penalty: if both edge_from and edge_to are in enemy ZoC,
+                // add a large penalty so the pathfinder avoids ZoC-to-ZoC routes
+                // when possible (these stop movement at runtime).
+                let from_zoc = self.is_zoc_tile(player, edge_from);
+                let to_zoc = self.is_zoc_tile(player, edge_to);
+                if from_zoc && to_zoc {
+                    base_cost.saturating_add(1000)
+                } else {
+                    base_cost
+                }
             };
-            let terrain_str = terrain_to_str(terrain);
-            let raw_cost =
-                self.calculate_movement_cost(unit_id_lua, from, coord, terrain_str, road_level);
-            let cost = if raw_cost < 0 { IMPASSABLE } else { raw_cost };
-            cache.costs.insert((unit_type_id, coord), cost);
-            cost
-        };
 
         let neighbors_fn = |coord: crate::types::TileCoord| -> Vec<crate::types::TileCoord> {
             let world = self.world.borrow();
@@ -2048,6 +2112,28 @@ impl Engine {
         self.movement_cache = cache;
 
         result
+    }
+
+    /// Returns true if the tile at `coord` is in the zone of control of an enemy
+    /// unit for the given `player`. A tile is ZoC if any adjacent tile contains a
+    /// living enemy military unit (category != "civilian").
+    fn is_zoc_tile(&self, player: PlayerId, coord: crate::types::TileCoord) -> bool {
+        let world = self.world.borrow();
+        let neighbors = world.tiles.neighbors(coord.x, coord.y);
+        for neighbor in neighbors {
+            for (_, uidx) in world.units.iter_alive() {
+                if world.units.owner[uidx] != player && world.units.position[uidx] == neighbor {
+                    // Check if this unit projects ZoC (non-civilian)
+                    let ut_id = world.units.unit_type[uidx];
+                    if let Some(ut) = world.unit_types.get(ut_id) {
+                        if ut.category != "civilian" {
+                            return true;
+                        }
+                    }
+                }
+            }
+        }
+        false
     }
 
     /// Updates fog of war visibility for a player based on their units and cities.
@@ -6340,5 +6426,515 @@ mod tests {
             world.tiles.get_visibility(PlayerId(0), 0, 0),
             crate::tile::Visibility::Revealed
         );
+    }
+
+    // ── Movement interrupt tests (Task 7.6) ──────────────────────────
+
+    #[test]
+    fn test_enemy_spotted_interrupt_stops_movement() {
+        // Corridor: grassland at y=5, mountains everywhere else. No wrapping.
+        // P0 unit at (0,5) with lots of movement.
+        // P1 unit at (7,5), not visible to P0 (sight range 1).
+        // P0 moves to (9,5). Should stop when enemy comes into sight range.
+        let mut engine = Engine::new_game(&test_config_no_wrap()).unwrap();
+        {
+            let mut world = engine.world.borrow_mut();
+            for i in 0..world.tiles.terrain.len() {
+                world.tiles.terrain[i] = crate::tile::Terrain::Mountain;
+            }
+            for x in 0..10 {
+                let idx = world.tiles.idx(x, 5);
+                world.tiles.terrain[idx] = crate::tile::Terrain::Grassland;
+            }
+        }
+
+        let p0_unit = spawn_warrior(&engine, PlayerId(0), TileCoord { x: 0, y: 5 });
+        let _p1_unit = spawn_warrior(&engine, PlayerId(1), TileCoord { x: 7, y: 5 });
+
+        // Initialize visibility for P0 (only sees tiles around (0,5))
+        engine.update_visibility(PlayerId(0));
+
+        // Give P0 unit lots of movement
+        {
+            let mut world = engine.world.borrow_mut();
+            let idx = world.units.get(p0_unit).unwrap();
+            world.units.movement[idx] = 30;
+            world.units.max_movement[idx] = 30;
+        }
+
+        let result = engine.submit_command(
+            PlayerId(0),
+            Command::MoveUnit {
+                unit_id: p0_unit,
+                destination: TileCoord { x: 9, y: 5 },
+            },
+        );
+        assert!(
+            result.is_ok(),
+            "move should succeed; errors: {:?}",
+            result.errors
+        );
+
+        // Should have some UnitMoved events, then a MoveInterrupted
+        let interrupt_events: Vec<_> = result
+            .events
+            .iter()
+            .filter(|e| matches!(e, Event::MoveInterrupted { .. }))
+            .collect();
+        assert_eq!(
+            interrupt_events.len(),
+            1,
+            "should have exactly one MoveInterrupted event; events: {:?}",
+            result.events
+        );
+
+        match &interrupt_events[0] {
+            Event::MoveInterrupted { reason, .. } => {
+                assert_eq!(*reason, crate::protocol::MoveInterruptReason::EnemySpotted);
+            }
+            _ => unreachable!(),
+        }
+
+        // Unit should NOT have reached (9,5) — stopped before enemy
+        let world = engine.world.borrow();
+        let idx = world.units.get(p0_unit).unwrap();
+        let unit_x = world.units.position[idx].x;
+        assert!(
+            unit_x < 7,
+            "unit should stop before enemy at x=7, but is at x={unit_x}"
+        );
+        // Unit should still have movement remaining
+        assert!(world.units.movement[idx] > 0, "unit should keep movement");
+    }
+
+    // ── Zone of Control tests (Task 7.7) ─────────────────────────────
+
+    fn test_config_no_wrap() -> GameConfig {
+        GameConfig {
+            world: WorldConfig {
+                width: 10,
+                height: 10,
+                wrap_x: false,
+                num_players: 2,
+                seed: 42,
+            },
+            mod_paths: vec!["base".to_string()],
+            units_per_player: vec![],
+            max_turns: None,
+        }
+    }
+
+    #[test]
+    fn test_zoc_stops_unit_moving_through_enemy_zone() {
+        // 1-row corridor at y=3, mountains everywhere else.
+        // Enemy at (4,2) — NOT on the corridor, but adjacent to it.
+        // ZoC of enemy at (4,2) covers: (3,1),(4,1),(5,1),(3,2),(5,2),(3,3),(4,3),(5,3)
+        // So corridor tiles (3,3),(4,3),(5,3) are all in enemy ZoC.
+        // Unit moving from (0,3) to (8,3) must pass through consecutive ZoC tiles.
+        let mut engine = Engine::new_game(&test_config_no_wrap()).unwrap();
+        {
+            let mut world = engine.world.borrow_mut();
+            for i in 0..world.tiles.terrain.len() {
+                world.tiles.terrain[i] = crate::tile::Terrain::Mountain;
+            }
+            // 1-row corridor at y=3; enemy on mountain at (4,2) — impassable,
+            // so the pathfinder can't route through it to escape ZoC.
+            for x in 0..10 {
+                let idx = world.tiles.idx(x, 3);
+                world.tiles.terrain[idx] = crate::tile::Terrain::Grassland;
+            }
+        }
+
+        let p0_unit = spawn_warrior(&engine, PlayerId(0), TileCoord { x: 0, y: 3 });
+        // Enemy on mountain tile — units can exist on any terrain
+        let _enemy = spawn_warrior(&engine, PlayerId(1), TileCoord { x: 4, y: 2 });
+
+        // Make P0 see the entire corridor + enemy tile (so enemy is already visible)
+        {
+            let mut world = engine.world.borrow_mut();
+            for x in 0..10 {
+                world
+                    .tiles
+                    .set_visibility(PlayerId(0), x, 3, crate::tile::Visibility::Visible);
+            }
+            world
+                .tiles
+                .set_visibility(PlayerId(0), 4, 2, crate::tile::Visibility::Visible);
+        }
+
+        {
+            let mut world = engine.world.borrow_mut();
+            let idx = world.units.get(p0_unit).unwrap();
+            world.units.movement[idx] = 60;
+            world.units.max_movement[idx] = 60;
+        }
+
+        let result = engine.submit_command(
+            PlayerId(0),
+            Command::MoveUnit {
+                unit_id: p0_unit,
+                destination: TileCoord { x: 8, y: 3 },
+            },
+        );
+        assert!(result.is_ok());
+
+        // Should have MoveInterrupted with ZoneOfControl reason.
+        // The only path is through the corridor, and tiles (3,3)→(4,3) are both ZoC.
+        let interrupt_events: Vec<_> = result
+            .events
+            .iter()
+            .filter(|e| matches!(e, Event::MoveInterrupted { .. }))
+            .collect();
+        assert_eq!(
+            interrupt_events.len(),
+            1,
+            "should be interrupted by ZoC; events: {:?}",
+            result.events
+        );
+
+        match &interrupt_events[0] {
+            Event::MoveInterrupted { reason, .. } => {
+                assert_eq!(*reason, crate::protocol::MoveInterruptReason::ZoneOfControl);
+            }
+            _ => unreachable!(),
+        }
+
+        // Unit should have 0 movement (pinned by ZoC)
+        let world = engine.world.borrow();
+        let idx = world.units.get(p0_unit).unwrap();
+        assert_eq!(world.units.movement[idx], 0, "ZoC should set movement to 0");
+    }
+
+    #[test]
+    fn test_zoc_allows_entering_zoc_from_non_zoc() {
+        // Unit can enter a ZoC tile from a non-ZoC tile without stopping.
+        // It only stops if the NEXT step would also be ZoC.
+        let mut engine = Engine::new_game(&test_config_no_wrap()).unwrap();
+        {
+            let mut world = engine.world.borrow_mut();
+            for i in 0..world.tiles.terrain.len() {
+                world.tiles.terrain[i] = crate::tile::Terrain::Mountain;
+            }
+            for x in 0..10 {
+                let idx = world.tiles.idx(x, 3);
+                world.tiles.terrain[idx] = crate::tile::Terrain::Grassland;
+            }
+        }
+
+        // Enemy at (5,3). ZoC tiles at (4,3) and (6,3).
+        // P0 unit at (0,3) moves to just (4,3) — entering ZoC from non-ZoC should work.
+        let p0_unit = spawn_warrior(&engine, PlayerId(0), TileCoord { x: 0, y: 3 });
+        let _enemy = spawn_warrior(&engine, PlayerId(1), TileCoord { x: 5, y: 3 });
+
+        engine.update_visibility(PlayerId(0));
+
+        {
+            let mut world = engine.world.borrow_mut();
+            let idx = world.units.get(p0_unit).unwrap();
+            world.units.movement[idx] = 30;
+            world.units.max_movement[idx] = 30;
+        }
+
+        let result = engine.submit_command(
+            PlayerId(0),
+            Command::MoveUnit {
+                unit_id: p0_unit,
+                destination: TileCoord { x: 4, y: 3 },
+            },
+        );
+        assert!(result.is_ok());
+
+        // Should NOT be interrupted — we're only entering ZoC, not moving ZoC-to-ZoC
+        let interrupts: Vec<_> = result
+            .events
+            .iter()
+            .filter(|e| matches!(e, Event::MoveInterrupted { .. }))
+            .collect();
+        assert!(
+            interrupts.is_empty(),
+            "entering ZoC from non-ZoC should not interrupt"
+        );
+
+        // Unit should be at (4,3)
+        let world = engine.world.borrow();
+        let idx = world.units.get(p0_unit).unwrap();
+        assert_eq!(world.units.position[idx], TileCoord { x: 4, y: 3 });
+    }
+
+    #[test]
+    fn test_zoc_allows_leaving_zoc_to_non_zoc() {
+        // Unit in a ZoC tile can move to a non-ZoC tile (retreating).
+        let mut engine = Engine::new_game(&test_config_no_wrap()).unwrap();
+        {
+            let mut world = engine.world.borrow_mut();
+            for i in 0..world.tiles.terrain.len() {
+                world.tiles.terrain[i] = crate::tile::Terrain::Mountain;
+            }
+            for x in 0..10 {
+                let idx = world.tiles.idx(x, 3);
+                world.tiles.terrain[idx] = crate::tile::Terrain::Grassland;
+            }
+        }
+
+        // Enemy at (3,3). ZoC tile at (2,3). P0 unit starts at (2,3) (in ZoC).
+        // Move to (0,3) — leaving ZoC to non-ZoC should be fine.
+        let p0_unit = spawn_warrior(&engine, PlayerId(0), TileCoord { x: 2, y: 3 });
+        let _enemy = spawn_warrior(&engine, PlayerId(1), TileCoord { x: 3, y: 3 });
+
+        engine.update_visibility(PlayerId(0));
+
+        {
+            let mut world = engine.world.borrow_mut();
+            let idx = world.units.get(p0_unit).unwrap();
+            world.units.movement[idx] = 30;
+            world.units.max_movement[idx] = 30;
+        }
+
+        let result = engine.submit_command(
+            PlayerId(0),
+            Command::MoveUnit {
+                unit_id: p0_unit,
+                destination: TileCoord { x: 0, y: 3 },
+            },
+        );
+        assert!(result.is_ok());
+
+        // Should NOT be interrupted — leaving ZoC to non-ZoC is fine
+        let interrupts: Vec<_> = result
+            .events
+            .iter()
+            .filter(|e| matches!(e, Event::MoveInterrupted { .. }))
+            .collect();
+        assert!(
+            interrupts.is_empty(),
+            "leaving ZoC to non-ZoC should not interrupt"
+        );
+
+        let world = engine.world.borrow();
+        let idx = world.units.get(p0_unit).unwrap();
+        assert_eq!(world.units.position[idx], TileCoord { x: 0, y: 3 });
+    }
+
+    #[test]
+    fn test_zoc_civilians_dont_project() {
+        // Enemy settler adjacent — should NOT create ZoC.
+        let mut engine = Engine::new_game(&test_config_no_wrap()).unwrap();
+        {
+            let mut world = engine.world.borrow_mut();
+            for i in 0..world.tiles.terrain.len() {
+                world.tiles.terrain[i] = crate::tile::Terrain::Mountain;
+            }
+            for x in 0..10 {
+                let idx = world.tiles.idx(x, 3);
+                world.tiles.terrain[idx] = crate::tile::Terrain::Grassland;
+            }
+        }
+
+        let p0_unit = spawn_warrior(&engine, PlayerId(0), TileCoord { x: 0, y: 3 });
+        // Spawn an enemy settler at (3,3)
+        {
+            let mut world = engine.world.borrow_mut();
+            let settler_id = world.unit_types.get_by_name("settler").unwrap().id;
+            let template = world.unit_types.get(settler_id).unwrap().clone();
+            world
+                .units
+                .spawn(settler_id, PlayerId(1), TileCoord { x: 3, y: 3 }, &template);
+        }
+
+        engine.update_visibility(PlayerId(0));
+
+        {
+            let mut world = engine.world.borrow_mut();
+            let idx = world.units.get(p0_unit).unwrap();
+            world.units.movement[idx] = 30;
+            world.units.max_movement[idx] = 30;
+        }
+
+        // Move through tiles adjacent to settler — no ZoC should apply
+        let result = engine.submit_command(
+            PlayerId(0),
+            Command::MoveUnit {
+                unit_id: p0_unit,
+                destination: TileCoord { x: 6, y: 3 },
+            },
+        );
+        assert!(result.is_ok());
+
+        // Should not be interrupted by ZoC (settlers don't project ZoC)
+        let zoc_interrupts: Vec<_> = result
+            .events
+            .iter()
+            .filter(|e| {
+                matches!(
+                    e,
+                    Event::MoveInterrupted {
+                        reason: crate::protocol::MoveInterruptReason::ZoneOfControl,
+                        ..
+                    }
+                )
+            })
+            .collect();
+        assert!(zoc_interrupts.is_empty(), "settler should not project ZoC");
+    }
+
+    #[test]
+    fn test_zoc_multiple_enemies_overlapping() {
+        // Two enemy warriors creating overlapping ZoC. 3-row corridor.
+        let mut engine = Engine::new_game(&test_config_no_wrap()).unwrap();
+        {
+            let mut world = engine.world.borrow_mut();
+            for i in 0..world.tiles.terrain.len() {
+                world.tiles.terrain[i] = crate::tile::Terrain::Mountain;
+            }
+            for y in 2..=4 {
+                for x in 0..10 {
+                    let idx = world.tiles.idx(x, y);
+                    world.tiles.terrain[idx] = crate::tile::Terrain::Grassland;
+                }
+            }
+        }
+
+        // Two enemies at (4,3) and (6,3)
+        let p0_unit = spawn_warrior(&engine, PlayerId(0), TileCoord { x: 0, y: 3 });
+        let _enemy1 = spawn_warrior(&engine, PlayerId(1), TileCoord { x: 4, y: 3 });
+        let _enemy2 = spawn_warrior(&engine, PlayerId(1), TileCoord { x: 6, y: 3 });
+
+        engine.update_visibility(PlayerId(0));
+
+        {
+            let mut world = engine.world.borrow_mut();
+            let idx = world.units.get(p0_unit).unwrap();
+            world.units.movement[idx] = 30;
+            world.units.max_movement[idx] = 30;
+        }
+
+        let result = engine.submit_command(
+            PlayerId(0),
+            Command::MoveUnit {
+                unit_id: p0_unit,
+                destination: TileCoord { x: 9, y: 3 },
+            },
+        );
+        assert!(result.is_ok());
+
+        // Should be interrupted by ZoC
+        let interrupts: Vec<_> = result
+            .events
+            .iter()
+            .filter(|e| matches!(e, Event::MoveInterrupted { .. }))
+            .collect();
+        assert!(
+            !interrupts.is_empty(),
+            "should be interrupted by overlapping ZoC; events: {:?}",
+            result.events
+        );
+    }
+
+    #[test]
+    fn test_pathfinder_avoids_zoc_when_alternate_route_exists() {
+        // 5-row corridor (y=1..=5), enemy at (5,2) on mountain (off-corridor at y=0 row).
+        // ZoC tiles on corridor: (4,1),(5,1),(6,1),(4,2),(6,2),(4,3),(5,3),(6,3)
+        // With no ZoC awareness, shortest path (0,3)→(9,3) goes straight through ZoC.
+        // With ZoC-aware pathfinder, it should route around via y=4 or y=5.
+        let mut engine = Engine::new_game(&test_config_no_wrap()).unwrap();
+        {
+            let mut world = engine.world.borrow_mut();
+            for i in 0..world.tiles.terrain.len() {
+                world.tiles.terrain[i] = crate::tile::Terrain::Mountain;
+            }
+            // Wide corridor: y=1 to y=5
+            for y in 1..=5 {
+                for x in 0..10 {
+                    let idx = world.tiles.idx(x, y);
+                    world.tiles.terrain[idx] = crate::tile::Terrain::Grassland;
+                }
+            }
+        }
+
+        let p0_unit = spawn_warrior(&engine, PlayerId(0), TileCoord { x: 0, y: 3 });
+        // Enemy warrior on mountain at (5,0) — adjacent to corridor tile (5,1)
+        // ZoC: (4,0),(6,0),(4,1),(5,1),(6,1) — only row y=1 on corridor is affected
+        let _enemy = spawn_warrior(&engine, PlayerId(1), TileCoord { x: 5, y: 0 });
+
+        // Make everything visible so no EnemySpotted interrupts
+        {
+            let mut world = engine.world.borrow_mut();
+            for y in 0..8 {
+                for x in 0..10 {
+                    world
+                        .tiles
+                        .set_visibility(PlayerId(0), x, y, crate::tile::Visibility::Visible);
+                }
+            }
+        }
+
+        {
+            let mut world = engine.world.borrow_mut();
+            let idx = world.units.get(p0_unit).unwrap();
+            world.units.movement[idx] = 60;
+            world.units.max_movement[idx] = 60;
+        }
+
+        let result = engine.submit_command(
+            PlayerId(0),
+            Command::MoveUnit {
+                unit_id: p0_unit,
+                destination: TileCoord { x: 9, y: 3 },
+            },
+        );
+        assert!(result.is_ok());
+
+        // The pathfinder should avoid ZoC — no ZoC interrupts
+        let zoc_interrupts: Vec<_> = result
+            .events
+            .iter()
+            .filter(|e| {
+                matches!(
+                    e,
+                    Event::MoveInterrupted {
+                        reason: crate::protocol::MoveInterruptReason::ZoneOfControl,
+                        ..
+                    }
+                )
+            })
+            .collect();
+        assert!(
+            zoc_interrupts.is_empty(),
+            "pathfinder should route around ZoC; events: {:?}",
+            result.events
+        );
+
+        // Unit should reach destination (or stop due to movement exhaustion, not ZoC)
+        let world = engine.world.borrow();
+        let idx = world.units.get(p0_unit).unwrap();
+        assert_eq!(
+            world.units.position[idx],
+            TileCoord { x: 9, y: 3 },
+            "unit should reach destination via ZoC-free route"
+        );
+    }
+
+    // ── is_zoc_tile direct tests ─────────────────────────────────────
+
+    #[test]
+    fn test_is_zoc_tile_adjacent_to_enemy_warrior() {
+        let engine = Engine::new_game(&test_config()).unwrap();
+        let _enemy = spawn_warrior(&engine, PlayerId(1), TileCoord { x: 5, y: 5 });
+
+        // Tile (4,5) is adjacent to enemy at (5,5) — should be ZoC for P0
+        assert!(engine.is_zoc_tile(PlayerId(0), TileCoord { x: 4, y: 5 }));
+        assert!(engine.is_zoc_tile(PlayerId(0), TileCoord { x: 6, y: 5 }));
+        assert!(engine.is_zoc_tile(PlayerId(0), TileCoord { x: 5, y: 4 }));
+        // Tile (3,5) is 2 tiles away — NOT ZoC
+        assert!(!engine.is_zoc_tile(PlayerId(0), TileCoord { x: 3, y: 5 }));
+    }
+
+    #[test]
+    fn test_is_zoc_tile_own_unit_does_not_create_zoc() {
+        let engine = Engine::new_game(&test_config()).unwrap();
+        let _own = spawn_warrior(&engine, PlayerId(0), TileCoord { x: 5, y: 5 });
+
+        // Own unit should NOT create ZoC for self
+        assert!(!engine.is_zoc_tile(PlayerId(0), TileCoord { x: 4, y: 5 }));
     }
 }

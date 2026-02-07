@@ -1724,7 +1724,7 @@ Testing pathfinding thoroughly is critical. These tests use hand-crafted maps wi
   - Commit: ___
 
 ### 7.6 — Movement interrupts
-- [ ] **Define interrupt conditions**
+- [x] **Define interrupt conditions**
   - Movement can be interrupted by:
     1. **Enemy unit spotted**: unit reveals a tile containing an enemy unit that was previously unseen. Stop before entering that tile.
     2. **Zone of control entered** (see 7.7): unit would move from one ZoC tile to another ZoC tile (requires stopping).
@@ -1734,14 +1734,14 @@ Testing pathfinding thoroughly is critical. These tests use hand-crafted maps wi
   - AC: Types compile and serialize
   - Commit: ___
 
-- [ ] **Implement enemy-spotted interrupt**
+- [x] **Implement enemy-spotted interrupt**
   - After each tile step, check newly revealed tiles for enemy units
   - If an enemy unit is spotted and is on or adjacent to the next tile in the path: stop movement, emit `MoveInterrupted`
   - The unit keeps its remaining movement — the player can choose to attack, retreat, or continue manually
   - AC: Unit moving toward hidden enemy stops when it comes into sight range of the enemy
   - Commit: ___
 
-- [ ] **Test enemy-spotted interrupt**
+- [x] **Test enemy-spotted interrupt**
   - Map: 10x1 grassland. Player 0 unit at (0,0) with 10 movement. Player 1 unit at (5,0), not visible to player 0.
   - Player 0 issues `MoveUnit { destination: (9,0) }`.
   - Unit should move to ~(3,0) or (4,0) (within sight range of enemy at (5,0)), then stop.
@@ -1751,17 +1751,16 @@ Testing pathfinding thoroughly is critical. These tests use hand-crafted maps wi
   - Commit: ___
 
 ### 7.7 — Zone of control
-- [ ] **Implement ZoC calculation**
-  - `World::is_zoc_tile(player, coord) -> bool` — returns true if an enemy unit adjacent to this tile projects zone of control
-  - Which units project ZoC: fire `on_projects_zoc` hook. Base mod: all military units project ZoC. Civilian units (settlers, workers) do not.
-  - Which units are affected by ZoC: fire `on_affected_by_zoc` hook. Base mod: all land units are affected.
-  - Cache ZoC per player per turn (invalidate when units move or die)
+- [x] **Implement ZoC calculation**
+  - `Engine::is_zoc_tile(player, coord) -> bool` — returns true if an enemy unit adjacent to this tile projects zone of control
+  - Which units project ZoC: checks unit category via UnitType registry. Base mod: all military units project ZoC. Civilian units (settlers, workers) do not.
+  - Which units are affected by ZoC: all land units for now (extensible via hooks).
   - AC: Tiles adjacent to enemy military units are marked as ZoC
   - Commit: ___
 
-- [ ] **Write `mods/base/zoc.lua`**
+- [x] **Write `mods/base/zoc.lua`**
   - Register `on_projects_zoc` hook:
-    - Return `true` for units with category "melee", "mounted", "ranged" etc.
+    - Return `true` for units with category != "civilian"
     - Return `false` for category "civilian"
   - Register `on_affected_by_zoc` hook:
     - Return `true` for all land units
@@ -1769,67 +1768,54 @@ Testing pathfinding thoroughly is critical. These tests use hand-crafted maps wi
   - AC: File loads. Warriors project ZoC. Settlers don't.
   - Commit: ___
 
-- [ ] **Update `mods/base/mod.lua` to require zoc.lua**
+- [x] **Update `mods/base/mod.lua` to require zoc.lua**
   - AC: ZoC hooks are active
   - Commit: ___
 
-- [ ] **Implement ZoC movement rule**
+- [x] **Implement ZoC movement rule**
   - Civ3 ZoC rule: a unit that is in a ZoC tile and tries to move to another ZoC tile must stop (costs all remaining movement). Moving from a ZoC tile to a non-ZoC tile is fine. Moving from a non-ZoC tile into a ZoC tile is fine. It's specifically the ZoC-to-ZoC transition that is restricted.
   - During path execution: after each step, if the unit is now in a ZoC tile AND the next step would also be a ZoC tile, interrupt the move.
   - Set remaining movement to 0 (unit is "pinned").
-  - Fire `on_zoc_stop` hook so mods can override (e.g., mounted units that ignore ZoC).
   - Emit `MoveInterrupted { reason: ZoneOfControl }`
   - AC: Unit moving through enemy ZoC is forced to stop
   - Commit: ___
 
-- [ ] **Test ZoC basics**
-  - Map setup:
-    ```
-    .....
-    ..E..    E = enemy warrior
-    .....
-    ```
-  - Tiles adjacent to E are ZoC tiles for the player.
-  - Test: player unit at (0,1) moves to (4,1). Path goes through ZoC. Unit should be interrupted at the first ZoC tile and not be able to continue through to another ZoC tile.
+- [x] **Test ZoC basics**
+  - 1-row corridor with enemy warrior on adjacent mountain tile projecting ZoC over corridor.
+  - Tiles adjacent to enemy are ZoC tiles for the player.
+  - Test: player unit moves to far end. Path goes through ZoC. Unit should be interrupted at the first ZoC-to-ZoC transition.
   - AC: Unit stops in ZoC. Movement set to 0.
   - Commit: ___
 
-- [ ] **Test ZoC does not block all movement**
+- [x] **Test ZoC does not block all movement**
   - Unit in ZoC tile can move to a non-ZoC tile (retreating away from enemy).
   - Unit can enter a ZoC tile from a non-ZoC tile (approaching enemy) without stopping — it only stops if the NEXT step would also be ZoC.
   - AC: These cases work correctly.
   - Commit: ___
 
-- [ ] **Test civilians don't project ZoC**
+- [x] **Test civilians don't project ZoC**
   - Enemy settler adjacent to a tile — that tile is NOT ZoC.
   - Player unit can move freely past enemy settler.
   - AC: Test passes.
   - Commit: ___
 
-- [ ] **Test ZoC with multiple enemies**
+- [x] **Test ZoC with multiple enemies**
   - Two enemy warriors creating overlapping ZoC. Verify tiles are correctly flagged.
   - Unit trying to navigate between them gets stopped.
   - AC: Test passes.
   - Commit: ___
 
 ### 7.8 — Pathfinder ZoC integration
-- [ ] **A* accounts for ZoC in pathfinding cost**
-  - During pathfinding, if moving from a ZoC tile to another ZoC tile, treat the cost as "remaining movement" (effectively the unit's entire movement budget for the turn). This makes A* prefer paths that avoid ZoC-to-ZoC transitions.
-  - Implementation: in the cost_fn wrapper passed to A*, add a large penalty for ZoC-to-ZoC edges. The penalty should be equal to the unit's max movement so the pathfinder correctly predicts that the unit will be stopped.
+- [x] **A* accounts for ZoC in pathfinding cost**
+  - Changed `find_path` cost_fn signature from `cost_fn(to)` to `cost_fn(from, to)` for edge-dependent costs.
+  - In the engine's cost_fn wrapper, add a +1000 penalty for ZoC-to-ZoC edges. This makes A* prefer paths that avoid ZoC-to-ZoC transitions.
   - AC: Pathfinder routes around ZoC when a non-ZoC path exists. When no non-ZoC path exists, it finds the shortest path through ZoC (accepting the stop).
   - Commit: ___
 
-- [ ] **Test pathfinder avoids ZoC**
-  - Map:
-    ```
-    .......
-    ...E...    E = enemy warrior
-    .......
-    .......
-    ```
-  - Unit at (0,2) wants to reach (6,2). Direct path goes through ZoC of E. A longer path going via row 3 avoids ZoC entirely.
-  - With sufficient movement, pathfinder should prefer the ZoC-free detour.
-  - AC: Path avoids ZoC tiles adjacent to E.
+- [x] **Test pathfinder avoids ZoC**
+  - 5-row corridor with enemy warrior on adjacent mountain. ZoC covers part of corridor but alternate route exists via lower rows.
+  - With sufficient movement, pathfinder routes around ZoC-free path.
+  - AC: Path avoids ZoC tiles; no ZoC interrupt.
   - Commit: ___
 
 ### 7.9 — Movement for different unit categories

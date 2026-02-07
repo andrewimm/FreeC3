@@ -111,12 +111,27 @@ pub enum Event {
         player: PlayerId,
         tiles: Vec<TileCoord>,
     },
+    MoveInterrupted {
+        unit_id: UnitId,
+        at: TileCoord,
+        reason: MoveInterruptReason,
+        remaining_path: Vec<TileCoord>,
+    },
     PlayerEliminated {
         player: PlayerId,
     },
     GameOver {
         winner: PlayerId,
     },
+}
+
+/// Reason a multi-tile move was interrupted before reaching the destination.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub enum MoveInterruptReason {
+    EnemySpotted,
+    ZoneOfControl,
+    UnitDestroyed,
+    Custom(String),
 }
 
 /// Errors returned when a command cannot be executed.
@@ -481,6 +496,12 @@ mod tests {
             Event::TilesRevealed {
                 player: PlayerId(0),
                 tiles: vec![TileCoord { x: 1, y: 1 }, TileCoord { x: 2, y: 2 }],
+            },
+            Event::MoveInterrupted {
+                unit_id: id0,
+                at: TileCoord { x: 3, y: 0 },
+                reason: MoveInterruptReason::EnemySpotted,
+                remaining_path: vec![TileCoord { x: 4, y: 0 }, TileCoord { x: 5, y: 0 }],
             },
             Event::PlayerEliminated {
                 player: PlayerId(1),

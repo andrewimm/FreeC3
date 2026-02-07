@@ -120,8 +120,9 @@ impl PartialOrd for AStarNode {
 
 /// Finds the shortest path from `start` to `goal` using A*.
 ///
-/// - `cost_fn(tile) -> i32`: cost to enter `tile`. Returns `IMPASSABLE` if the
-///   tile cannot be entered.
+/// - `cost_fn(from, to) -> i32`: cost to move from `from` to `to`. Returns
+///   `IMPASSABLE` if the tile cannot be entered. The `from` parameter allows
+///   edge-dependent costs like zone of control penalties.
 /// - `neighbors_fn(tile) -> Vec<TileCoord>`: returns adjacent tiles.
 /// - `heuristic_fn(from, to) -> i32`: admissible heuristic (e.g., Chebyshev distance).
 ///
@@ -129,7 +130,7 @@ impl PartialOrd for AStarNode {
 pub fn find_path(
     start: TileCoord,
     goal: TileCoord,
-    mut cost_fn: impl FnMut(TileCoord) -> i32,
+    mut cost_fn: impl FnMut(TileCoord, TileCoord) -> i32,
     neighbors_fn: impl Fn(TileCoord) -> Vec<TileCoord>,
     heuristic_fn: impl Fn(TileCoord, TileCoord) -> i32,
 ) -> Option<PathResult> {
@@ -143,7 +144,7 @@ pub fn find_path(
     }
 
     // Goal itself is impassable → no path
-    if cost_fn(goal) == IMPASSABLE {
+    if cost_fn(start, goal) == IMPASSABLE {
         return None;
     }
 
@@ -175,8 +176,8 @@ pub fn find_path(
             let mut costs = Vec::with_capacity(path.len());
             costs.push(0);
             let mut cumulative = 0i32;
-            for tile in path.iter().skip(1) {
-                let tile_cost = cost_fn(*tile);
+            for i in 1..path.len() {
+                let tile_cost = cost_fn(path[i - 1], path[i]);
                 cumulative += tile_cost;
                 costs.push(cumulative);
             }
@@ -195,7 +196,7 @@ pub fn find_path(
         };
 
         for neighbor in neighbors_fn(current.coord) {
-            let move_cost = cost_fn(neighbor);
+            let move_cost = cost_fn(current.coord, neighbor);
             if move_cost == IMPASSABLE {
                 continue;
             }
@@ -342,9 +343,9 @@ mod tests {
     }
 
     /// Simple cost function from a TileStore: grassland/plains/etc = 1, hill/forest/jungle = 2, road = 1, mountain/ocean = IMPASSABLE
-    fn simple_cost_fn(tiles: &TileStore) -> impl Fn(TileCoord) -> i32 + '_ {
-        move |coord: TileCoord| {
-            let idx = tiles.idx(coord.x, coord.y);
+    fn simple_cost_fn(tiles: &TileStore) -> impl Fn(TileCoord, TileCoord) -> i32 + '_ {
+        move |_from: TileCoord, to: TileCoord| {
+            let idx = tiles.idx(to.x, to.y);
             if tiles.road_level[idx] > 0 {
                 return 1;
             }
@@ -494,8 +495,8 @@ mod tests {
         // Direct route: 4 cost. Via roads: 1(down) + 3*1(road) + 1(up) = 5. Actually...
         // Road cost is 1 in this simple_cost_fn, same as grassland. So no preference.
         // For this test, use a cost fn where roads cost less.
-        let cost_fn = |coord: TileCoord| {
-            let idx = tiles.idx(coord.x, coord.y);
+        let cost_fn = |_from: TileCoord, to: TileCoord| {
+            let idx = tiles.idx(to.x, to.y);
             if tiles.road_level[idx] > 0 {
                 return 1; // 1/3 of grassland in integer-thirds, but here just 1
             }
