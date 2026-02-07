@@ -29,6 +29,7 @@ pub struct Engine {
     scripts: ScriptEngine,
     turn_state: TurnStateMachine,
     pub event_log: Vec<(u32, PlayerId, Command)>,
+    max_turns: Option<u32>,
 }
 
 impl Engine {
@@ -73,6 +74,7 @@ impl Engine {
             scripts,
             turn_state,
             event_log: Vec::new(),
+            max_turns: config.max_turns,
         };
 
         // Spawn starting units if configured
@@ -143,7 +145,32 @@ impl Engine {
         if alive.len() == 1 {
             return Some(alive[0]);
         }
+        // Check turn limit
+        if let Some(max) = self.max_turns {
+            if world.turn > max {
+                // Winner is the alive player with the most units (tiebreak: lower ID)
+                return self.player_with_most_units(&alive, &world);
+            }
+        }
         None
+    }
+
+    /// Returns the player with the most alive units among the given candidates.
+    fn player_with_most_units(&self, candidates: &[PlayerId], world: &World) -> Option<PlayerId> {
+        let mut best = None;
+        let mut best_count = 0;
+        for &pid in candidates {
+            let count = world
+                .units
+                .iter_alive()
+                .filter(|&(_, idx)| world.units.owner[idx] == pid)
+                .count();
+            if count > best_count || best.is_none() {
+                best_count = count;
+                best = Some(pid);
+            }
+        }
+        best
     }
 
     /// Builds the player view for the given player (fog-of-war filtered).
@@ -310,6 +337,23 @@ impl Engine {
                     player: next_player,
                     turn,
                 });
+
+                // Check turn limit
+                if let Some(max) = self.max_turns {
+                    if turn > max {
+                        let world = self.world.borrow();
+                        let alive: Vec<PlayerId> = world
+                            .players
+                            .iter()
+                            .filter(|p| p.alive)
+                            .map(|p| p.id)
+                            .collect();
+                        if let Some(winner) = self.player_with_most_units(&alive, &world) {
+                            drop(world);
+                            events.push(Event::GameOver { winner });
+                        }
+                    }
+                }
                 break;
             }
 
@@ -2468,5 +2512,40 @@ mod tests {
         let result = engine.submit_command(PlayerId(2), Command::EndTurn);
         assert!(result.is_ok());
         assert_eq!(engine.current_player(), PlayerId(0));
+    }
+
+    // ── Turn limit tests (Phase 5.7) ────────────────────────────────
+
+    #[test]
+    fn test_turn_limit_ends_game() {
+        let config = GameConfig {
+            world: WorldConfig {
+                width: 10,
+                height: 10,
+                wrap_x: true,
+                num_players: 2,
+                seed: 42,
+            },
+            mod_paths: vec!["base".to_string()],
+            units_per_player: vec![],
+            max_turns: Some(3),
+        };
+        let mut engine = Engine::new_game(&config).unwrap();
+        // Spawn units so players aren't empty
+        spawn_warrior(&engine, PlayerId(0), TileCoord { x: 5, y: 5 });
+        spawn_warrior(&engine, PlayerId(1), TileCoord { x: 7, y: 7 });
+
+        // Play through turns until max_turns is exceeded
+        let mut game_over = false;
+        for _ in 0..10 {
+            let player = engine.current_player();
+            let result = engine.submit_command(player, Command::EndTurn);
+            if result.events.iter().any(|e| matches!(e, Event::GameOver { .. })) {
+                game_over = true;
+                break;
+            }
+        }
+        assert!(game_over, "game should end when turn limit is reached");
+        assert!(engine.is_game_over().is_some());
     }
 }
