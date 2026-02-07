@@ -51,6 +51,11 @@ impl UnitTypeRegistry {
         self.types.get(id.0 as usize)
     }
 
+    /// Iterates over all registered unit types.
+    pub fn iter(&self) -> impl Iterator<Item = &UnitType> {
+        self.types.iter()
+    }
+
     /// Looks up a unit type by its name.
     pub fn get_by_name(&self, name: &str) -> Option<&UnitType> {
         let id = self.by_name.get(name)?;

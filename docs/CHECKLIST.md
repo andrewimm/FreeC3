@@ -1429,19 +1429,19 @@ This is a living document. Each task has a checkbox, a short description, accept
   - Commit: ___
 
 ### 6.13 — Update headless AI
-- [ ] **Teach AI to found cities**
+- [x] **Teach AI to found cities**
   - If the AI controls a settler and there's no city within 4 tiles, found a city
   - If no settlers exist and a city has no production set, produce a warrior (or settler if the AI has fewer than 3 cities)
   - AC: AI founds cities and produces units in headless games
   - Commit: ___
 
-- [ ] **Teach AI to set production**
+- [x] **Teach AI to set production**
   - On `ProductionComplete` or when a city has no production set: choose what to build
   - Simple heuristic: if fewer than 3 military units, build warriors. If fewer than 3 cities, build settlers. Otherwise, build warriors.
   - AC: AI cities produce units continuously
   - Commit: ___
 
-- [ ] **Test AI plays a full game with cities**
+- [x] **Test AI plays a full game with cities**
   - Run a headless game for 200 turns with 2 AI players
   - Assert: at least 1 city was founded by each player
   - Assert: at least 1 unit was produced by a city

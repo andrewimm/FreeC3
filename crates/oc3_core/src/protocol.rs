@@ -194,8 +194,17 @@ pub enum AvailableCommand {
     },
     SetProduction {
         city_id: CityId,
+        options: Vec<ProductionOption>,
     },
     EndTurn,
+}
+
+/// An item that can be produced by a city, as presented in available commands.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ProductionOption {
+    pub name: String,
+    pub item: crate::city::ProductionItem,
+    pub cost: i32,
 }
 
 /// Snapshot of a single tile as seen by a player.

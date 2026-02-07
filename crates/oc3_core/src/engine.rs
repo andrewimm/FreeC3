@@ -266,9 +266,24 @@ impl Engine {
         }
 
         // SetProduction: for each city owned by this player
+        // Build the list of producible unit types once
+        let production_options: Vec<crate::protocol::ProductionOption> = world
+            .unit_types
+            .iter()
+            .map(|ut| crate::protocol::ProductionOption {
+                name: ut.name.clone(),
+                item: crate::city::ProductionItem::Unit {
+                    unit_type_id: ut.id,
+                },
+                cost: ut.cost,
+            })
+            .collect();
         for (cid, idx) in world.cities.iter_alive() {
             if world.cities.owner[idx] == player {
-                commands.push(AvailableCommand::SetProduction { city_id: cid });
+                commands.push(AvailableCommand::SetProduction {
+                    city_id: cid,
+                    options: production_options.clone(),
+                });
             }
         }
 
@@ -4376,7 +4391,7 @@ mod tests {
 
         let commands = engine.available_commands(PlayerId(0));
         let has_set_prod = commands.iter().any(
-            |c| matches!(c, AvailableCommand::SetProduction { city_id: cid } if *cid == city_id),
+            |c| matches!(c, AvailableCommand::SetProduction { city_id: cid, .. } if *cid == city_id),
         );
         assert!(
             has_set_prod,

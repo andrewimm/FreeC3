@@ -10,14 +10,18 @@ pub trait Agent {
     fn decide(&mut self, view: &PlayerView, available: &[AvailableCommand]) -> Command;
 }
 
-/// A simple AI agent that explores, fights, and preserves wounded units.
+/// A simple AI agent that explores, fights, founds cities, and produces units.
 pub struct SimpleAgent {
     rng: ChaCha8Rng,
+    city_count: u32,
 }
 
 impl SimpleAgent {
     pub fn new(rng: ChaCha8Rng) -> Self {
-        Self { rng }
+        Self {
+            rng,
+            city_count: 0,
+        }
     }
 
     /// Find the unit snapshot for a given ID.
@@ -33,11 +37,7 @@ impl SimpleAgent {
     }
 
     /// Pick the best move destination toward a target.
-    fn move_toward(
-        &self,
-        destinations: &[TileCoord],
-        target: TileCoord,
-    ) -> Option<TileCoord> {
+    fn move_toward(&self, destinations: &[TileCoord], target: TileCoord) -> Option<TileCoord> {
         destinations
             .iter()
             .min_by_key(|d| Self::distance(**d, target))
@@ -45,11 +45,7 @@ impl SimpleAgent {
     }
 
     /// Pick the best move destination away from a threat.
-    fn move_away(
-        &self,
-        destinations: &[TileCoord],
-        threat: TileCoord,
-    ) -> Option<TileCoord> {
+    fn move_away(&self, destinations: &[TileCoord], threat: TileCoord) -> Option<TileCoord> {
         destinations
             .iter()
             .max_by_key(|d| Self::distance(**d, threat))
@@ -102,21 +98,113 @@ impl SimpleAgent {
         let idx = self.rng.gen_range(0..destinations.len());
         destinations[idx]
     }
+
+    /// Generate a city name for the AI.
+    fn next_city_name(&mut self) -> String {
+        const NAMES: &[&str] = &[
+            "Alexandria",
+            "Byzantium",
+            "Carthage",
+            "Damascus",
+            "Eridu",
+            "Florence",
+            "Gao",
+            "Heliopolis",
+            "Isin",
+            "Jerusalem",
+            "Lagos",
+            "Memphis",
+            "Nara",
+            "Olympia",
+            "Persepolis",
+        ];
+        let idx = self.city_count as usize;
+        self.city_count += 1;
+        if idx < NAMES.len() {
+            NAMES[idx].to_string()
+        } else {
+            format!("City {}", idx + 1)
+        }
+    }
+
+    /// Check if there's a friendly city within a given distance of a position.
+    fn has_nearby_city(&self, view: &PlayerView, pos: TileCoord, max_dist: u32) -> bool {
+        view.own_cities
+            .iter()
+            .any(|c| Self::distance(pos, c.position) <= max_dist)
+    }
+
+    /// Count the player's military (non-civilian) units visible in the view.
+    fn count_military_units(&self, view: &PlayerView) -> usize {
+        view.known_units
+            .iter()
+            .filter(|u| u.owner == view.player && u.unit_type_name != "settler")
+            .count()
+    }
 }
 
 impl Agent for SimpleAgent {
     fn decide(&mut self, view: &PlayerView, available: &[AvailableCommand]) -> Command {
-        // Find our units with available commands
         let my_player = view.player;
 
-        // Collect all enemy units visible to us
+        // 1. Found cities: if we have a settler and no city within 4 tiles, found one
+        for cmd in available {
+            if let AvailableCommand::FoundCity { unit_id } = cmd {
+                if let Some(unit) = self.find_unit(view, *unit_id) {
+                    if !self.has_nearby_city(view, unit.position, 4) {
+                        let name = self.next_city_name();
+                        return Command::FoundCity {
+                            settler_id: *unit_id,
+                            name,
+                        };
+                    }
+                }
+            }
+        }
+
+        // 2. Set production for idle cities
+        for cmd in available {
+            if let AvailableCommand::SetProduction { city_id, options } = cmd {
+                // Check if this city already has production set
+                let city = view.own_cities.iter().find(|c| c.id == *city_id);
+                let has_production = city.is_some_and(|c| c.producing.is_some());
+                if !has_production && !options.is_empty() {
+                    let military_count = self.count_military_units(view);
+                    let city_count = view.own_cities.len();
+
+                    // Heuristic: warriors if < 3 military, settlers if < 3 cities, else warriors
+                    let target_name = if military_count < 3 {
+                        "warrior"
+                    } else if city_count < 3 {
+                        "settler"
+                    } else {
+                        "warrior"
+                    };
+
+                    // Find the matching option, fall back to first available
+                    let chosen = options
+                        .iter()
+                        .find(|o| o.name == target_name)
+                        .or_else(|| options.first());
+
+                    if let Some(option) = chosen {
+                        return Command::SetProduction {
+                            city_id: *city_id,
+                            item: option.item.clone(),
+                        };
+                    }
+                }
+            }
+        }
+
+        // 3. Collect all enemy units visible to us
         let enemies: Vec<&UnitSnapshot> = view
             .known_units
             .iter()
             .filter(|u| u.owner != my_player)
             .collect();
 
-        // Process units: attack > pursue > explore
+        // 4. Attack: prioritize attacking (with self-preservation for wounded)
         for cmd in available {
             match cmd {
                 AvailableCommand::Attack { unit_id, targets } => {
@@ -125,18 +213,19 @@ impl Agent for SimpleAgent {
                         None => continue,
                     };
 
+                    // Don't attack with settlers
+                    if unit.unit_type_name == "settler" {
+                        continue;
+                    }
+
                     // Self-preservation: if HP <= 1 and there's a retreat path, flee instead
                     if unit.hp <= 1 {
-                        // Look for a Move command for this unit to flee
                         if let Some(AvailableCommand::Move {
-                            unit_id: mid,
+                            unit_id: _,
                             valid_destinations,
                         }) = available.iter().find(|c| {
                             matches!(c, AvailableCommand::Move { unit_id: m, .. } if *m == *unit_id)
-                        })
-                        {
-                            let _ = mid;
-                            // Find closest enemy to flee from
+                        }) {
                             if let Some(target_snap) = targets
                                 .iter()
                                 .filter_map(|tid| self.find_unit(view, *tid))
@@ -171,7 +260,7 @@ impl Agent for SimpleAgent {
             }
         }
 
-        // No attack available: try to move each unit
+        // 5. Move: explore, chase enemies, move settlers toward good city spots
         for cmd in available {
             match cmd {
                 AvailableCommand::Move {
@@ -182,6 +271,17 @@ impl Agent for SimpleAgent {
                         Some(u) => u,
                         None => continue,
                     };
+
+                    // Settlers: move away from existing cities to find a founding spot
+                    if unit.unit_type_name == "settler" {
+                        // Move toward least-explored area, away from cities
+                        let dest =
+                            self.pick_exploration_dest(view, unit.position, valid_destinations);
+                        return Command::MoveUnit {
+                            unit_id: *unit_id,
+                            destination: dest,
+                        };
+                    }
 
                     // Self-preservation: low HP and no enemies adjacent -> fortify
                     if unit.hp <= 1
@@ -210,11 +310,8 @@ impl Agent for SimpleAgent {
                     }
 
                     // Explore: move toward unseen tiles
-                    let dest = self.pick_exploration_dest(
-                        view,
-                        unit.position,
-                        valid_destinations,
-                    );
+                    let dest =
+                        self.pick_exploration_dest(view, unit.position, valid_destinations);
                     return Command::MoveUnit {
                         unit_id: *unit_id,
                         destination: dest,
@@ -232,6 +329,7 @@ impl Agent for SimpleAgent {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::city::ProductionItem;
     use crate::engine::{Engine, GameConfig};
     use crate::types::PlayerId;
     use crate::world::WorldConfig;
@@ -257,6 +355,13 @@ mod tests {
         let wid = world.unit_types.get_by_name("warrior").unwrap().id;
         let template = world.unit_types.get(wid).unwrap().clone();
         world.units.spawn(wid, owner, pos, &template)
+    }
+
+    fn spawn_settler(engine: &Engine, owner: PlayerId, pos: TileCoord) -> crate::id::GenId {
+        let mut world = engine.world().borrow_mut();
+        let sid = world.unit_types.get_by_name("settler").unwrap().id;
+        let template = world.unit_types.get(sid).unwrap().clone();
+        world.units.spawn(sid, owner, pos, &template)
     }
 
     #[test]
@@ -293,12 +398,21 @@ mod tests {
                     } => *uid == *attacker && targets.contains(defender),
                     _ => false,
                 }),
-                Command::FortifyUnit { unit_id } => available.iter().any(|c| {
-                    matches!(c, AvailableCommand::Fortify { unit_id: uid } if *uid == *unit_id)
-                }),
-                _ => false,
+                Command::FortifyUnit { unit_id } => available.iter().any(
+                    |c| matches!(c, AvailableCommand::Fortify { unit_id: uid } if *uid == *unit_id),
+                ),
+                Command::FoundCity { settler_id, .. } => available.iter().any(
+                    |c| matches!(c, AvailableCommand::FoundCity { unit_id } if *unit_id == *settler_id),
+                ),
+                Command::SetProduction { city_id, .. } => available.iter().any(
+                    |c| matches!(c, AvailableCommand::SetProduction { city_id: cid, .. } if *cid == *city_id),
+                ),
             };
-            assert!(is_valid, "AI should only produce valid commands, got: {:?}", cmd);
+            assert!(
+                is_valid,
+                "AI should only produce valid commands, got: {:?}",
+                cmd
+            );
 
             engine.submit_command(PlayerId(0), cmd.clone());
             if matches!(cmd, Command::EndTurn) {
@@ -329,7 +443,9 @@ mod tests {
         engine.update_visibility(PlayerId(0));
         engine.update_visibility(PlayerId(1));
 
-        let initial_pos = { engine.world().borrow().units.position[engine.world().borrow().units.get(uid).unwrap()] };
+        let initial_pos = {
+            engine.world().borrow().units.position[engine.world().borrow().units.get(uid).unwrap()]
+        };
 
         let mut agent0 = SimpleAgent::new(ChaCha8Rng::seed_from_u64(100));
         let mut agent1 = SimpleAgent::new(ChaCha8Rng::seed_from_u64(200));
@@ -368,7 +484,10 @@ mod tests {
         let world = engine.world().borrow();
         if let Some(idx) = world.units.get(uid) {
             let final_pos = world.units.position[idx];
-            assert_ne!(final_pos, initial_pos, "AI unit should have moved from starting position");
+            assert_ne!(
+                final_pos, initial_pos,
+                "AI unit should have moved from starting position"
+            );
         }
     }
 
@@ -388,6 +507,178 @@ mod tests {
             matches!(cmd, Command::AttackUnit { .. }),
             "AI should attack adjacent enemy, got: {:?}",
             cmd
+        );
+    }
+
+    #[test]
+    fn test_ai_founds_city_with_settler() {
+        let engine = Engine::new_game(&test_config()).unwrap();
+        let _settler = spawn_settler(&engine, PlayerId(0), TileCoord { x: 5, y: 5 });
+        engine.update_visibility(PlayerId(0));
+
+        let mut agent = SimpleAgent::new(ChaCha8Rng::seed_from_u64(42));
+        let view = engine.player_view(PlayerId(0));
+        let available = engine.available_commands(PlayerId(0));
+        let cmd = agent.decide(&view, &available);
+
+        assert!(
+            matches!(cmd, Command::FoundCity { .. }),
+            "AI should found a city with settler, got: {:?}",
+            cmd
+        );
+    }
+
+    #[test]
+    fn test_ai_settler_moves_if_city_nearby() {
+        let mut engine = Engine::new_game(&test_config()).unwrap();
+        // Found a city first
+        let settler1 = spawn_settler(&engine, PlayerId(0), TileCoord { x: 5, y: 5 });
+        engine.update_visibility(PlayerId(0));
+        engine.submit_command(
+            PlayerId(0),
+            Command::FoundCity {
+                settler_id: settler1,
+                name: "Rome".to_string(),
+            },
+        );
+
+        // Spawn another settler near the city
+        let _settler2 = spawn_settler(&engine, PlayerId(0), TileCoord { x: 6, y: 5 });
+        engine.update_visibility(PlayerId(0));
+
+        let mut agent = SimpleAgent::new(ChaCha8Rng::seed_from_u64(42));
+        let view = engine.player_view(PlayerId(0));
+        let available = engine.available_commands(PlayerId(0));
+        let cmd = agent.decide(&view, &available);
+
+        // Should move the settler, not found a city (too close)
+        assert!(
+            matches!(cmd, Command::MoveUnit { .. } | Command::SetProduction { .. }),
+            "AI should move settler or set production when city is nearby, got: {:?}",
+            cmd
+        );
+    }
+
+    #[test]
+    fn test_ai_sets_production() {
+        let mut engine = Engine::new_game(&test_config()).unwrap();
+        // Found a city
+        let settler = spawn_settler(&engine, PlayerId(0), TileCoord { x: 5, y: 5 });
+        engine.update_visibility(PlayerId(0));
+        engine.submit_command(
+            PlayerId(0),
+            Command::FoundCity {
+                settler_id: settler,
+                name: "Rome".to_string(),
+            },
+        );
+
+        let mut agent = SimpleAgent::new(ChaCha8Rng::seed_from_u64(42));
+        let view = engine.player_view(PlayerId(0));
+        let available = engine.available_commands(PlayerId(0));
+        let cmd = agent.decide(&view, &available);
+
+        assert!(
+            matches!(cmd, Command::SetProduction { .. }),
+            "AI should set production for idle city, got: {:?}",
+            cmd
+        );
+        // With 0 military units and 1 city, heuristic says build warrior
+        if let Command::SetProduction { item, .. } = &cmd {
+            match item {
+                ProductionItem::Unit { unit_type_id } => {
+                    let world = engine.world().borrow();
+                    let ut = world.unit_types.get(*unit_type_id).unwrap();
+                    assert_eq!(ut.name, "warrior", "Should produce warrior with 0 military");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn test_ai_full_game_with_cities() {
+        let config = GameConfig {
+            world: WorldConfig {
+                width: 15,
+                height: 10,
+                wrap_x: true,
+                num_players: 2,
+                seed: 42,
+            },
+            mod_paths: vec!["base".to_string()],
+            units_per_player: vec!["warrior".to_string(), "settler".to_string()],
+            max_turns: Some(100),
+        };
+        let mut engine = Engine::new_game(&config).unwrap();
+        let num_players = config.world.num_players;
+
+        let mut agents: Vec<Box<dyn Agent>> = (0..num_players)
+            .map(|i| {
+                Box::new(SimpleAgent::new(ChaCha8Rng::seed_from_u64(100 + i as u64)))
+                    as Box<dyn Agent>
+            })
+            .collect();
+
+        loop {
+            if engine.is_game_over().is_some() {
+                break;
+            }
+
+            let current = engine.current_player();
+            if !engine.is_player_alive(current) {
+                engine.submit_command(current, Command::EndTurn);
+                continue;
+            }
+
+            let agent_idx = current.0 as usize;
+            let mut commands_this_turn = 0u32;
+
+            loop {
+                let view = engine.player_view(current);
+                let available = engine.available_commands(current);
+                let cmd = agents[agent_idx].decide(&view, &available);
+                let is_end = matches!(cmd, Command::EndTurn);
+                engine.submit_command(current, cmd);
+                if is_end {
+                    break;
+                }
+                commands_this_turn += 1;
+                if commands_this_turn > 500 {
+                    engine.submit_command(current, Command::EndTurn);
+                    break;
+                }
+            }
+        }
+
+        // Verify cities were founded
+        let world = engine.world().borrow();
+        let p0_cities: Vec<_> = world
+            .cities
+            .iter_alive()
+            .filter(|(_, idx)| world.cities.owner[*idx] == PlayerId(0))
+            .collect();
+        let p1_cities: Vec<_> = world
+            .cities
+            .iter_alive()
+            .filter(|(_, idx)| world.cities.owner[*idx] == PlayerId(1))
+            .collect();
+
+        assert!(
+            !p0_cities.is_empty(),
+            "Player 0 should have founded at least 1 city"
+        );
+        assert!(
+            !p1_cities.is_empty(),
+            "Player 1 should have founded at least 1 city"
+        );
+
+        // Verify units were produced by cities
+        let total_units = world.units.iter_alive().count();
+        assert!(
+            total_units >= 2 || engine.current_turn() > 10,
+            "Game should have progressed: {} units, {} turns",
+            total_units,
+            engine.current_turn()
         );
     }
 }

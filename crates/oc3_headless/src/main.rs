@@ -68,7 +68,7 @@ fn make_config(cli: &Cli) -> GameConfig {
             seed: cli.seed,
         },
         mod_paths: vec!["base".to_string()],
-        units_per_player: vec!["warrior".to_string(), "warrior".to_string()],
+        units_per_player: vec!["warrior".to_string(), "settler".to_string()],
         max_turns: Some(cli.max_turns),
     }
 }
@@ -81,14 +81,22 @@ struct GameResult {
     seed: u64,
 }
 
-fn run_game(config: &GameConfig, agents: &mut [Box<dyn Agent>], verbose: bool, quiet: bool) -> GameResult {
+fn run_game(
+    config: &GameConfig,
+    agents: &mut [Box<dyn Agent>],
+    verbose: bool,
+    quiet: bool,
+) -> GameResult {
     let mut engine = Engine::new_game(config).unwrap();
     let num_players = config.world.num_players as usize;
     let mut combats = 0u32;
 
     if verbose {
         let view = engine.player_view(engine.current_player());
-        println!("{}", render_ascii(&view, config.world.width, config.world.height));
+        println!(
+            "{}",
+            render_ascii(&view, config.world.width, config.world.height)
+        );
     }
 
     loop {
@@ -139,7 +147,10 @@ fn run_game(config: &GameConfig, agents: &mut [Box<dyn Agent>], verbose: bool, q
                 for event in &result.events {
                     if matches!(event, Event::TurnStarted { .. }) {
                         let view = engine.player_view(engine.current_player());
-                        println!("{}", render_ascii(&view, config.world.width, config.world.height));
+                        println!(
+                            "{}",
+                            render_ascii(&view, config.world.width, config.world.height)
+                        );
                     }
                 }
             }
@@ -196,7 +207,10 @@ fn run_game_with_log(
 
     if verbose {
         let view = engine.player_view(engine.current_player());
-        println!("{}", render_ascii(&view, config.world.width, config.world.height));
+        println!(
+            "{}",
+            render_ascii(&view, config.world.width, config.world.height)
+        );
     }
 
     loop {
@@ -452,7 +466,11 @@ fn replay_log(path: &str, verbose: bool) {
         let view = engine.player_view(PlayerId(0));
         println!(
             "{}",
-            render_ascii(&view, log.game_config.world.width, log.game_config.world.height)
+            render_ascii(
+                &view,
+                log.game_config.world.width,
+                log.game_config.world.height
+            )
         );
     }
 }
