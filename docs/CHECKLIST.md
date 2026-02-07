@@ -1819,40 +1819,37 @@ Testing pathfinding thoroughly is critical. These tests use hand-crafted maps wi
   - Commit: ___
 
 ### 7.9 — Movement for different unit categories
-- [ ] **Naval unit movement restrictions**
+- [x] **Naval unit movement restrictions**
   - Naval units can only move on ocean/coast tiles. Land tiles are impassable.
-  - The base mod's `on_calculate_movement_cost` hook should check unit category:
-    - If category is "naval" and terrain is not ocean/coast: return impassable
-    - If category is not "naval" and terrain is ocean: return impassable (unless embarked — future feature)
+  - `calculate_movement_cost` now passes `unit_category` to Lua context.
+  - movement.lua checks category: naval → ocean/coast only; land → no ocean.
   - AC: Naval units pathfind only over water. Land units pathfind only over land.
   - Commit: ___
 
-- [ ] **Update base mod movement costs for unit categories**
-  - Modify `mods/base/movement.lua`:
-    - Hook receives `ctx.unit_type` (or the unit type's category)
-    - Naval units: ocean=1, coast=1, all land=impassable
-    - Land units: ocean=impassable, coast=impassable, rest as before
+- [x] **Update base mod movement costs for unit categories**
+  - Modified `mods/base/movement.lua`: hook receives `ctx.unit_category`.
+  - Naval units: ocean/coast=3, all land=impassable.
+  - Land units: ocean=impassable, rest as before.
+  - Added galley, scout, swordsman unit types to units.lua.
   - AC: Movement file loads. Costs vary by unit category.
   - Commit: ___
 
-- [ ] **Test naval movement**
-  - Define a "galley" unit type in test: category="naval", movement=3
-  - Map with ocean and land. Galley pathfinds across ocean, cannot enter land.
-  - Warrior cannot enter ocean.
-  - AC: Both pass.
+- [x] **Test naval movement**
+  - Galley (category="naval", movement=3) defined in units.lua.
+  - Tests: galley moves on ocean, galley blocked by land, warrior avoids ocean, galley on coast.
+  - AC: All 4 tests pass.
   - Commit: ___
 
 ### 7.10 — Movement-related trait hooks
-- [ ] **Implement "ignore_terrain_cost" trait**
-  - In `mods/base/movement.lua`, check for this trait in the movement cost hook:
-    - If unit has `ignore_terrain_cost` trait, all passable terrain costs 1 (flat rate)
-  - This is for scout/explorer type units.
-  - AC: Unit with `ignore_terrain_cost` treats forests and hills as cost 1.
+- [x] **Implement "ignore_terrain_cost" trait**
+  - In `mods/base/movement.lua`, check for `ignore_terrain_cost` trait via `UnitType.get_traits()`.
+  - If unit has trait, all passable terrain costs 3 (flat 1 movement point).
+  - AC: Scout with `ignore_terrain_cost` treats forests and hills as cost 3 (1 movement point).
   - Commit: ___
 
-- [ ] **Test ignore_terrain_cost**
-  - Define a "scout" with the trait. Path through mixed terrain. All tiles cost 1.
-  - Compare: warrior takes longer path or runs out of movement sooner on same route.
+- [x] **Test ignore_terrain_cost**
+  - Scout (movement=2, ignore_terrain_cost trait) defined in units.lua.
+  - Forest corridor: scout moves 2 tiles through forest (3 cost each); warrior moves only 1 tile (6 cost).
   - AC: Scout moves further on same movement budget across rough terrain.
   - Commit: ___
 

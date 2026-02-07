@@ -1948,6 +1948,7 @@ impl Engine {
         to: crate::types::TileCoord,
         terrain: &str,
         road_level: u8,
+        unit_category: &str,
     ) -> i32 {
         // Default costs if no hook modifies (integer-thirds: 3 = 1 movement point)
         let default_cost = match terrain {
@@ -1969,6 +1970,7 @@ impl Engine {
                 to_y = {to_y},
                 terrain = "{terrain}",
                 road_level = {road_level},
+                unit_category = "{unit_category}",
                 cost = {default_cost},
                 blocked = {blocked}
             }}
@@ -2001,12 +2003,18 @@ impl Engine {
         from: crate::types::TileCoord,
         to: crate::types::TileCoord,
     ) -> i32 {
-        let (terrain, road_level) = {
+        let (terrain, road_level, category) = {
             let world = self.world.borrow();
             let tile_idx = world.tiles.idx(to.x, to.y);
+            let cat = world
+                .unit_types
+                .get(unit_type_id)
+                .map(|ut| ut.category.clone())
+                .unwrap_or_default();
             (
                 world.tiles.terrain[tile_idx],
                 world.tiles.road_level[tile_idx],
+                cat,
             )
         };
         let terrain_str = terrain_to_str(terrain);
@@ -2017,7 +2025,8 @@ impl Engine {
         }
 
         // Cache miss: compute via Lua
-        let raw_cost = self.calculate_movement_cost(unit_id_lua, from, to, terrain_str, road_level);
+        let raw_cost =
+            self.calculate_movement_cost(unit_id_lua, from, to, terrain_str, road_level, &category);
         let cost = if raw_cost < 0 { IMPASSABLE } else { raw_cost };
         self.movement_cache.costs.insert((unit_type_id, to), cost);
         cost
@@ -2033,22 +2042,15 @@ impl Engine {
         from: crate::types::TileCoord,
         goal: crate::types::TileCoord,
     ) -> Option<pathfinding::PathResult> {
-        let (map_width, wrap_x) = {
+        let (map_width, wrap_x, unit_category) = {
             let world = self.world.borrow();
-            (world.tiles.width, world.tiles.wrap_x)
+            let cat = world
+                .unit_types
+                .get(unit_type_id)
+                .map(|ut| ut.category.clone())
+                .unwrap_or_default();
+            (world.tiles.width, world.tiles.wrap_x, cat)
         };
-
-        // Pre-compute all neighbor data we need
-        // We use a closure-free approach: collect neighbors into a local cache
-        // to avoid borrow conflicts with self.
-        //
-        // For A*, we need:
-        // 1. cost_fn: needs self.movement_cache + self.calculate_movement_cost
-        // 2. neighbors_fn: needs self.world
-        // 3. heuristic_fn: pure function
-        //
-        // Strategy: pre-bake the entire TileStore's neighbor and cost data isn't
-        // feasible for large maps. Instead, we split self into disjoint parts.
 
         // We'll use a RefCell-based approach: temporarily take ownership of the
         // cache, run pathfinding, then put it back.
@@ -2075,6 +2077,7 @@ impl Engine {
                         edge_to,
                         terrain_str,
                         road_level,
+                        &unit_category,
                     );
                     let cost = if raw_cost < 0 { IMPASSABLE } else { raw_cost };
                     cache.costs.insert((unit_type_id, edge_to), cost);
@@ -6936,5 +6939,250 @@ mod tests {
 
         // Own unit should NOT create ZoC for self
         assert!(!engine.is_zoc_tile(PlayerId(0), TileCoord { x: 4, y: 5 }));
+    }
+
+    // ── Helpers for unit category / trait tests ─────────────────────
+
+    fn spawn_unit_by_name(engine: &Engine, name: &str, owner: PlayerId, pos: TileCoord) -> GenId {
+        let mut world = engine.world.borrow_mut();
+        let ut_id = world
+            .unit_types
+            .get_by_name(name)
+            .unwrap_or_else(|| panic!("unit type '{}' not found", name))
+            .id;
+        let template = world.unit_types.get(ut_id).unwrap().clone();
+        world.units.spawn(ut_id, owner, pos, &template)
+    }
+
+    // ── Task 7.9: Naval movement tests ──────────────────────────────
+
+    #[test]
+    fn test_naval_unit_moves_on_ocean() {
+        // Galley on ocean should be able to move on ocean tiles.
+        // Galley has movement=3, ×3 scale = 9 internal. Ocean costs 3 each.
+        // 9 / 3 = 3 tiles moved: (0,3)→(1,3)→(2,3)→(3,3).
+        let mut engine = Engine::new_game(&test_config_no_wrap()).unwrap();
+        {
+            let mut world = engine.world.borrow_mut();
+            // Make row 3 ocean
+            for x in 0..10 {
+                let idx = world.tiles.idx(x, 3);
+                world.tiles.terrain[idx] = crate::tile::Terrain::Ocean;
+            }
+        }
+
+        let galley = spawn_unit_by_name(&engine, "galley", PlayerId(0), TileCoord { x: 0, y: 3 });
+        engine.update_visibility(PlayerId(0));
+
+        let result = engine.submit_command(
+            PlayerId(0),
+            Command::MoveUnit {
+                unit_id: galley,
+                destination: TileCoord { x: 5, y: 3 },
+            },
+        );
+        assert!(result.is_ok(), "galley should move on ocean: {:?}", result);
+
+        let world = engine.world.borrow();
+        let idx = world.units.get(galley).unwrap();
+        assert_eq!(
+            world.units.position[idx],
+            TileCoord { x: 3, y: 3 },
+            "galley should move 3 tiles (9 movement / 3 cost per ocean tile)"
+        );
+    }
+
+    #[test]
+    fn test_naval_unit_cannot_enter_land() {
+        // Galley on ocean cannot move to adjacent grassland tile.
+        let mut engine = Engine::new_game(&test_config_no_wrap()).unwrap();
+        {
+            let mut world = engine.world.borrow_mut();
+            // Row 3: ocean, except (5,3) is grassland
+            for x in 0..10 {
+                let idx = world.tiles.idx(x, 3);
+                world.tiles.terrain[idx] = crate::tile::Terrain::Ocean;
+            }
+            let idx = world.tiles.idx(5, 3);
+            world.tiles.terrain[idx] = crate::tile::Terrain::Grassland;
+        }
+
+        let galley = spawn_unit_by_name(&engine, "galley", PlayerId(0), TileCoord { x: 0, y: 3 });
+        engine.update_visibility(PlayerId(0));
+
+        // Try to move to the grassland tile (5,3) — should be blocked
+        let result = engine.submit_command(
+            PlayerId(0),
+            Command::MoveUnit {
+                unit_id: galley,
+                destination: TileCoord { x: 5, y: 3 },
+            },
+        );
+        // The pathfinder should fail to find a path since (5,3) is impassable for naval
+        let blocked = result
+            .events
+            .iter()
+            .any(|e| matches!(e, Event::MoveBlocked { .. }));
+        assert!(
+            blocked,
+            "galley should not be able to enter land; events: {:?}",
+            result.events
+        );
+    }
+
+    #[test]
+    fn test_land_unit_cannot_enter_ocean() {
+        // Warrior cannot enter ocean tile.
+        let mut engine = Engine::new_game(&test_config_no_wrap()).unwrap();
+        {
+            let mut world = engine.world.borrow_mut();
+            // (5,3) is ocean, rest is grassland
+            let idx = world.tiles.idx(5, 3);
+            world.tiles.terrain[idx] = crate::tile::Terrain::Ocean;
+        }
+
+        let warrior = spawn_warrior(&engine, PlayerId(0), TileCoord { x: 0, y: 3 });
+        engine.update_visibility(PlayerId(0));
+
+        // Move to ocean tile — pathfinder routes around it
+        let _result = engine.submit_command(
+            PlayerId(0),
+            Command::MoveUnit {
+                unit_id: warrior,
+                destination: TileCoord { x: 5, y: 3 },
+            },
+        );
+        // With a single ocean tile on an open map, the pathfinder routes around
+        let world = engine.world.borrow();
+        let idx = world.units.get(warrior).unwrap();
+        // The warrior should NOT be on the ocean tile
+        assert_ne!(
+            world.units.position[idx],
+            TileCoord { x: 5, y: 3 },
+            "land unit should not be on ocean"
+        );
+    }
+
+    #[test]
+    fn test_naval_unit_moves_on_coast() {
+        // Galley on coast can move to adjacent coast tile.
+        let mut engine = Engine::new_game(&test_config_no_wrap()).unwrap();
+        {
+            let mut world = engine.world.borrow_mut();
+            for x in 0..10 {
+                let idx = world.tiles.idx(x, 3);
+                world.tiles.terrain[idx] = crate::tile::Terrain::Coast;
+            }
+        }
+
+        let galley = spawn_unit_by_name(&engine, "galley", PlayerId(0), TileCoord { x: 0, y: 3 });
+        engine.update_visibility(PlayerId(0));
+
+        let result = engine.submit_command(
+            PlayerId(0),
+            Command::MoveUnit {
+                unit_id: galley,
+                destination: TileCoord { x: 5, y: 3 },
+            },
+        );
+        assert!(result.is_ok(), "galley should move on coast: {:?}", result);
+
+        let world = engine.world.borrow();
+        let idx = world.units.get(galley).unwrap();
+        // Galley movement=3 ×3 = 9; coast costs 3 each; moves 3 tiles
+        assert_eq!(
+            world.units.position[idx],
+            TileCoord { x: 3, y: 3 },
+            "galley should move 3 tiles on coast (9 movement / 3 cost)"
+        );
+    }
+
+    // ── Task 7.10: ignore_terrain_cost trait tests ──────────────────
+
+    #[test]
+    fn test_scout_ignore_terrain_cost_forest() {
+        // Scout with ignore_terrain_cost treats forest as cost 3 (1 movement point)
+        // instead of the normal 6 (2 movement points).
+        // 1-row corridor (mountains elsewhere) forces path through forests.
+        let mut engine = Engine::new_game(&test_config_no_wrap()).unwrap();
+        {
+            let mut world = engine.world.borrow_mut();
+            for i in 0..world.tiles.terrain.len() {
+                world.tiles.terrain[i] = crate::tile::Terrain::Mountain;
+            }
+            for x in 0..10 {
+                let idx = world.tiles.idx(x, 3);
+                world.tiles.terrain[idx] = crate::tile::Terrain::Forest;
+            }
+            // Start tile is grassland so we can spawn
+            let idx = world.tiles.idx(0, 3);
+            world.tiles.terrain[idx] = crate::tile::Terrain::Grassland;
+        }
+
+        let scout = spawn_unit_by_name(&engine, "scout", PlayerId(0), TileCoord { x: 0, y: 3 });
+        engine.update_visibility(PlayerId(0));
+
+        // Scout has movement=2, so after ×3 scale = 6 internal movement points.
+        // With ignore_terrain_cost, forests cost 3 each (not 6).
+        // Path: (0,3)→(1,3)→(2,3) costs 3+3=6, movement exhausted at (2,3).
+        let result = engine.submit_command(
+            PlayerId(0),
+            Command::MoveUnit {
+                unit_id: scout,
+                destination: TileCoord { x: 5, y: 3 },
+            },
+        );
+        assert!(result.is_ok());
+
+        let world = engine.world.borrow();
+        let idx = world.units.get(scout).unwrap();
+        let pos = world.units.position[idx];
+        // Scout moved 2 tiles through forest at cost 3 each = 6 total movement used.
+        assert_eq!(
+            pos,
+            TileCoord { x: 2, y: 3 },
+            "scout should move 2 tiles through forest (ignore_terrain_cost: 3 each)"
+        );
+    }
+
+    #[test]
+    fn test_warrior_slowed_by_forest_compared_to_scout() {
+        // Warrior (no trait) treats forest as cost 6.
+        // 1-row corridor of forest, mountains elsewhere.
+        let mut engine = Engine::new_game(&test_config_no_wrap()).unwrap();
+        {
+            let mut world = engine.world.borrow_mut();
+            for i in 0..world.tiles.terrain.len() {
+                world.tiles.terrain[i] = crate::tile::Terrain::Mountain;
+            }
+            for x in 0..10 {
+                let idx = world.tiles.idx(x, 3);
+                world.tiles.terrain[idx] = crate::tile::Terrain::Forest;
+            }
+        }
+
+        let warrior = spawn_warrior(&engine, PlayerId(0), TileCoord { x: 0, y: 3 });
+        engine.update_visibility(PlayerId(0));
+
+        // Warrior has movement=1, so ×3 = 3 internal movement.
+        // Forest costs 6. With "any movement > 0" rule, warrior can enter the first forest
+        // at cost 6, movement goes to max(3-6, 0) = 0. So warrior moves just 1 tile.
+        let result = engine.submit_command(
+            PlayerId(0),
+            Command::MoveUnit {
+                unit_id: warrior,
+                destination: TileCoord { x: 5, y: 3 },
+            },
+        );
+        assert!(result.is_ok());
+
+        let world = engine.world.borrow();
+        let idx = world.units.get(warrior).unwrap();
+        let warrior_pos = world.units.position[idx];
+        assert_eq!(
+            warrior_pos,
+            TileCoord { x: 1, y: 3 },
+            "warrior should only move 1 tile into forest (cost 6 > movement 3, but any-movement rule allows it)"
+        );
     }
 }
