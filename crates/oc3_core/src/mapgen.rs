@@ -10,7 +10,13 @@ use crate::types::TileCoord;
 /// - Elevation (continent shapes + local variation)
 /// - Moisture (for biome variation)
 /// - Vegetation (forest/jungle placement)
-pub fn generate_map(width: u32, height: u32, wrap_x: bool, num_players: u8, seed: u64) -> TileStore {
+pub fn generate_map(
+    width: u32,
+    height: u32,
+    wrap_x: bool,
+    num_players: u8,
+    seed: u64,
+) -> TileStore {
     let mut tiles = TileStore::new(width, height, wrap_x, Terrain::Grassland, num_players);
 
     // Create noise generators with different seeds derived from the main seed
@@ -283,7 +289,10 @@ mod tests {
     fn test_generate_map_different_seeds_different_maps() {
         let tiles1 = generate_map(40, 25, true, 2, 42);
         let tiles2 = generate_map(40, 25, true, 2, 99);
-        assert_ne!(tiles1.terrain, tiles2.terrain, "different seeds should make different maps");
+        assert_ne!(
+            tiles1.terrain, tiles2.terrain,
+            "different seeds should make different maps"
+        );
     }
 
     // ── Starting position tests ─────────────────────────────────────
@@ -322,7 +331,10 @@ mod tests {
         let mut rng = ChaCha8Rng::seed_from_u64(42);
         let positions = compute_starting_positions(&tiles, 2, &mut rng);
         let dist = chebyshev_distance(positions[0], positions[1], tiles.width, tiles.wrap_x);
-        assert!(dist >= 8, "positions should be at least 8 apart, got {dist}");
+        assert!(
+            dist >= 8,
+            "positions should be at least 8 apart, got {dist}"
+        );
     }
 
     #[test]
