@@ -35,7 +35,7 @@ struct Cli {
     players: u8,
 
     /// Maximum number of turns before game ends
-    #[arg(long, default_value_t = 500)]
+    #[arg(long, default_value_t = 50)]
     max_turns: u32,
 
     /// Print ASCII map and all events every turn
