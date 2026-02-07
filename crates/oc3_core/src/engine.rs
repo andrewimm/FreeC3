@@ -424,7 +424,7 @@ impl Engine {
         use crate::tile::Terrain;
 
         // Validate unit
-        let (from, movement, owner, terrain_at_dest, road_level) = {
+        let (from, movement, max_movement, owner, terrain_at_dest, road_level) = {
             let world = self.world.borrow();
             let idx = match world.units.get(unit_id) {
                 Some(i) => i,
@@ -437,6 +437,7 @@ impl Engine {
             if movement <= 0 {
                 return CommandResult::err(GameError::NotEnoughMovement);
             }
+            let max_movement = world.units.max_movement[idx];
             let from = world.units.position[idx];
 
             // Validate destination is adjacent
@@ -454,7 +455,14 @@ impl Engine {
             let terrain = world.tiles.terrain[dest_idx];
             let road = world.tiles.road_level[dest_idx];
 
-            (from, movement, world.units.owner[idx], terrain, road)
+            (
+                from,
+                movement,
+                max_movement,
+                world.units.owner[idx],
+                terrain,
+                road,
+            )
         };
 
         // Fire on_calculate_movement_cost hook
@@ -487,8 +495,9 @@ impl Engine {
             });
         }
 
-        // Check if unit has enough movement
-        if movement < cost {
+        // Check if unit has enough movement.
+        // Civ3 rule: a unit at full movement can always move, even if cost > movement.
+        if movement < cost && movement < max_movement {
             return CommandResult::err(GameError::NotEnoughMovement);
         }
 
@@ -497,7 +506,7 @@ impl Engine {
             let mut world = self.world.borrow_mut();
             let idx = world.units.get(unit_id).unwrap();
             world.units.position[idx] = destination;
-            world.units.movement[idx] -= cost;
+            world.units.movement[idx] = (world.units.movement[idx] - cost).max(0);
             world.units.has_moved[idx] = true;
         }
 
@@ -2087,7 +2096,7 @@ mod tests {
     }
 
     #[test]
-    fn test_move_warrior_onto_hill_costs_2() {
+    fn test_move_warrior_onto_hill_first_move_succeeds() {
         let mut engine = Engine::new_game(&test_config()).unwrap();
         // Set destination terrain to Hill
         {
@@ -2097,12 +2106,58 @@ mod tests {
         }
         let uid = spawn_warrior(&engine, PlayerId(0), TileCoord { x: 5, y: 5 });
 
-        // Warrior has 1 movement, hill costs 2 -> not enough
+        // Warrior has 1 movement (== max_movement), hill costs 2.
+        // Civ3 rule: first move always succeeds, movement set to 0.
         let result = engine.submit_command(
             PlayerId(0),
             Command::MoveUnit {
                 unit_id: uid,
                 destination: TileCoord { x: 5, y: 6 },
+            },
+        );
+        assert!(result.is_ok(), "first move onto hill should succeed");
+        let world = engine.world.borrow();
+        let idx = world.units.get(uid).unwrap();
+        assert_eq!(world.units.position[idx], TileCoord { x: 5, y: 6 });
+        assert_eq!(world.units.movement[idx], 0);
+    }
+
+    #[test]
+    fn test_move_onto_hill_rejected_after_partial_move() {
+        let mut engine = Engine::new_game(&test_config()).unwrap();
+        // Set terrain: grassland at (5,6), hill at (5,7)
+        {
+            let mut world = engine.world.borrow_mut();
+            let idx6 = world.tiles.idx(5, 6);
+            world.tiles.terrain[idx6] = crate::tile::Terrain::Grassland;
+            let idx7 = world.tiles.idx(5, 7);
+            world.tiles.terrain[idx7] = crate::tile::Terrain::Hill;
+        }
+        // Give unit 2 max movement so it can move once and have 1 left
+        let uid = spawn_warrior(&engine, PlayerId(0), TileCoord { x: 5, y: 5 });
+        {
+            let mut world = engine.world.borrow_mut();
+            let idx = world.units.get(uid).unwrap();
+            world.units.max_movement[idx] = 2;
+            world.units.movement[idx] = 2;
+        }
+
+        // First move: grassland costs 1, leaving 1 movement
+        let result = engine.submit_command(
+            PlayerId(0),
+            Command::MoveUnit {
+                unit_id: uid,
+                destination: TileCoord { x: 5, y: 6 },
+            },
+        );
+        assert!(result.is_ok());
+
+        // Second move: hill costs 2, unit has 1 < max(2) -> rejected
+        let result = engine.submit_command(
+            PlayerId(0),
+            Command::MoveUnit {
+                unit_id: uid,
+                destination: TileCoord { x: 5, y: 7 },
             },
         );
         assert!(!result.is_ok());

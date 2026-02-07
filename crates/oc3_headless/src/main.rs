@@ -162,7 +162,21 @@ fn run_game(
             commands_this_turn += 1;
             if commands_this_turn > 500 {
                 // Safety cap to prevent infinite loops
-                engine.submit_command(current, Command::EndTurn);
+                let result = engine.submit_command(current, Command::EndTurn);
+                if verbose {
+                    for event in &result.events {
+                        println!("{}", format_event(event));
+                    }
+                    for event in &result.events {
+                        if matches!(event, Event::TurnStarted { .. }) {
+                            let view = engine.player_view(engine.current_player());
+                            println!(
+                                "{}",
+                                render_ascii(&view, config.world.width, config.world.height)
+                            );
+                        }
+                    }
+                }
                 break;
             }
         }
@@ -275,7 +289,21 @@ fn run_game_with_log(
 
             commands_this_turn += 1;
             if commands_this_turn > 500 {
-                engine.submit_command(current, Command::EndTurn);
+                let result = engine.submit_command(current, Command::EndTurn);
+                if verbose {
+                    for event in &result.events {
+                        println!("{}", format_event(event));
+                    }
+                    for event in &result.events {
+                        if matches!(event, Event::TurnStarted { .. }) {
+                            let view = engine.player_view(engine.current_player());
+                            println!(
+                                "{}",
+                                render_ascii(&view, config.world.width, config.world.height)
+                            );
+                        }
+                    }
+                }
                 break;
             }
         }
