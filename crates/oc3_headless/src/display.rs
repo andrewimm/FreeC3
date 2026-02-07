@@ -307,6 +307,9 @@ pub fn format_event(event: &Event) -> String {
                 new_owner.0, old_owner.0, new_population
             )
         }
+        Event::TilesRevealed { player, tiles } => {
+            format!("Player {} revealed {} new tiles", player.0, tiles.len())
+        }
         Event::PlayerEliminated { player } => {
             format!("*** Player {} eliminated ***", player.0)
         }
@@ -721,6 +724,10 @@ mod tests {
                 old_owner: PlayerId(1),
                 new_owner: PlayerId(0),
                 new_population: 1,
+            },
+            Event::TilesRevealed {
+                player: PlayerId(0),
+                tiles: vec![TileCoord { x: 1, y: 1 }],
             },
             Event::PlayerEliminated {
                 player: PlayerId(1),

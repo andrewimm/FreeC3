@@ -231,14 +231,10 @@ mod tests {
     fn test_cache_first_lookup_calls_compute() {
         let mut cache = MovementCostCache::new();
         let mut called = false;
-        let cost = cache.get_or_compute(
-            UnitTypeId(0),
-            TileCoord { x: 1, y: 1 },
-            |_, _| {
-                called = true;
-                3
-            },
-        );
+        let cost = cache.get_or_compute(UnitTypeId(0), TileCoord { x: 1, y: 1 }, |_, _| {
+            called = true;
+            3
+        });
         assert!(called);
         assert_eq!(cost, 3);
     }
@@ -310,7 +306,11 @@ mod tests {
     ///
     /// Lines are separated by newlines. First line = row 0 (y=0).
     fn map_from_ascii(grid: &str, wrap_x: bool) -> TileStore {
-        let lines: Vec<&str> = grid.lines().map(|l| l.trim()).filter(|l| !l.is_empty()).collect();
+        let lines: Vec<&str> = grid
+            .lines()
+            .map(|l| l.trim())
+            .filter(|l| !l.is_empty())
+            .collect();
         let height = lines.len() as u32;
         let width = lines[0].len() as u32;
         let mut store = TileStore::new(width, height, wrap_x, Terrain::Grassland, 2);
@@ -360,10 +360,7 @@ mod tests {
         move |coord: TileCoord| tiles.neighbors(coord.x, coord.y)
     }
 
-    fn make_heuristic(
-        map_width: u32,
-        wrap_x: bool,
-    ) -> impl Fn(TileCoord, TileCoord) -> i32 {
+    fn make_heuristic(map_width: u32, wrap_x: bool) -> impl Fn(TileCoord, TileCoord) -> i32 {
         move |a, b| chebyshev_heuristic(a, b, map_width, wrap_x)
     }
 
@@ -520,7 +517,11 @@ mod tests {
         // Road is cheaper, but diagonal to road:
         // (0,0) -> (1,1) diag cost 1 (road) + (2,1) 1 + (3,1) 1 + (4,0) diag cost 3 = 6
         // Actually let's just verify total cost is less than direct 12
-        assert!(path.total_cost < 12, "road path should be cheaper than direct; total_cost = {}", path.total_cost);
+        assert!(
+            path.total_cost < 12,
+            "road path should be cheaper than direct; total_cost = {}",
+            path.total_cost
+        );
         assert_eq!(*path.tiles.last().unwrap(), goal);
     }
 

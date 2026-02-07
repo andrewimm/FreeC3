@@ -514,7 +514,7 @@ impl Engine {
         use crate::scripting::api_unit::unit_id_to_lua;
 
         // Validate unit
-        let (from, movement, max_movement, unit_type_id) = {
+        let (from, movement, unit_type_id) = {
             let world = self.world.borrow();
             let idx = match world.units.get(unit_id) {
                 Some(i) => i,
@@ -530,7 +530,6 @@ impl Engine {
             (
                 world.units.position[idx],
                 movement,
-                world.units.max_movement[idx],
                 world.units.unit_type[idx],
             )
         };
@@ -564,7 +563,8 @@ impl Engine {
 
         for step_tile in path.tiles.iter().skip(1) {
             // Calculate cost for this step
-            let step_cost = self.compute_tile_cost(unit_id_lua, unit_type_id, current_pos, *step_tile);
+            let step_cost =
+                self.compute_tile_cost(unit_id_lua, unit_type_id, current_pos, *step_tile);
 
             if step_cost == IMPASSABLE {
                 // Should not happen if pathfinder is correct, but safety check
@@ -577,11 +577,9 @@ impl Engine {
 
             // Check if unit has enough movement
             // Civ3 rule: if movement > 0 (any remaining), the unit can always make one more move
-            // But if movement < cost AND movement < max_movement, it's blocked
+            // regardless of the tile's cost. This prevents units from getting stuck with
+            // fractional movement remaining.
             if remaining_movement <= 0 {
-                break;
-            }
-            if remaining_movement < step_cost && remaining_movement < max_movement {
                 break;
             }
 
@@ -604,6 +602,24 @@ impl Engine {
 
             current_pos = *step_tile;
 
+            // Capture visible tiles before fog update for reveal detection
+            let visible_before: std::collections::HashSet<(u32, u32)> = {
+                let world = self.world.borrow();
+                let w = world.tiles.width;
+                let h = world.tiles.height;
+                let mut set = std::collections::HashSet::new();
+                for y in 0..h {
+                    for x in 0..w {
+                        if world.tiles.get_visibility(player, x, y)
+                            != crate::tile::Visibility::Unseen
+                        {
+                            set.insert((x, y));
+                        }
+                    }
+                }
+                set
+            };
+
             // Fire on_unit_moved hook
             self.fire_hook_simple(
                 "on_unit_moved",
@@ -625,6 +641,31 @@ impl Engine {
                 to: *step_tile,
                 movement_left: remaining_movement,
             });
+
+            // Detect newly revealed tiles
+            let newly_revealed: Vec<crate::types::TileCoord> = {
+                let world = self.world.borrow();
+                let w = world.tiles.width;
+                let h = world.tiles.height;
+                let mut revealed = Vec::new();
+                for y in 0..h {
+                    for x in 0..w {
+                        if !visible_before.contains(&(x, y))
+                            && world.tiles.get_visibility(player, x, y)
+                                != crate::tile::Visibility::Unseen
+                        {
+                            revealed.push(crate::types::TileCoord { x, y });
+                        }
+                    }
+                }
+                revealed
+            };
+            if !newly_revealed.is_empty() {
+                events.push(Event::TilesRevealed {
+                    player,
+                    tiles: newly_revealed,
+                });
+            }
 
             if remaining_movement <= 0 {
                 break;
@@ -1866,11 +1907,11 @@ impl Engine {
         terrain: &str,
         road_level: u8,
     ) -> i32 {
-        // Default costs if no hook modifies
+        // Default costs if no hook modifies (integer-thirds: 3 = 1 movement point)
         let default_cost = match terrain {
             "mountain" | "ocean" => -1,
-            "hill" | "forest" | "jungle" => 2,
-            _ => 1,
+            "hill" | "forest" | "jungle" => 6,
+            _ => 3,
         };
 
         let result = self
@@ -1921,7 +1962,10 @@ impl Engine {
         let (terrain, road_level) = {
             let world = self.world.borrow();
             let tile_idx = world.tiles.idx(to.x, to.y);
-            (world.tiles.terrain[tile_idx], world.tiles.road_level[tile_idx])
+            (
+                world.tiles.terrain[tile_idx],
+                world.tiles.road_level[tile_idx],
+            )
         };
         let terrain_str = terrain_to_str(terrain);
 
@@ -1976,12 +2020,14 @@ impl Engine {
             let (terrain, road_level) = {
                 let world = self.world.borrow();
                 let tile_idx = world.tiles.idx(coord.x, coord.y);
-                (world.tiles.terrain[tile_idx], world.tiles.road_level[tile_idx])
+                (
+                    world.tiles.terrain[tile_idx],
+                    world.tiles.road_level[tile_idx],
+                )
             };
             let terrain_str = terrain_to_str(terrain);
-            let raw_cost = self.calculate_movement_cost(
-                unit_id_lua, from, coord, terrain_str, road_level,
-            );
+            let raw_cost =
+                self.calculate_movement_cost(unit_id_lua, from, coord, terrain_str, road_level);
             let cost = if raw_cost < 0 { IMPASSABLE } else { raw_cost };
             cache.costs.insert((unit_type_id, coord), cost);
             cost
@@ -2367,7 +2413,8 @@ mod tests {
     }
 
     #[test]
-    fn test_move_onto_hill_rejected_after_partial_move() {
+    fn test_move_onto_hill_after_partial_move_succeeds_with_any_movement() {
+        // Civ3 rule: any movement > 0 allows entering any passable tile
         let mut engine = Engine::new_game(&test_config()).unwrap();
         // Set terrain: grassland at (5,6), hill at (5,7)
         {
@@ -2377,16 +2424,16 @@ mod tests {
             let idx7 = world.tiles.idx(5, 7);
             world.tiles.terrain[idx7] = crate::tile::Terrain::Hill;
         }
-        // Give unit 2 max movement so it can move once and have 1 left
+        // Give unit 6 max movement (2 points * MOVEMENT_SCALE=3) so it can move once on grassland
         let uid = spawn_warrior(&engine, PlayerId(0), TileCoord { x: 5, y: 5 });
         {
             let mut world = engine.world.borrow_mut();
             let idx = world.units.get(uid).unwrap();
-            world.units.max_movement[idx] = 2;
-            world.units.movement[idx] = 2;
+            world.units.max_movement[idx] = 6;
+            world.units.movement[idx] = 6;
         }
 
-        // First move: grassland costs 1, leaving 1 movement
+        // First move: grassland costs 3, leaving 3 movement
         let result = engine.submit_command(
             PlayerId(0),
             Command::MoveUnit {
@@ -2396,7 +2443,7 @@ mod tests {
         );
         assert!(result.is_ok());
 
-        // Second move: hill costs 2, unit has 1 < max(2) -> rejected
+        // Second move: hill costs 6, unit has 3 > 0, so it succeeds (any movement rule)
         let result = engine.submit_command(
             PlayerId(0),
             Command::MoveUnit {
@@ -2404,8 +2451,16 @@ mod tests {
                 destination: TileCoord { x: 5, y: 7 },
             },
         );
-        assert!(!result.is_ok());
-        assert_eq!(result.errors[0], GameError::NotEnoughMovement);
+        assert!(result.is_ok(), "should succeed with any movement > 0");
+        match &result.events[0] {
+            Event::UnitMoved {
+                movement_left, to, ..
+            } => {
+                assert_eq!(*to, TileCoord { x: 5, y: 7 });
+                assert_eq!(*movement_left, 0); // 3 - 6 clamped to 0
+            }
+            other => panic!("expected UnitMoved, got {:?}", other),
+        }
     }
 
     #[test]
@@ -2429,7 +2484,10 @@ mod tests {
         match &result.events[0] {
             Event::MoveBlocked { unit_id, reason } => {
                 assert_eq!(*unit_id, uid);
-                assert!(reason.contains("no path"), "expected 'no path' in reason, got: {reason}");
+                assert!(
+                    reason.contains("no path"),
+                    "expected 'no path' in reason, got: {reason}"
+                );
             }
             other => panic!("expected MoveBlocked, got {:?}", other),
         }
@@ -2485,7 +2543,8 @@ mod tests {
 
         match &result.events[0] {
             Event::UnitMoved { movement_left, .. } => {
-                assert_eq!(*movement_left, 0); // 1 movement - 1 road cost = 0
+                // Warrior: 3 movement (1 * MOVEMENT_SCALE), road costs 1
+                assert_eq!(*movement_left, 2); // 3 - 1 = 2
             }
             other => panic!("expected UnitMoved, got {:?}", other),
         }
@@ -2609,12 +2668,12 @@ mod tests {
     fn test_move_non_adjacent_with_pathfinding() {
         let mut engine = Engine::new_game(&test_config()).unwrap();
         let uid = spawn_warrior(&engine, PlayerId(0), TileCoord { x: 5, y: 5 });
-        // Give the unit enough movement to go multiple tiles
+        // Give the unit enough movement to go 3 tiles (cost 3 each in integer-thirds)
         {
             let mut world = engine.world.borrow_mut();
             let idx = world.units.get(uid).unwrap();
-            world.units.movement[idx] = 5;
-            world.units.max_movement[idx] = 5;
+            world.units.movement[idx] = 15;
+            world.units.max_movement[idx] = 15;
         }
 
         // Move 3 tiles away
@@ -2625,7 +2684,11 @@ mod tests {
                 destination: TileCoord { x: 5, y: 8 },
             },
         );
-        assert!(result.is_ok(), "multi-tile move should succeed: {:?}", result.errors);
+        assert!(
+            result.is_ok(),
+            "multi-tile move should succeed: {:?}",
+            result.errors
+        );
         // Should have 3 UnitMoved events (one per step)
         let move_events: Vec<_> = result
             .events
@@ -2638,7 +2701,7 @@ mod tests {
         let world = engine.world.borrow();
         let idx = world.units.get(uid).unwrap();
         assert_eq!(world.units.position[idx], TileCoord { x: 5, y: 8 });
-        assert_eq!(world.units.movement[idx], 2); // 5 - 3 = 2
+        assert_eq!(world.units.movement[idx], 6); // 15 - 9 = 6
     }
 
     #[test]
@@ -2657,8 +2720,8 @@ mod tests {
         {
             let mut world = engine.world.borrow_mut();
             let idx = world.units.get(uid).unwrap();
-            world.units.movement[idx] = 20;
-            world.units.max_movement[idx] = 20;
+            world.units.movement[idx] = 60;
+            world.units.max_movement[idx] = 60;
         }
 
         // Move to the other side of the wall
@@ -2854,11 +2917,11 @@ mod tests {
         // Player 1 ends turn -> back to player 0, new turn
         engine.submit_command(PlayerId(1), Command::EndTurn);
 
-        // Movement should be reset to max_movement (1)
+        // Movement should be reset to max_movement (1 * MOVEMENT_SCALE = 3)
         let world = engine.world.borrow();
         let idx = world.units.get(uid).unwrap();
         assert_eq!(
-            world.units.movement[idx], 1,
+            world.units.movement[idx], 3,
             "movement should be reset after turn cycle"
         );
         assert!(
@@ -2891,7 +2954,7 @@ mod tests {
         let world = engine.world.borrow();
         let idx1 = world.units.get(uid1).unwrap();
         assert_eq!(
-            world.units.movement[idx1], 1,
+            world.units.movement[idx1], 3,
             "p1 unit movement should be reset"
         );
         assert!(
@@ -6003,6 +6066,279 @@ mod tests {
         assert_eq!(
             world.cities.population[idx], 1,
             "population should be 1 (min) after settler from pop 3"
+        );
+    }
+
+    // ── Multi-tile movement tests (Task 7.5) ─────────────────────────
+
+    #[test]
+    fn test_multitile_two_grassland_stops_after_movement_exhausted() {
+        // Unit with 2 movement (6 internal) on grassland (cost 3 each).
+        // Move 4 tiles away. Should move 2 tiles then stop.
+        let mut engine = Engine::new_game(&test_config()).unwrap();
+        // Create a corridor: grassland at x=5, mountains on either side
+        {
+            let mut world = engine.world.borrow_mut();
+            for i in 0..world.tiles.terrain.len() {
+                world.tiles.terrain[i] = crate::tile::Terrain::Mountain;
+            }
+            // Grassland corridor at x=5
+            for y in 0..10 {
+                let idx = world.tiles.idx(5, y);
+                world.tiles.terrain[idx] = crate::tile::Terrain::Grassland;
+            }
+        }
+        let uid = spawn_warrior(&engine, PlayerId(0), TileCoord { x: 5, y: 1 });
+        // Give it 6 (2 game points)
+        {
+            let mut world = engine.world.borrow_mut();
+            let idx = world.units.get(uid).unwrap();
+            world.units.movement[idx] = 6;
+            world.units.max_movement[idx] = 6;
+        }
+
+        let result = engine.submit_command(
+            PlayerId(0),
+            Command::MoveUnit {
+                unit_id: uid,
+                destination: TileCoord { x: 5, y: 5 },
+            },
+        );
+        assert!(result.is_ok());
+
+        // Should have 2 UnitMoved events (moved 2 tiles, ran out of movement)
+        let move_events: Vec<_> = result
+            .events
+            .iter()
+            .filter(|e| matches!(e, Event::UnitMoved { .. }))
+            .collect();
+        assert_eq!(move_events.len(), 2, "should move 2 tiles before stopping");
+
+        // Unit should be at (5,3), 2 tiles from start
+        let world = engine.world.borrow();
+        let idx = world.units.get(uid).unwrap();
+        assert_eq!(world.units.position[idx], TileCoord { x: 5, y: 3 });
+        assert_eq!(world.units.movement[idx], 0);
+    }
+
+    #[test]
+    fn test_multitile_road_chain_three_roads_for_one_movement() {
+        // Road cost = 1 internal unit. A warrior with 3 movement (1 game point = 3 internal)
+        // should traverse 3 road tiles.
+        let mut engine = Engine::new_game(&test_config()).unwrap();
+        // Set road tiles at (4,3), (5,3), (6,3)
+        {
+            let mut world = engine.world.borrow_mut();
+            for x in 4..=6 {
+                let idx = world.tiles.idx(x, 3);
+                world.tiles.road_level[idx] = 1;
+            }
+        }
+        let uid = spawn_warrior(&engine, PlayerId(0), TileCoord { x: 3, y: 3 });
+        // Default warrior: 3 internal movement (1 game point)
+
+        let result = engine.submit_command(
+            PlayerId(0),
+            Command::MoveUnit {
+                unit_id: uid,
+                destination: TileCoord { x: 6, y: 3 },
+            },
+        );
+        assert!(result.is_ok());
+
+        let move_events: Vec<_> = result
+            .events
+            .iter()
+            .filter(|e| matches!(e, Event::UnitMoved { .. }))
+            .collect();
+        assert_eq!(move_events.len(), 3, "should traverse 3 road tiles");
+
+        let world = engine.world.borrow();
+        let idx = world.units.get(uid).unwrap();
+        assert_eq!(world.units.position[idx], TileCoord { x: 6, y: 3 });
+        assert_eq!(world.units.movement[idx], 0); // 3 - 1 - 1 - 1 = 0
+    }
+
+    #[test]
+    fn test_multitile_events_per_step_with_correct_movement_left() {
+        // Verify each UnitMoved event has correct movement_left
+        let mut engine = Engine::new_game(&test_config()).unwrap();
+        // Create a corridor at x=5 to force straight-line path
+        {
+            let mut world = engine.world.borrow_mut();
+            for i in 0..world.tiles.terrain.len() {
+                world.tiles.terrain[i] = crate::tile::Terrain::Mountain;
+            }
+            for y in 0..10 {
+                let idx = world.tiles.idx(5, y);
+                world.tiles.terrain[idx] = crate::tile::Terrain::Grassland;
+            }
+        }
+        let uid = spawn_warrior(&engine, PlayerId(0), TileCoord { x: 5, y: 1 });
+        {
+            let mut world = engine.world.borrow_mut();
+            let idx = world.units.get(uid).unwrap();
+            world.units.movement[idx] = 9; // 3 game points
+            world.units.max_movement[idx] = 9;
+        }
+
+        // Move 3 tiles along y-axis corridor
+        let result = engine.submit_command(
+            PlayerId(0),
+            Command::MoveUnit {
+                unit_id: uid,
+                destination: TileCoord { x: 5, y: 4 },
+            },
+        );
+        assert!(result.is_ok());
+
+        let move_events: Vec<_> = result
+            .events
+            .iter()
+            .filter_map(|e| match e {
+                Event::UnitMoved {
+                    movement_left, to, ..
+                } => Some((*movement_left, *to)),
+                _ => None,
+            })
+            .collect();
+
+        assert_eq!(move_events.len(), 3);
+        // Step 1: (5,1) -> (5,2), cost 3, remaining 6
+        assert_eq!(move_events[0], (6, TileCoord { x: 5, y: 2 }));
+        // Step 2: (5,2) -> (5,3), cost 3, remaining 3
+        assert_eq!(move_events[1], (3, TileCoord { x: 5, y: 3 }));
+        // Step 3: (5,3) -> (5,4), cost 3, remaining 0
+        assert_eq!(move_events[2], (0, TileCoord { x: 5, y: 4 }));
+    }
+
+    #[test]
+    fn test_multitile_any_movement_remaining_enters_expensive_tile() {
+        // Civ3 rule: if unit has any movement > 0, it can enter any passable tile
+        // regardless of cost. Movement goes to 0 (clamped), unit stops.
+        let mut engine = Engine::new_game(&test_config()).unwrap();
+        // Set a hill at (4,3) — costs 6 internal units
+        {
+            let mut world = engine.world.borrow_mut();
+            let idx = world.tiles.idx(4, 3);
+            world.tiles.terrain[idx] = crate::tile::Terrain::Hill;
+        }
+        let uid = spawn_warrior(&engine, PlayerId(0), TileCoord { x: 3, y: 3 });
+        // Give unit 1 internal movement (1/3 of a game point) — less than hill cost (6)
+        {
+            let mut world = engine.world.borrow_mut();
+            let idx = world.units.get(uid).unwrap();
+            world.units.movement[idx] = 1;
+            world.units.max_movement[idx] = 3;
+        }
+
+        // Try to move onto the hill
+        let result = engine.submit_command(
+            PlayerId(0),
+            Command::MoveUnit {
+                unit_id: uid,
+                destination: TileCoord { x: 4, y: 3 },
+            },
+        );
+        assert!(
+            result.is_ok(),
+            "should succeed with any movement > 0: {:?}",
+            result.errors
+        );
+
+        match &result.events[0] {
+            Event::UnitMoved {
+                movement_left, to, ..
+            } => {
+                assert_eq!(*to, TileCoord { x: 4, y: 3 });
+                assert_eq!(*movement_left, 0); // clamped to 0 (1 - 6 < 0)
+            }
+            other => panic!("expected UnitMoved, got {:?}", other),
+        }
+
+        // Unit should be on the hill
+        let world = engine.world.borrow();
+        let idx = world.units.get(uid).unwrap();
+        assert_eq!(world.units.position[idx], TileCoord { x: 4, y: 3 });
+        assert_eq!(world.units.movement[idx], 0);
+    }
+
+    #[test]
+    fn test_multitile_fog_reveals_during_movement() {
+        // Unit moves across map. Should emit TilesRevealed events as new tiles come into view.
+        let config = GameConfig {
+            world: crate::world::WorldConfig {
+                width: 20,
+                height: 20,
+                wrap_x: false,
+                num_players: 2,
+                seed: 42,
+            },
+            mod_paths: vec!["base".to_string()],
+            units_per_player: vec![],
+            max_turns: None,
+        };
+        let mut engine = Engine::new_game(&config).unwrap();
+
+        // Spawn unit at (0,0) and set all terrain to grassland for predictability
+        {
+            let mut world = engine.world.borrow_mut();
+            for i in 0..world.tiles.terrain.len() {
+                world.tiles.terrain[i] = crate::tile::Terrain::Grassland;
+            }
+        }
+        let uid = spawn_warrior(&engine, PlayerId(0), TileCoord { x: 0, y: 0 });
+        // Initialize visibility from starting position
+        engine.update_visibility(PlayerId(0));
+
+        // Give plenty of movement
+        {
+            let mut world = engine.world.borrow_mut();
+            let idx = world.units.get(uid).unwrap();
+            world.units.movement[idx] = 30; // 10 game points
+            world.units.max_movement[idx] = 30;
+        }
+
+        // Move 5 tiles along y-axis
+        let result = engine.submit_command(
+            PlayerId(0),
+            Command::MoveUnit {
+                unit_id: uid,
+                destination: TileCoord { x: 0, y: 5 },
+            },
+        );
+        assert!(result.is_ok());
+
+        // Should have TilesRevealed events (as unit moves into previously unseen areas)
+        let reveal_events: Vec<_> = result
+            .events
+            .iter()
+            .filter(|e| matches!(e, Event::TilesRevealed { .. }))
+            .collect();
+        assert!(
+            !reveal_events.is_empty(),
+            "should have at least one TilesRevealed event when moving into unseen territory"
+        );
+
+        // Unit should be at destination
+        let world = engine.world.borrow();
+        let idx = world.units.get(uid).unwrap();
+        assert_eq!(world.units.position[idx], TileCoord { x: 0, y: 5 });
+
+        // Tiles around final position should be Visible
+        assert_eq!(
+            world.tiles.get_visibility(PlayerId(0), 0, 5),
+            crate::tile::Visibility::Visible
+        );
+        assert_eq!(
+            world.tiles.get_visibility(PlayerId(0), 1, 5),
+            crate::tile::Visibility::Visible
+        );
+
+        // Tiles around starting position should be Revealed (not Visible) since unit left
+        assert_eq!(
+            world.tiles.get_visibility(PlayerId(0), 0, 0),
+            crate::tile::Visibility::Revealed
         );
     }
 }

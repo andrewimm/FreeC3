@@ -89,7 +89,11 @@ fn test_full_lua_roundtrip() {
         .load("return Unit.get(warrior_id, 'movement')")
         .eval()
         .unwrap();
-    assert_eq!(movement, 1, "warrior movement should be 1");
+    // Movement is scaled: template.movement=1 → runtime = 1 * MOVEMENT_SCALE = 3
+    assert_eq!(
+        movement, 3,
+        "warrior movement should be 3 (1 * MOVEMENT_SCALE)"
+    );
 
     // ── From Lua: modify movement to 5 ──
     engine

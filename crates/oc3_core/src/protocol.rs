@@ -107,6 +107,10 @@ pub enum Event {
         new_owner: PlayerId,
         new_population: i32,
     },
+    TilesRevealed {
+        player: PlayerId,
+        tiles: Vec<TileCoord>,
+    },
     PlayerEliminated {
         player: PlayerId,
     },
@@ -473,6 +477,10 @@ mod tests {
                 old_owner: PlayerId(1),
                 new_owner: PlayerId(0),
                 new_population: 1,
+            },
+            Event::TilesRevealed {
+                player: PlayerId(0),
+                tiles: vec![TileCoord { x: 1, y: 1 }, TileCoord { x: 2, y: 2 }],
             },
             Event::PlayerEliminated {
                 player: PlayerId(1),

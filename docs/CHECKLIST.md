@@ -1492,13 +1492,506 @@ This is a living document. Each task has a checkbox, a short description, accept
 - [x] `cargo clippy --workspace -- -D warnings` clean
 - [x] At this point, the game has two major pillars: military (movement + combat) and economy (cities + production). It feels like a real (minimal) Civ game.
 
+---
+
+# Phase 7: Pathfinding and Multi-tile Movement
+
+**Phase goal:** Units pathfind across the map in a single command. A* runs in Rust, queries Lua for per-edge movement costs, and caches them per turn. Movement executes tile-by-tile, emitting events per step, with interrupts for enemy contact and zone of control. The AI uses pathfinding to navigate toward goals instead of random-walking to adjacent tiles.
+
+**Key design decisions:**
+- The `Command::MoveUnit` payload changes from `destination: TileCoord` (adjacent) to `destination: TileCoord` (any reachable tile). The engine pathfinds internally.
+- The engine emits one `UnitMoved` event per tile step. Clients animate each step. The headless client can skip to the end.
+- Movement can be interrupted mid-path. The engine returns all events up to the interrupt point plus an interrupt event. The unit stops where it is with remaining movement.
+- Zone of control (ZoC) is computed by the engine but the rules (which units project ZoC, which units are affected) are defined in Lua.
+
+### 7.1 — Movement cost cache
+- [ ] **Create `civ3_core/src/pathfinding.rs`**
+  - `MovementCostCache` struct:
+    - `costs: HashMap<(UnitTypeId, TileCoord), f32>` — cached cost to enter a tile for a given unit type
+    - `impassable` represented as `f32::INFINITY` or a sentinel value (e.g., `-1.0` mapped to infinity)
+    - `dirty: bool` — set true when terrain/roads change mid-turn (rare, but possible via Lua hooks)
+  - `MovementCostCache::new() -> Self`
+  - `MovementCostCache::invalidate()` — clears all cached values
+  - `MovementCostCache::get_or_compute(unit_type, to, compute_fn) -> f32`:
+    - Returns cached value if present
+    - Otherwise calls `compute_fn` (which fires the Lua hook), caches result, and returns it
+  - AC: Cache returns same value on repeated lookups. `invalidate()` forces recomputation.
+  - Commit: ___
+
+- [ ] **Design decision: cache key granularity**
+  - Cache by `(UnitTypeId, destination TileCoord)`, NOT by `(UnitId, from, to)`.
+  - Rationale: in Civ3, movement cost to enter a tile depends on the tile's terrain and the unit's type (land/sea/air), not on which specific tile you're coming from. The exception is river crossings (cost extra when crossing a river edge). For river support, the cache key may later need to include the edge direction, but for now terrain-only is correct.
+  - If a mod needs per-unit costs (e.g., a unit with a special ability that halves forest cost), it should use traits checked at pathfinding time, not per-unit cache entries. The cache is per unit *type*.
+  - AC: Document this decision in a comment at the top of `pathfinding.rs`.
+  - Commit: ___ (same as above)
+
+- [ ] **Test movement cost cache**
+  - Test: first lookup calls compute_fn, second lookup does not
+  - Test: after `invalidate()`, next lookup calls compute_fn again
+  - Test: different unit types have independent cache entries for the same tile
+  - AC: All pass
+  - Commit: ___
+
+### 7.2 — A* pathfinder
+- [ ] **Implement A* search in `pathfinding.rs`**
+  - `pub fn find_path(start, goal, unit_type, max_movement, cost_fn, neighbors_fn) -> Option<PathResult>`
+  - `PathResult` struct:
+    - `tiles: Vec<TileCoord>` — full path from start to goal, inclusive
+    - `costs: Vec<f32>` — cumulative movement cost at each step
+    - `total_cost: f32`
+  - Parameters:
+    - `start: TileCoord` — unit's current position
+    - `goal: TileCoord` — desired destination
+    - `unit_type: UnitTypeId` — for cost lookups
+    - `max_movement: f32` — unit's remaining movement this turn (path may extend beyond this for multi-turn planning, but execution stops when movement runs out)
+    - `cost_fn: impl Fn(UnitTypeId, TileCoord) -> f32` — returns cost to enter tile (INFINITY = impassable)
+    - `neighbors_fn: impl Fn(TileCoord) -> SmallVec<[TileCoord; 8]>` — tile adjacency
+  - Heuristic: Chebyshev distance (since diagonal movement costs same as cardinal in Civ3's square grid)
+  - Open set: use `BinaryHeap` with `Reverse` wrapper for min-heap (standard Rust A* pattern)
+  - Closed set: `HashSet<TileCoord>` or a visited array indexed by tile
+  - Tie-breaking: prefer shorter paths (fewer tiles) when cost is equal
+  - AC: Finds optimal path on a simple grid. Returns None if goal is unreachable.
+  - Commit: ___
+
+- [ ] **A* handles impassable tiles**
+  - If `cost_fn` returns INFINITY for a tile, A* does not expand through it
+  - Mountains and oceans are impassable for land units (defined in Lua, surfaced through cost_fn)
+  - AC: Path routes around mountains. Returns None if goal is entirely walled off by impassable tiles.
+  - Commit: ___
+
+- [ ] **A* handles map wrapping**
+  - The `neighbors_fn` already handles wrapping (delegates to `TileStore::neighbors`)
+  - The heuristic must also account for wrapping: shortest distance may be going "the other way" on a cylindrical map
+  - `chebyshev_distance_wrapping(a, b, map_width, wrap_x) -> u32`
+  - AC: On a 20-wide wrapping map, path from (1, 5) to (19, 5) goes left (distance 2) not right (distance 18)
+  - Commit: ___
+
+### 7.3 — Pathfinding tests (foundation)
+
+Testing pathfinding thoroughly is critical. These tests use hand-crafted maps with known optimal paths.
+
+- [ ] **Test helper: create test map with specific terrain layout**
+  - Write a helper function that takes an ASCII grid and returns a `TileStore`:
+    ```rust
+    fn map_from_ascii(grid: &str) -> TileStore
+    // Use the characters from display.rs: '.' = grassland, 'M' = mountain, etc.
+    // Convert them to a map, so that you can deterministically generate the terrain needed with ease
+    ```
+  - AC: Helper produces a TileStore with correct terrain at each position. Usable in all subsequent pathfinding tests.
+  - Commit: ___
+
+- [ ] **Test: straight line on flat terrain**
+  - 10x1 strip of grassland. Start (0,0), goal (9,0).
+  - Expected: path is [(0,0), (1,0), ..., (9,0)], total cost = 9
+  - AC: Path matches expected. Optimal.
+  - Commit: ___
+
+- [ ] **Test: path around obstacle**
+  - 5x5 map. Wall of mountains at column 2, rows 0–3. Gap at (2,4).
+    ```
+    ..M..
+    ..M..
+    ..M..
+    ..M..
+    .....
+    ```
+  - Start (0,0), goal (4,0).
+  - Expected: path goes down to row 4, through the gap, then up. Not through mountains.
+  - AC: Path avoids mountains. Cost is correct for the detour.
+  - Commit: ___
+
+- [ ] **Test: no path exists**
+  - 5x5 map. Goal tile completely surrounded by mountains.
+    ```
+    .MMM.
+    .M.M.
+    .MMM.
+    .....
+    ```
+  - Start (0,3), goal (2,1).
+  - Expected: `find_path` returns None.
+  - AC: Returns None, no panic, no infinite loop.
+  - Commit: ___
+
+- [ ] **Test: diagonal movement**
+  - 5x5 grassland. Start (0,0), goal (4,4).
+  - Expected: path uses diagonal moves. Length should be 4 steps (diagonal), not 8 (cardinal only).
+  - Verify total cost = 4 (each grassland costs 1).
+  - AC: Path is diagonal. Cost = 4.
+  - Commit: ___
+
+- [ ] **Test: path prefers roads**
+  - 5x1 strip. All grassland. Tiles (0,0)–(4,0). Road on row 1: tiles (0,1)–(4,1). Start (0,0), goal (4,0).
+  - With road cost = 0.33: optimal path goes (0,0) → (0,1) → (1,1) → (2,1) → (3,1) → (4,1) → (4,0) if detour cost is less than direct route.
+  - Actually, for a 5x1 strip this doesn't make sense. Use a wider map:
+    ```
+    .....
+    RRRRR   (road tiles)
+    .....
+    ```
+  - Start (0,0), goal (4,0). Direct: cost 4. Via road: 1 (down) + 4×0.33 (road) + 1 (up) = 3.33. Should prefer road.
+  - AC: Path goes via the road row. Total cost < 4.
+  - Commit: ___
+
+- [ ] **Test: wrapping map shortest path**
+  - 20x5 map, wrap_x = true. All grassland. Start (1, 2), goal (19, 2).
+  - Direct distance going right: 18. Wrapping left: 2.
+  - Expected: path wraps left: (1,2) → (0,2) → (19,2). Total cost = 2.
+  - AC: Path wraps. Cost = 2.
+  - Commit: ___
+
+- [ ] **Test: hill and forest costs**
+  - 3x3 map. Center tile is hill (cost 2). Grassland elsewhere.
+    ```
+    ...
+    .H.
+    ...
+    ```
+  - Start (0,0), goal (2,2). Two routes: through hill (cost 1+2+0 diagonal = hmm, need to think about this).
+  - Better test: 1x5 strip: `..H..` Start (0,0), goal (4,0). Cost = 1+1+2+1 = 5. Verify.
+  - AC: Path goes through hill with correct cost. No shortcut exists.
+  - Commit: ___
+
+### 7.4 — Integrate pathfinder with engine
+- [ ] **Change `Command::MoveUnit` semantics**
+  - The `destination` field now accepts any tile, not just adjacent tiles.
+  - Remove the adjacency validation from the movement command handler.
+  - New flow:
+    1. Validate: unit exists, player owns it, unit has movement > 0
+    2. Call `find_path(unit_position, destination, ...)` using the cost cache + Lua cost hook
+    3. If no path: return `MoveBlocked { reason: "no path" }`
+    4. Execute the path tile-by-tile (see 7.5)
+  - AC: `MoveUnit` to a non-adjacent tile now works. Adjacent moves still work (path of length 1).
+  - Commit: ___
+
+- [ ] **Wire cost_fn to Lua movement cost hook**
+  - The `cost_fn` passed to `find_path` should:
+    1. Check the `MovementCostCache`
+    2. On cache miss: fire `on_calculate_movement_cost` Lua hook
+    3. Cache and return the result
+  - The cache is invalidated at the start of each turn (roads might be built, terrain might change)
+  - AC: A* uses Lua-defined costs. Changing costs in Lua changes the path.
+  - Commit: ___
+
+- [ ] **Test: pathfinding uses Lua costs**
+  - Register a test hook that makes forest cost 10 (instead of the base mod's 2)
+  - Verify path avoids forest when a cheaper route exists
+  - AC: Test passes — pathfinder respects modded costs
+  - Commit: ___
+
+### 7.5 — Multi-tile move execution
+- [x] **Implement tile-by-tile path execution**
+  - `Engine::execute_movement(player, unit_id, path) -> Vec<Event>`:
+    - For each step in the path:
+      1. Compute cost to enter next tile (from cache)
+      2. If unit has enough movement: move unit, deduct cost, emit `UnitMoved` event
+      3. If unit does NOT have enough movement: stop. Emit `UnitMovePaused { unit_id, at, reason: "out of movement", remaining_path }` (optional: include remaining path so the client can resume next turn)
+      4. After each step: check for interrupts (see 7.6)
+      5. If interrupted: stop, emit interrupt event, return events so far
+    - Update fog of war after each tile step (unit may reveal new tiles as it moves)
+    - AC: Unit moves multiple tiles, one event per step, stops when movement runs out
+  - Commit: ___
+
+- [x] **Handle fractional movement costs**
+  - Civ3 rule: if a unit has ANY movement remaining (even 0.33), it can always move one more tile regardless of that tile's cost. This prevents units from getting "stuck" with fractional movement left. I think we have already implemented this, but validate all of the logic.
+  - Implement: on each step, if `remaining_movement > 0` (even a fraction), allow the move. Deduct the full cost (movement can go negative). Unit stops on the NEXT step if movement is ≤ 0.
+  - Store movement as `i32` representing thirds (movement 1 = 3, road cost = 1, hill cost = 6). This avoids floating point entirely. Document the convention.
+  - AC: Unit with 1/3 movement remaining can still enter a hill tile (cost 2). Movement goes to -5/3. Unit stops after that.
+  - Commit: ___
+
+- [x] **Test multi-tile movement**
+  - Test: unit with 2 movement on grassland moves 2 tiles then stops
+  - Test: unit with 1 movement moves onto road (cost 1/3), then another road (cost 1/3), then another road (cost 1/3) — total 3 road tiles for 1 movement point
+  - Test: events emitted per tile step, each with correct `movement_left`
+  - Test: unit stops mid-path when movement runs out, is at the correct intermediate tile
+  - Test: "any movement remaining" rule — unit with 1/3 movement enters a forest (cost 2). Succeeds. Movement goes negative. Stops.
+  - AC: All pass
+  - Commit: ___
+
+- [x] **Emit per-step fog of war reveals**
+  - After each tile step, recalculate visibility for the moving player
+  - Emit `Event::TilesRevealed { player, tiles: Vec<TileCoord> }` for any newly revealed tiles
+  - This is important for clients: the desktop client needs to know when to show new terrain as a unit scouts
+  - AC: Moving into unexplored area emits reveal events for each new batch of visible tiles
+  - Commit: ___
+
+- [x] **Test fog of war reveals during movement**
+  - Unit starts at (0,0) on a 20x20 map. All tiles unseen. Sight range 1.
+  - Move to (5,0). Should reveal tiles progressively as unit moves.
+  - Verify: tiles around (0,0) are Revealed (no longer Visible) after unit leaves. Tiles around (5,0) are Visible.
+  - Intermediate tiles along the path were briefly Visible, now Revealed.
+  - AC: Test passes. Reveal events emitted at each step.
+  - Commit: ___
+
+### 7.6 — Movement interrupts
+- [ ] **Define interrupt conditions**
+  - Movement can be interrupted by:
+    1. **Enemy unit spotted**: unit reveals a tile containing an enemy unit that was previously unseen. Stop before entering that tile.
+    2. **Zone of control entered** (see 7.7): unit would move from one ZoC tile to another ZoC tile (requires stopping).
+    3. **Unit destroyed mid-move**: if a triggered event (e.g., trap, landmine mod) kills the unit.
+  - `Event::MoveInterrupted { unit_id, at: TileCoord, reason: MoveInterruptReason, remaining_path: Vec<TileCoord> }`
+  - `MoveInterruptReason` enum: `EnemySpotted, ZoneOfControl, UnitDestroyed, Custom(String)`
+  - AC: Types compile and serialize
+  - Commit: ___
+
+- [ ] **Implement enemy-spotted interrupt**
+  - After each tile step, check newly revealed tiles for enemy units
+  - If an enemy unit is spotted and is on or adjacent to the next tile in the path: stop movement, emit `MoveInterrupted`
+  - The unit keeps its remaining movement — the player can choose to attack, retreat, or continue manually
+  - AC: Unit moving toward hidden enemy stops when it comes into sight range of the enemy
+  - Commit: ___
+
+- [ ] **Test enemy-spotted interrupt**
+  - Map: 10x1 grassland. Player 0 unit at (0,0) with 10 movement. Player 1 unit at (5,0), not visible to player 0.
+  - Player 0 issues `MoveUnit { destination: (9,0) }`.
+  - Unit should move to ~(3,0) or (4,0) (within sight range of enemy at (5,0)), then stop.
+  - Events: several `UnitMoved`, then `MoveInterrupted { reason: EnemySpotted }`.
+  - Unit still has movement remaining.
+  - AC: Unit stops before reaching the enemy. Events are correct.
+  - Commit: ___
+
+### 7.7 — Zone of control
+- [ ] **Implement ZoC calculation**
+  - `World::is_zoc_tile(player, coord) -> bool` — returns true if an enemy unit adjacent to this tile projects zone of control
+  - Which units project ZoC: fire `on_projects_zoc` hook. Base mod: all military units project ZoC. Civilian units (settlers, workers) do not.
+  - Which units are affected by ZoC: fire `on_affected_by_zoc` hook. Base mod: all land units are affected.
+  - Cache ZoC per player per turn (invalidate when units move or die)
+  - AC: Tiles adjacent to enemy military units are marked as ZoC
+  - Commit: ___
+
+- [ ] **Write `mods/base/zoc.lua`**
+  - Register `on_projects_zoc` hook:
+    - Return `true` for units with category "melee", "mounted", "ranged" etc.
+    - Return `false` for category "civilian"
+  - Register `on_affected_by_zoc` hook:
+    - Return `true` for all land units
+    - Return `false` for naval units, air units (future)
+  - AC: File loads. Warriors project ZoC. Settlers don't.
+  - Commit: ___
+
+- [ ] **Update `mods/base/mod.lua` to require zoc.lua**
+  - AC: ZoC hooks are active
+  - Commit: ___
+
+- [ ] **Implement ZoC movement rule**
+  - Civ3 ZoC rule: a unit that is in a ZoC tile and tries to move to another ZoC tile must stop (costs all remaining movement). Moving from a ZoC tile to a non-ZoC tile is fine. Moving from a non-ZoC tile into a ZoC tile is fine. It's specifically the ZoC-to-ZoC transition that is restricted.
+  - During path execution: after each step, if the unit is now in a ZoC tile AND the next step would also be a ZoC tile, interrupt the move.
+  - Set remaining movement to 0 (unit is "pinned").
+  - Fire `on_zoc_stop` hook so mods can override (e.g., mounted units that ignore ZoC).
+  - Emit `MoveInterrupted { reason: ZoneOfControl }`
+  - AC: Unit moving through enemy ZoC is forced to stop
+  - Commit: ___
+
+- [ ] **Test ZoC basics**
+  - Map setup:
+    ```
+    .....
+    ..E..    E = enemy warrior
+    .....
+    ```
+  - Tiles adjacent to E are ZoC tiles for the player.
+  - Test: player unit at (0,1) moves to (4,1). Path goes through ZoC. Unit should be interrupted at the first ZoC tile and not be able to continue through to another ZoC tile.
+  - AC: Unit stops in ZoC. Movement set to 0.
+  - Commit: ___
+
+- [ ] **Test ZoC does not block all movement**
+  - Unit in ZoC tile can move to a non-ZoC tile (retreating away from enemy).
+  - Unit can enter a ZoC tile from a non-ZoC tile (approaching enemy) without stopping — it only stops if the NEXT step would also be ZoC.
+  - AC: These cases work correctly.
+  - Commit: ___
+
+- [ ] **Test civilians don't project ZoC**
+  - Enemy settler adjacent to a tile — that tile is NOT ZoC.
+  - Player unit can move freely past enemy settler.
+  - AC: Test passes.
+  - Commit: ___
+
+- [ ] **Test ZoC with multiple enemies**
+  - Two enemy warriors creating overlapping ZoC. Verify tiles are correctly flagged.
+  - Unit trying to navigate between them gets stopped.
+  - AC: Test passes.
+  - Commit: ___
+
+### 7.8 — Pathfinder ZoC integration
+- [ ] **A* accounts for ZoC in pathfinding cost**
+  - During pathfinding, if moving from a ZoC tile to another ZoC tile, treat the cost as "remaining movement" (effectively the unit's entire movement budget for the turn). This makes A* prefer paths that avoid ZoC-to-ZoC transitions.
+  - Implementation: in the cost_fn wrapper passed to A*, add a large penalty for ZoC-to-ZoC edges. The penalty should be equal to the unit's max movement so the pathfinder correctly predicts that the unit will be stopped.
+  - AC: Pathfinder routes around ZoC when a non-ZoC path exists. When no non-ZoC path exists, it finds the shortest path through ZoC (accepting the stop).
+  - Commit: ___
+
+- [ ] **Test pathfinder avoids ZoC**
+  - Map:
+    ```
+    .......
+    ...E...    E = enemy warrior
+    .......
+    .......
+    ```
+  - Unit at (0,2) wants to reach (6,2). Direct path goes through ZoC of E. A longer path going via row 3 avoids ZoC entirely.
+  - With sufficient movement, pathfinder should prefer the ZoC-free detour.
+  - AC: Path avoids ZoC tiles adjacent to E.
+  - Commit: ___
+
+### 7.9 — Movement for different unit categories
+- [ ] **Naval unit movement restrictions**
+  - Naval units can only move on ocean/coast tiles. Land tiles are impassable.
+  - The base mod's `on_calculate_movement_cost` hook should check unit category:
+    - If category is "naval" and terrain is not ocean/coast: return impassable
+    - If category is not "naval" and terrain is ocean: return impassable (unless embarked — future feature)
+  - AC: Naval units pathfind only over water. Land units pathfind only over land.
+  - Commit: ___
+
+- [ ] **Update base mod movement costs for unit categories**
+  - Modify `mods/base/movement.lua`:
+    - Hook receives `ctx.unit_type` (or the unit type's category)
+    - Naval units: ocean=1, coast=1, all land=impassable
+    - Land units: ocean=impassable, coast=impassable, rest as before
+  - AC: Movement file loads. Costs vary by unit category.
+  - Commit: ___
+
+- [ ] **Test naval movement**
+  - Define a "galley" unit type in test: category="naval", movement=3
+  - Map with ocean and land. Galley pathfinds across ocean, cannot enter land.
+  - Warrior cannot enter ocean.
+  - AC: Both pass.
+  - Commit: ___
+
+### 7.10 — Movement-related trait hooks
+- [ ] **Implement "ignore_terrain_cost" trait**
+  - In `mods/base/movement.lua`, check for this trait in the movement cost hook:
+    - If unit has `ignore_terrain_cost` trait, all passable terrain costs 1 (flat rate)
+  - This is for scout/explorer type units.
+  - AC: Unit with `ignore_terrain_cost` treats forests and hills as cost 1.
+  - Commit: ___
+
+- [ ] **Test ignore_terrain_cost**
+  - Define a "scout" with the trait. Path through mixed terrain. All tiles cost 1.
+  - Compare: warrior takes longer path or runs out of movement sooner on same route.
+  - AC: Scout moves further on same movement budget across rough terrain.
+  - Commit: ___
+
+### 7.11 — Update AI to use pathfinding
+- [ ] **Refactor AI movement to use destination-based commands**
+  - Previously: AI picked a random adjacent tile. Now:
+    - AI identifies a **goal** (nearest unexplored tile, nearest enemy, city to attack, location to settle)
+    - AI issues `MoveUnit { destination: goal }` — engine pathfinds and moves as far as possible
+    - If interrupted (enemy spotted, ZoC), AI decides next action based on new situation
+  - AC: AI issues long-distance move commands. Units move multiple tiles per turn.
+  - Commit: ___
+
+- [ ] **AI goal selection logic**
+  - Priority-based goal selection for each unit:
+    1. **Settlers**: move toward best unoccupied city location (> 4 tiles from any city, prefer high-food terrain). Found city on arrival.
+    2. **Military units near enemy**: move toward nearest visible enemy unit or city. Attack when adjacent.
+    3. **Military units, no visible enemy**: move toward nearest unexplored tile (scouting).
+    4. **Garrison**: if city has fewer than 1 defender, nearest idle military unit should move toward it.
+  - Each goal translates to a `MoveUnit` command with a destination.
+  - AC: AI units move purposefully toward goals, not randomly.
+  - Commit: ___
+
+- [ ] **AI handles movement interrupts**
+  - If `MoveInterrupted { reason: EnemySpotted }` is returned:
+    - If unit can attack the spotted enemy: issue `AttackUnit` command
+    - Otherwise: skip this unit (wait for next turn)
+  - If `MoveInterrupted { reason: ZoneOfControl }`: unit is pinned, skip
+  - AC: AI responds to interrupts without panicking or entering infinite loops
+  - Commit: ___
+
+- [ ] **AI settler placement scoring**
+  - Simple heuristic for choosing where to found a city:
+    - Score each candidate tile: sum of food yields in the city radius
+    - Must be > 4 tiles from any existing city
+    - Must be on valid terrain (not ocean, not mountain)
+    - Settler moves toward the highest-scoring reachable tile
+  - AC: AI settlers found cities in reasonable locations (near food-rich terrain)
+  - Commit: ___
+
+### 7.12 — Performance validation
+- [ ] **Benchmark pathfinding on a realistic map**
+  - Generate an 80×80 map with mixed terrain (use the noise-based generator from Phase 5)
+  - Benchmark: 100 pathfinding calls from random start to random goal
+  - Target: median < 1ms per pathfinding call. Log results. If it exceeds this, note as `[PERF]` for future optimization.
+  - Use `std::time::Instant` for measurement (not a full benchmark harness yet, that's Phase 12)
+  - AC: Benchmark runs, results logged. Performance is acceptable for real-time play.
+  - Commit: ___
+
+- [ ] **Benchmark cost cache hit rate**
+  - During a 100-turn headless game, log: total cost lookups, cache hits, cache misses (Lua calls)
+  - Expect > 90% hit rate after the first few lookups per turn
+  - AC: Hit rate logged. If below 80%, investigate and document why.
+  - Commit: ___
+
+### 7.13 — Regression and integration tests
+- [ ] **Verify all Phase 0–6 tests still pass**
+  - The `Command::MoveUnit` semantics changed. Any existing tests that used single-tile movement should still work (a path of length 1 is a valid degenerate case).
+  - If any tests broke: fix them to match the new semantics, mark with `[REVISED]`.
+  - AC: `cargo test --workspace` passes.
+  - Commit: ___
+
+- [ ] **Integration test: full game with pathfinding**
+  - Run a 200-turn headless game with 2 AI players, 40×25 map, mixed terrain
+  - AI uses pathfinding to navigate, found cities, and attack
+  - Assert: no panics, no infinite loops, at least 1 city per player, at least 1 combat occurred
+  - AC: Test passes.
+  - Commit: ___
+
+- [ ] **Stress test: pathfinding edge cases**
+  - 100×100 map. Place a unit at (0,0) and request path to (99,99) with a labyrinth of mountains.
+  - Assert: pathfinder returns a path or None within reasonable time (< 100ms). Does not OOM.
+  - 10×10 map entirely mountains except start and goal: returns None.
+  - Goal tile is impassable: returns None.
+  - Start == goal: returns empty path or single-tile path, cost 0.
+  - AC: All edge cases handled. No panics.
+  - Commit: ___
+
+- [ ] **Deterministic replay with pathfinding**
+  - Play a game with multiple pathfinding calls across varied terrain
+  - Replay from command log
+  - Assert: all unit positions match exactly after replay
+  - AC: Test passes — pathfinding + movement execution is deterministic.
+  - Commit: ___
+
+### 7.14 — Update protocol documentation
+- [ ] **Document the new MoveUnit semantics**
+  - Add a comment block in `protocol.rs` explaining:
+    - `MoveUnit.destination` can be any tile (engine pathfinds internally)
+    - Engine returns one `UnitMoved` event per tile step
+    - Movement may be interrupted (enemy spotted, ZoC, destruction)
+    - `MoveInterrupted` event includes the remaining path for client UI (show "planned path" ghosted)
+    - Movement uses integer-thirds representation (document the convention: 3 = 1 full movement point)
+  - AC: Comments exist and are accurate.
+  - Commit: ___
+
+### Phase 7 Exit Criteria
+- [ ] All Phase 0–7 tests pass
+- [ ] A* pathfinder finds optimal paths, respecting terrain costs, impassable tiles, and map wrapping
+- [ ] Movement costs are defined in Lua and cached per turn
+- [ ] Multi-tile movement emits one event per tile step, with fog reveals
+- [ ] Movement is interrupted by enemy sighting and zone of control
+- [ ] ZoC rules are defined in Lua (which units project, which are affected)
+- [ ] Pathfinder accounts for ZoC in route planning
+- [ ] Naval and land units respect terrain restrictions
+- [ ] "ignore_terrain_cost" trait works (for scouts)
+- [ ] AI uses destination-based movement with goal selection
+- [ ] AI handles interrupts without infinite loops
+- [ ] Pathfinding performance < 1ms median on 80×80 map
+- [ ] All previous tests still pass (no regressions)
+- [ ] Deterministic replay works with pathfinding
+- [ ] `cargo clippy --workspace -- -D warnings` clean
+- [ ] Movement integer-thirds convention is documented
+
 ## Notes for Future Phases
 
-After Phase 6, the next priorities are:
-- **Phase 7**: Multi-tile pathfinding (A*)
-- **Phase 8**: Desktop rendering with wgpu
+After Phase 7, the next priorities are:
+- **Phase 8**: Desktop rendering with wgpu (just tiles and units)
+- **Phase 9**: Basic user input handling and UI
+- **Phase 10**: Allow user to move units via UI, showing the path and remaining movement
+- **Phase 11**: Allow rest of available actions in UI (found city, fortify, skip turn, etc.)
+- **Phase 12**: Render cities, borders
+- **Phase 13**: City screen (production queue, show worked tiles, etc.)
+- **Phase 14**: Tech tree and research
 
-These phases will be planned in the same checklist format once Phases 0–5 are complete and lessons are incorporated.
+These phases will be planned in the same checklist format once Phases 0–7 are complete and lessons are incorporated.
 
 ---
 

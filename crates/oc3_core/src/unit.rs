@@ -5,6 +5,14 @@ use crate::id::{GenId, UnitId};
 use crate::types::{PlayerId, TileCoord, UnitTypeId};
 use crate::unit_type::UnitType;
 
+/// Movement values are stored as integer-thirds internally.
+/// 1 movement point in game terms = 3 internal units.
+/// This avoids floating point entirely while supporting fractional costs:
+/// - Road cost = 1 (1/3 movement point)
+/// - Grassland/Plains/etc = 3 (1 movement point)
+/// - Hill/Forest/Jungle = 6 (2 movement points)
+pub const MOVEMENT_SCALE: i32 = 3;
+
 /// Structure-of-Arrays storage for all units in the game.
 ///
 /// Uses generational indices for safe handle reuse. Dead slots are tracked
@@ -75,14 +83,15 @@ impl UnitStore {
         position: TileCoord,
         template: &UnitType,
     ) -> UnitId {
+        let scaled_movement = template.movement * MOVEMENT_SCALE;
         let idx = if let Some(free_idx) = self.free_list.pop() {
             let i = free_idx as usize;
             self.alive[i] = true;
             self.unit_type[i] = unit_type_id;
             self.owner[i] = owner;
             self.position[i] = position;
-            self.movement[i] = template.movement;
-            self.max_movement[i] = template.movement;
+            self.movement[i] = scaled_movement;
+            self.max_movement[i] = scaled_movement;
             self.hp[i] = template.max_hp;
             self.max_hp[i] = template.max_hp;
             self.fortified[i] = false;
@@ -95,8 +104,8 @@ impl UnitStore {
             self.unit_type.push(unit_type_id);
             self.owner.push(owner);
             self.position.push(position);
-            self.movement.push(template.movement);
-            self.max_movement.push(template.movement);
+            self.movement.push(scaled_movement);
+            self.max_movement.push(scaled_movement);
             self.hp.push(template.max_hp);
             self.max_hp.push(template.max_hp);
             self.fortified.push(false);
@@ -207,8 +216,9 @@ mod tests {
         assert_eq!(store.unit_type[idx], UnitTypeId(0));
         assert_eq!(store.owner[idx], PlayerId(0));
         assert_eq!(store.position[idx], pos);
-        assert_eq!(store.movement[idx], 1);
-        assert_eq!(store.max_movement[idx], 1);
+        // Movement is scaled by MOVEMENT_SCALE (3): template.movement=1 → runtime=3
+        assert_eq!(store.movement[idx], 1 * MOVEMENT_SCALE);
+        assert_eq!(store.max_movement[idx], 1 * MOVEMENT_SCALE);
         assert_eq!(store.hp[idx], 3);
         assert_eq!(store.max_hp[idx], 3);
         assert!(!store.fortified[idx]);

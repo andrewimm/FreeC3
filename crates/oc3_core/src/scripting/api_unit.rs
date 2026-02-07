@@ -192,7 +192,8 @@ mod tests {
             .load("return Unit.get(test_uid, 'movement')")
             .eval()
             .unwrap();
-        assert_eq!(movement, 1);
+        // Movement is scaled: template.movement=1 → runtime = 1 * MOVEMENT_SCALE = 3
+        assert_eq!(movement, 3);
     }
 
     #[test]

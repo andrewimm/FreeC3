@@ -101,9 +101,10 @@ fn test_programmatic_game() {
     {
         let world = engine.world().borrow();
         let idx = world.units.get(p0_warrior).unwrap();
+        // Movement uses integer-thirds: 1 movement point = 3 internal units
         assert_eq!(
-            world.units.movement[idx], 1,
-            "movement should be reset to max_movement"
+            world.units.movement[idx], 3,
+            "movement should be reset to max_movement (1 * MOVEMENT_SCALE = 3)"
         );
         assert!(!world.units.has_moved[idx], "has_moved should be reset");
     }
