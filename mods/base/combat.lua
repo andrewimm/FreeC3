@@ -21,6 +21,14 @@ register_hook("on_pre_combat", function(ctx)
     return ctx
 end, 40)
 
+-- City defense bonus (priority 42, after terrain but before fortification)
+register_hook("on_pre_combat", function(ctx)
+    if ctx.defender_in_city then
+        ctx.defender_strength = ctx.defender_strength * 1.5
+    end
+    return ctx
+end, 42)
+
 -- Fortification defense bonus (priority 45, before resolution)
 register_hook("on_pre_combat", function(ctx)
     if ctx.defender_fortified then

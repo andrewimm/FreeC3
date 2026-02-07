@@ -211,6 +211,17 @@ pub fn format_event(event: &Event) -> String {
         } => {
             format!("Unit produced: {unit_type} at ({},{})", at.x, at.y)
         }
+        Event::CityCaptured {
+            city_id: _,
+            old_owner,
+            new_owner,
+            new_population,
+        } => {
+            format!(
+                "City captured by Player {} from Player {} (pop {})",
+                new_owner.0, old_owner.0, new_population
+            )
+        }
         Event::PlayerEliminated { player } => {
             format!("*** Player {} eliminated ***", player.0)
         }
@@ -558,6 +569,12 @@ mod tests {
                 unit_id: id1,
                 unit_type: "warrior".to_string(),
                 at: TileCoord { x: 5, y: 5 },
+            },
+            Event::CityCaptured {
+                city_id: id0,
+                old_owner: PlayerId(1),
+                new_owner: PlayerId(0),
+                new_population: 1,
             },
             Event::PlayerEliminated {
                 player: PlayerId(1),

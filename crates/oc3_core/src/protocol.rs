@@ -101,6 +101,12 @@ pub enum Event {
         unit_type: String,
         at: TileCoord,
     },
+    CityCaptured {
+        city_id: CityId,
+        old_owner: PlayerId,
+        new_owner: PlayerId,
+        new_population: i32,
+    },
     PlayerEliminated {
         player: PlayerId,
     },
@@ -446,6 +452,12 @@ mod tests {
                 unit_id: id1,
                 unit_type: "warrior".to_string(),
                 at: TileCoord { x: 5, y: 5 },
+            },
+            Event::CityCaptured {
+                city_id: id0,
+                old_owner: PlayerId(1),
+                new_owner: PlayerId(0),
+                new_population: 1,
             },
             Event::PlayerEliminated {
                 player: PlayerId(1),
