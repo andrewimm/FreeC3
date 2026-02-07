@@ -2,7 +2,8 @@ use rand::SeedableRng;
 use rand_chacha::ChaCha8Rng;
 use serde::{Deserialize, Serialize};
 
-use crate::protocol::{PlayerView, TileSnapshot, UnitSnapshot};
+use crate::city::CityStore;
+use crate::protocol::{CitySnapshot, PlayerView, TileSnapshot, UnitSnapshot};
 use crate::tile::{Terrain, TileStore, Visibility};
 use crate::types::PlayerId;
 use crate::unit::UnitStore;
@@ -31,6 +32,7 @@ pub struct Player {
 pub struct World {
     pub tiles: TileStore,
     pub units: UnitStore,
+    pub cities: CityStore,
     pub unit_types: UnitTypeRegistry,
     pub players: Vec<Player>,
     pub turn: u32,
@@ -110,11 +112,64 @@ impl World {
             });
         }
 
+        // Collect city data
+        let mut own_cities = Vec::new();
+        let mut known_cities = Vec::new();
+
+        for (cid, idx) in self.cities.iter_alive() {
+            let pos = self.cities.position[idx];
+            let city_owner = self.cities.owner[idx];
+
+            if city_owner == player {
+                // Own city: full detail
+                let producing_name = self.cities.producing[idx].as_ref().map(|item| match item {
+                    crate::city::ProductionItem::Unit { unit_type_id } => self
+                        .unit_types
+                        .get(*unit_type_id)
+                        .map(|ut| ut.name.clone())
+                        .unwrap_or_default(),
+                });
+                own_cities.push(CitySnapshot {
+                    id: cid,
+                    name: self.cities.name[idx].clone(),
+                    owner: city_owner,
+                    position: pos,
+                    population: self.cities.population[idx],
+                    food_stockpile: Some(self.cities.food_stockpile[idx]),
+                    food_per_turn: Some(self.cities.food_per_turn[idx]),
+                    shield_stockpile: Some(self.cities.shield_stockpile[idx]),
+                    shields_per_turn: Some(self.cities.shields_per_turn[idx]),
+                    commerce_per_turn: Some(self.cities.commerce_per_turn[idx]),
+                    producing: producing_name,
+                });
+            } else {
+                // Enemy city on visible tile: limited info
+                let vis = self.tiles.get_visibility(player, pos.x, pos.y);
+                if vis == Visibility::Visible || vis == Visibility::Revealed {
+                    known_cities.push(CitySnapshot {
+                        id: cid,
+                        name: self.cities.name[idx].clone(),
+                        owner: city_owner,
+                        position: pos,
+                        population: self.cities.population[idx],
+                        food_stockpile: None,
+                        food_per_turn: None,
+                        shield_stockpile: None,
+                        shields_per_turn: None,
+                        commerce_per_turn: None,
+                        producing: None,
+                    });
+                }
+            }
+        }
+
         PlayerView {
             player,
             turn: self.turn,
             visible_tiles,
             known_units,
+            own_cities,
+            known_cities,
         }
     }
 
@@ -138,6 +193,7 @@ impl World {
         World {
             tiles,
             units: UnitStore::new(),
+            cities: CityStore::new(),
             unit_types: UnitTypeRegistry::new(),
             players,
             turn: 1,
@@ -167,6 +223,7 @@ impl World {
                 config.num_players,
             ),
             units: UnitStore::new(),
+            cities: CityStore::new(),
             unit_types: UnitTypeRegistry::new(),
             players,
             turn: 1,

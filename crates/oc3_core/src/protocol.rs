@@ -179,6 +179,23 @@ pub struct UnitSnapshot {
     pub fortified: bool,
 }
 
+/// Snapshot of a city as seen by a player.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CitySnapshot {
+    pub id: CityId,
+    pub name: String,
+    pub owner: PlayerId,
+    pub position: TileCoord,
+    pub population: i32,
+    // Extended fields only present for the owning player
+    pub food_stockpile: Option<i32>,
+    pub food_per_turn: Option<i32>,
+    pub shield_stockpile: Option<i32>,
+    pub shields_per_turn: Option<i32>,
+    pub commerce_per_turn: Option<i32>,
+    pub producing: Option<String>,
+}
+
 /// The portion of the game state visible to a single player.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PlayerView {
@@ -186,6 +203,8 @@ pub struct PlayerView {
     pub turn: u32,
     pub visible_tiles: Vec<TileSnapshot>,
     pub known_units: Vec<UnitSnapshot>,
+    pub own_cities: Vec<CitySnapshot>,
+    pub known_cities: Vec<CitySnapshot>,
 }
 
 #[cfg(test)]
