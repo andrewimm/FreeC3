@@ -1,3 +1,4 @@
+use std::io::{self, BufRead};
 use std::panic;
 
 use clap::Parser;
@@ -45,6 +46,10 @@ struct Cli {
     #[arg(short, long)]
     quiet: bool,
 
+    /// Step through turn by turn, pressing Enter to advance
+    #[arg(long)]
+    step: bool,
+
     /// Run a batch of games sequentially
     #[arg(long)]
     batch: Option<u32>,
@@ -81,22 +86,33 @@ struct GameResult {
     seed: u64,
 }
 
+fn wait_for_enter() {
+    eprint!("[Press Enter to continue]");
+    let stdin = io::stdin();
+    let _ = stdin.lock().lines().next();
+}
+
 fn run_game(
     config: &GameConfig,
     agents: &mut [Box<dyn Agent>],
     verbose: bool,
     quiet: bool,
+    step: bool,
 ) -> GameResult {
     let mut engine = Engine::new_game(config).unwrap();
     let num_players = config.world.num_players as usize;
     let mut combats = 0u32;
+    let show = verbose || step;
 
-    if verbose {
+    if show {
         let view = engine.player_view(engine.current_player());
         println!(
             "{}",
             render_ascii(&view, config.world.width, config.world.height)
         );
+        if step {
+            wait_for_enter();
+        }
     }
 
     loop {
@@ -136,14 +152,14 @@ fn run_game(
                 combats += 1;
             }
 
-            if verbose {
+            if show {
                 for event in &result.events {
                     println!("{}", format_event(event));
                 }
             }
 
-            // Check if a turn started event came (for verbose display)
-            if verbose {
+            // Check if a turn started event came (for display)
+            if show {
                 for event in &result.events {
                     if matches!(event, Event::TurnStarted { .. }) {
                         let view = engine.player_view(engine.current_player());
@@ -151,6 +167,9 @@ fn run_game(
                             "{}",
                             render_ascii(&view, config.world.width, config.world.height)
                         );
+                        if step {
+                            wait_for_enter();
+                        }
                     }
                 }
             }
@@ -163,7 +182,7 @@ fn run_game(
             if commands_this_turn > 500 {
                 // Safety cap to prevent infinite loops
                 let result = engine.submit_command(current, Command::EndTurn);
-                if verbose {
+                if show {
                     for event in &result.events {
                         println!("{}", format_event(event));
                     }
@@ -174,6 +193,9 @@ fn run_game(
                                 "{}",
                                 render_ascii(&view, config.world.width, config.world.height)
                             );
+                            if step {
+                                wait_for_enter();
+                            }
                         }
                     }
                 }
@@ -181,7 +203,7 @@ fn run_game(
             }
         }
 
-        if !quiet && !verbose {
+        if !quiet && !show {
             // Default mode: brief per-turn summary
             if engine.current_player().0 == 0 || engine.is_game_over().is_some() {
                 // Print summary at the start of a new round
@@ -194,7 +216,7 @@ fn run_game(
                 .map(|p| count_units(&engine, PlayerId(p as u8)))
                 .collect();
 
-            if verbose || !quiet {
+            if show || !quiet {
                 println!("*** GAME OVER — Player {} wins! ***", winner.0);
             }
 
@@ -214,17 +236,22 @@ fn run_game_with_log(
     agents: &mut [Box<dyn Agent>],
     verbose: bool,
     quiet: bool,
+    step: bool,
 ) -> (GameResult, GameLog) {
     let mut engine = Engine::new_game(config).unwrap();
     let num_players = config.world.num_players as usize;
     let mut combats = 0u32;
+    let show = verbose || step;
 
-    if verbose {
+    if show {
         let view = engine.player_view(engine.current_player());
         println!(
             "{}",
             render_ascii(&view, config.world.width, config.world.height)
         );
+        if step {
+            wait_for_enter();
+        }
     }
 
     loop {
@@ -268,7 +295,7 @@ fn run_game_with_log(
                 combats += 1;
             }
 
-            if verbose {
+            if show {
                 for event in &result.events {
                     println!("{}", format_event(event));
                 }
@@ -279,6 +306,9 @@ fn run_game_with_log(
                             "{}",
                             render_ascii(&view, config.world.width, config.world.height)
                         );
+                        if step {
+                            wait_for_enter();
+                        }
                     }
                 }
             }
@@ -290,7 +320,7 @@ fn run_game_with_log(
             commands_this_turn += 1;
             if commands_this_turn > 500 {
                 let result = engine.submit_command(current, Command::EndTurn);
-                if verbose {
+                if show {
                     for event in &result.events {
                         println!("{}", format_event(event));
                     }
@@ -301,6 +331,9 @@ fn run_game_with_log(
                                 "{}",
                                 render_ascii(&view, config.world.width, config.world.height)
                             );
+                            if step {
+                                wait_for_enter();
+                            }
                         }
                     }
                 }
@@ -313,7 +346,7 @@ fn run_game_with_log(
                 .map(|p| count_units(&engine, PlayerId(p as u8)))
                 .collect();
 
-            if verbose || !quiet {
+            if show || !quiet {
                 println!("*** GAME OVER — Player {} wins! ***", winner.0);
             }
 
@@ -388,6 +421,7 @@ fn run_batch(cli: &Cli, count: u32) {
             max_turns: cli.max_turns,
             verbose: false,
             quiet: true,
+            step: false,
             batch: None,
             save_log: None,
             replay: None,
@@ -396,7 +430,7 @@ fn run_batch(cli: &Cli, count: u32) {
 
         let game_result = panic::catch_unwind(panic::AssertUnwindSafe(|| {
             let mut agents = make_agents(batch_cli.players, seed);
-            run_game(&config, &mut agents, false, true)
+            run_game(&config, &mut agents, false, true, false)
         }));
 
         match game_result {
@@ -525,7 +559,7 @@ fn main() {
     let mut agents = make_agents(cli.players, cli.seed);
 
     if cli.save_log.is_some() {
-        let (result, log) = run_game_with_log(&config, &mut agents, cli.verbose, cli.quiet);
+        let (result, log) = run_game_with_log(&config, &mut agents, cli.verbose, cli.quiet, cli.step);
         print_summary(&result);
 
         if let Some(ref path) = cli.save_log {
@@ -534,7 +568,7 @@ fn main() {
             println!("Game log saved to: {}", path);
         }
     } else {
-        let result = run_game(&config, &mut agents, cli.verbose, cli.quiet);
+        let result = run_game(&config, &mut agents, cli.verbose, cli.quiet, cli.step);
         print_summary(&result);
     }
 }
