@@ -144,8 +144,15 @@ pub fn format_event(event: &Event) -> String {
             city_id: _,
             at,
             name,
+            owner,
         } => {
-            format!("City \"{name}\" founded at ({},{})", at.x, at.y)
+            format!(
+                "City \"{name}\" founded at ({},{}) by Player {}",
+                at.x, at.y, owner.0
+            )
+        }
+        Event::UnitConsumed { unit_id: _, reason } => {
+            format!("Unit consumed: {reason}")
         }
         Event::CombatStarted {
             attacker: _,
@@ -250,6 +257,8 @@ mod tests {
             turn: 5,
             visible_tiles: tiles,
             known_units: units,
+            own_cities: Vec::new(),
+            known_cities: Vec::new(),
         }
     }
 
@@ -432,6 +441,7 @@ mod tests {
             },
             at: TileCoord { x: 5, y: 5 },
             name: "Rome".to_string(),
+            owner: PlayerId(0),
         };
         let s = format_event(&event);
         assert!(s.contains("Rome"));
@@ -468,6 +478,11 @@ mod tests {
                 city_id: id0,
                 at: TileCoord { x: 0, y: 0 },
                 name: "Test".to_string(),
+                owner: PlayerId(0),
+            },
+            Event::UnitConsumed {
+                unit_id: id0,
+                reason: "founded city".to_string(),
             },
             Event::CombatStarted {
                 attacker: id0,

@@ -248,6 +248,14 @@ impl Engine {
             if !world.units.fortified[idx] {
                 commands.push(AvailableCommand::Fortify { unit_id: uid });
             }
+
+            // FoundCity: if unit has found_city trait
+            let type_id = world.units.unit_type[idx];
+            if let Some(ut) = world.unit_types.get(type_id) {
+                if ut.traits.contains(&"found_city".to_string()) {
+                    commands.push(AvailableCommand::FoundCity { unit_id: uid });
+                }
+            }
         }
 
         // EndTurn is always available
@@ -279,8 +287,8 @@ impl Engine {
                 self.handle_attack_unit(player, attacker, defender)
             }
             Command::FortifyUnit { unit_id } => self.handle_fortify_unit(player, unit_id),
-            Command::FoundCity { .. } => {
-                CommandResult::err(GameError::Custom("not yet implemented".to_string()))
+            Command::FoundCity { settler_id, name } => {
+                self.handle_found_city(player, settler_id, name)
             }
         }
     }
@@ -507,6 +515,219 @@ impl Engine {
         self.fire_hook_simple("on_unit_fortified", &[("unit_id", unit_id_to_lua(unit_id))]);
 
         CommandResult::ok(Event::UnitFortified { unit_id })
+    }
+
+    fn handle_found_city(
+        &mut self,
+        player: PlayerId,
+        settler_id: crate::id::UnitId,
+        name: String,
+    ) -> CommandResult {
+        // Validate settler exists and player owns it
+        let (settler_pos, has_found_city_trait) = {
+            let world = self.world.borrow();
+            let idx = match world.units.get(settler_id) {
+                Some(i) => i,
+                None => return CommandResult::err(GameError::InvalidUnit),
+            };
+            if world.units.owner[idx] != player {
+                return CommandResult::err(GameError::InvalidUnit);
+            }
+            let type_id = world.units.unit_type[idx];
+            let has_trait = world
+                .unit_types
+                .get(type_id)
+                .map(|ut| ut.traits.contains(&"found_city".to_string()))
+                .unwrap_or(false);
+            (world.units.position[idx], has_trait)
+        };
+
+        // Validate unit has the found_city trait
+        if !has_found_city_trait {
+            return CommandResult::err(GameError::Custom(
+                "unit does not have the found_city trait".to_string(),
+            ));
+        }
+
+        // Validate no existing city on this tile
+        {
+            let world = self.world.borrow();
+            for (_, idx) in world.cities.iter_alive() {
+                if world.cities.position[idx] == settler_pos {
+                    return CommandResult::err(GameError::Custom(
+                        "a city already exists on this tile".to_string(),
+                    ));
+                }
+            }
+        }
+
+        // Fire on_can_found_city hook to let mods validate terrain and spacing
+        let can_found = self.check_can_found_city(settler_pos);
+        if let Some(reason) = can_found {
+            return CommandResult::err(GameError::Custom(reason));
+        }
+
+        // Found the city
+        let mut events = Vec::new();
+
+        let city_id = {
+            let mut world = self.world.borrow_mut();
+            let cid = world.cities.spawn(name.clone(), player, settler_pos);
+
+            // Set tile ownership for tiles within city radius
+            let radius_tiles = Self::city_radius_static(&world.tiles, settler_pos);
+            for tile_pos in &radius_tiles {
+                let tile_idx = world.tiles.idx(tile_pos.x, tile_pos.y);
+                world.tiles.owner[tile_idx] = Some(player);
+            }
+
+            // Destroy the settler (consumed)
+            world.units.destroy(settler_id);
+
+            cid
+        };
+
+        events.push(Event::CityFounded {
+            city_id,
+            at: settler_pos,
+            name,
+            owner: player,
+        });
+        events.push(Event::UnitConsumed {
+            unit_id: settler_id,
+            reason: "founded city".to_string(),
+        });
+
+        // Fire on_city_founded hook
+        let city_id_lua = (city_id.generation as i64) << 32 | city_id.index as i64;
+        self.fire_hook_simple(
+            "on_city_founded",
+            &[
+                ("city_id", city_id_lua),
+                ("player_id", player.0 as i64),
+                ("x", settler_pos.x as i64),
+                ("y", settler_pos.y as i64),
+            ],
+        );
+
+        // Recalculate fog of war (city provides visibility)
+        self.update_visibility(player);
+
+        CommandResult::with_events(events)
+    }
+
+    /// Checks if a city can be founded at the given position by firing the on_can_found_city hook.
+    /// Returns None if founding is allowed, or Some(reason) if blocked.
+    fn check_can_found_city(&self, pos: crate::types::TileCoord) -> Option<String> {
+        let terrain_str = {
+            let world = self.world.borrow();
+            let tile_idx = world.tiles.idx(pos.x, pos.y);
+            match world.tiles.terrain[tile_idx] {
+                crate::tile::Terrain::Grassland => "grassland",
+                crate::tile::Terrain::Plains => "plains",
+                crate::tile::Terrain::Desert => "desert",
+                crate::tile::Terrain::Tundra => "tundra",
+                crate::tile::Terrain::Ocean => "ocean",
+                crate::tile::Terrain::Coast => "coast",
+                crate::tile::Terrain::Mountain => "mountain",
+                crate::tile::Terrain::Hill => "hill",
+                crate::tile::Terrain::Forest => "forest",
+                crate::tile::Terrain::Jungle => "jungle",
+            }
+            .to_string()
+        };
+
+        // Build a list of existing city positions for the hook to check spacing
+        let city_positions: Vec<(i64, i64)> = {
+            let world = self.world.borrow();
+            world
+                .cities
+                .iter_alive()
+                .map(|(_, idx)| {
+                    let p = world.cities.position[idx];
+                    (p.x as i64, p.y as i64)
+                })
+                .collect()
+        };
+
+        let city_pos_lua = city_positions
+            .iter()
+            .map(|(x, y)| format!("{{x={x}, y={y}}}"))
+            .collect::<Vec<_>>()
+            .join(", ");
+
+        let code = format!(
+            r#"
+            local ctx = {{
+                x = {x},
+                y = {y},
+                terrain = "{terrain}",
+                blocked = false,
+                reason = "",
+                existing_cities = {{ {city_pos_lua} }}
+            }}
+            ctx = fire_hook("on_can_found_city", ctx)
+            return ctx
+            "#,
+            x = pos.x,
+            y = pos.y,
+            terrain = terrain_str,
+        );
+
+        match self.scripts.lua.load(&code).eval::<mlua::Table>() {
+            Ok(table) => {
+                if table.get::<bool>("blocked").unwrap_or(false) {
+                    Some(
+                        table
+                            .get::<String>("reason")
+                            .unwrap_or_else(|_| "cannot found city here".to_string()),
+                    )
+                } else {
+                    None
+                }
+            }
+            Err(_) => None, // No hook = allowed
+        }
+    }
+
+    /// Returns the tiles within a city's workable radius (Chebyshev distance 2, 21-tile "fat cross").
+    /// Static method that takes a TileStore reference.
+    // TODO: Refine to match actual Civ3 fat cross shape (exclude the 4 outermost corners)
+    fn city_radius_static(
+        tiles: &crate::tile::TileStore,
+        center: crate::types::TileCoord,
+    ) -> Vec<crate::types::TileCoord> {
+        let mut result = Vec::new();
+        let width = tiles.width as i64;
+        let height = tiles.height as i64;
+        let wrap_x = tiles.wrap_x;
+
+        for dy in -2i64..=2 {
+            for dx in -2i64..=2 {
+                // Skip the 4 outermost corners to get the 21-tile fat cross
+                if dx.abs() == 2 && dy.abs() == 2 {
+                    continue;
+                }
+                let ny = center.y as i64 + dy;
+                if ny < 0 || ny >= height {
+                    continue;
+                }
+                let nx = center.x as i64 + dx;
+                let actual_x = if wrap_x {
+                    nx.rem_euclid(width) as u32
+                } else {
+                    if nx < 0 || nx >= width {
+                        continue;
+                    }
+                    nx as u32
+                };
+                result.push(crate::types::TileCoord {
+                    x: actual_x,
+                    y: ny as u32,
+                });
+            }
+        }
+        result
     }
 
     fn handle_attack_unit(
@@ -2546,5 +2767,275 @@ mod tests {
         }
         assert!(game_over, "game should end when turn limit is reached");
         assert!(engine.is_game_over().is_some());
+    }
+
+    // ── City founding tests (Phase 6.3) ─────────────────────────────
+
+    fn spawn_settler(engine: &Engine, owner: PlayerId, pos: TileCoord) -> GenId {
+        let mut world = engine.world.borrow_mut();
+        let sid = world.unit_types.get_by_name("settler").unwrap().id;
+        let template = world.unit_types.get(sid).unwrap().clone();
+        world.units.spawn(sid, owner, pos, &template)
+    }
+
+    #[test]
+    fn test_found_city_settler_on_grassland() {
+        let mut engine = Engine::new_game(&test_config()).unwrap();
+        let settler_id = spawn_settler(&engine, PlayerId(0), TileCoord { x: 5, y: 5 });
+
+        let result = engine.submit_command(
+            PlayerId(0),
+            Command::FoundCity {
+                settler_id,
+                name: "Alexandria".to_string(),
+            },
+        );
+        assert!(result.is_ok(), "founding should succeed: {:?}", result.errors);
+
+        // Check events
+        let has_city_founded = result
+            .events
+            .iter()
+            .any(|e| matches!(e, Event::CityFounded { name, .. } if name == "Alexandria"));
+        let has_unit_consumed = result
+            .events
+            .iter()
+            .any(|e| matches!(e, Event::UnitConsumed { .. }));
+        assert!(has_city_founded, "should have CityFounded event");
+        assert!(has_unit_consumed, "should have UnitConsumed event");
+
+        // City exists
+        let world = engine.world.borrow();
+        assert_eq!(world.cities.count(), 1);
+        let (_, idx) = world.cities.iter_alive().next().unwrap();
+        assert_eq!(world.cities.name[idx], "Alexandria");
+        assert_eq!(world.cities.owner[idx], PlayerId(0));
+        assert_eq!(world.cities.position[idx], TileCoord { x: 5, y: 5 });
+        assert_eq!(world.cities.population[idx], 1);
+
+        // Settler is consumed
+        assert!(!world.units.is_alive(settler_id));
+    }
+
+    #[test]
+    fn test_found_city_on_ocean_blocked() {
+        let mut engine = Engine::new_game(&test_config()).unwrap();
+        {
+            let mut world = engine.world.borrow_mut();
+            let idx = world.tiles.idx(5, 5);
+            world.tiles.terrain[idx] = crate::tile::Terrain::Ocean;
+        }
+        let settler_id = spawn_settler(&engine, PlayerId(0), TileCoord { x: 5, y: 5 });
+
+        let result = engine.submit_command(
+            PlayerId(0),
+            Command::FoundCity {
+                settler_id,
+                name: "Atlantis".to_string(),
+            },
+        );
+        assert!(!result.is_ok());
+        assert!(result.errors[0]
+            .to_string()
+            .contains("ocean"));
+    }
+
+    #[test]
+    fn test_found_city_on_mountain_blocked() {
+        let mut engine = Engine::new_game(&test_config()).unwrap();
+        {
+            let mut world = engine.world.borrow_mut();
+            let idx = world.tiles.idx(5, 5);
+            world.tiles.terrain[idx] = crate::tile::Terrain::Mountain;
+        }
+        let settler_id = spawn_settler(&engine, PlayerId(0), TileCoord { x: 5, y: 5 });
+
+        let result = engine.submit_command(
+            PlayerId(0),
+            Command::FoundCity {
+                settler_id,
+                name: "Olympus".to_string(),
+            },
+        );
+        assert!(!result.is_ok());
+        assert!(result.errors[0]
+            .to_string()
+            .contains("mountain"));
+    }
+
+    #[test]
+    fn test_found_city_too_close_to_existing_blocked() {
+        let mut engine = Engine::new_game(&test_config()).unwrap();
+        // Found first city
+        let settler1 = spawn_settler(&engine, PlayerId(0), TileCoord { x: 5, y: 5 });
+        let result = engine.submit_command(
+            PlayerId(0),
+            Command::FoundCity {
+                settler_id: settler1,
+                name: "Rome".to_string(),
+            },
+        );
+        assert!(result.is_ok());
+
+        // Try to found another city within 2 tiles
+        let settler2 = spawn_settler(&engine, PlayerId(0), TileCoord { x: 6, y: 5 });
+        let result = engine.submit_command(
+            PlayerId(0),
+            Command::FoundCity {
+                settler_id: settler2,
+                name: "Naples".to_string(),
+            },
+        );
+        assert!(!result.is_ok());
+        assert!(result.errors[0]
+            .to_string()
+            .contains("too close"));
+    }
+
+    #[test]
+    fn test_found_city_warrior_cannot_found() {
+        let mut engine = Engine::new_game(&test_config()).unwrap();
+        let warrior_id = spawn_warrior(&engine, PlayerId(0), TileCoord { x: 5, y: 5 });
+
+        let result = engine.submit_command(
+            PlayerId(0),
+            Command::FoundCity {
+                settler_id: warrior_id,
+                name: "Rome".to_string(),
+            },
+        );
+        assert!(!result.is_ok());
+        assert!(result.errors[0]
+            .to_string()
+            .contains("found_city"));
+    }
+
+    #[test]
+    fn test_found_city_sets_tile_ownership() {
+        let mut engine = Engine::new_game(&test_config()).unwrap();
+        let settler_id = spawn_settler(&engine, PlayerId(0), TileCoord { x: 5, y: 5 });
+
+        engine.submit_command(
+            PlayerId(0),
+            Command::FoundCity {
+                settler_id,
+                name: "Rome".to_string(),
+            },
+        );
+
+        let world = engine.world.borrow();
+        // City center should be owned
+        let center_idx = world.tiles.idx(5, 5);
+        assert_eq!(world.tiles.owner[center_idx], Some(PlayerId(0)));
+        // Adjacent tiles should be owned
+        let adj_idx = world.tiles.idx(5, 6);
+        assert_eq!(world.tiles.owner[adj_idx], Some(PlayerId(0)));
+    }
+
+    #[test]
+    fn test_found_city_appears_in_own_player_view() {
+        let mut engine = Engine::new_game(&test_config()).unwrap();
+        let settler_id = spawn_settler(&engine, PlayerId(0), TileCoord { x: 5, y: 5 });
+
+        engine.submit_command(
+            PlayerId(0),
+            Command::FoundCity {
+                settler_id,
+                name: "Rome".to_string(),
+            },
+        );
+
+        let view = engine.player_view(PlayerId(0));
+        assert_eq!(view.own_cities.len(), 1);
+        assert_eq!(view.own_cities[0].name, "Rome");
+        assert_eq!(view.own_cities[0].population, 1);
+        assert!(view.own_cities[0].food_stockpile.is_some());
+    }
+
+    #[test]
+    fn test_found_city_appears_in_enemy_known_cities() {
+        let mut engine = Engine::new_game(&test_config()).unwrap();
+        let settler_id = spawn_settler(&engine, PlayerId(0), TileCoord { x: 5, y: 5 });
+
+        // Make the tile visible to player 1
+        {
+            let mut world = engine.world.borrow_mut();
+            world
+                .tiles
+                .set_visibility(PlayerId(1), 5, 5, crate::tile::Visibility::Visible);
+        }
+
+        engine.submit_command(
+            PlayerId(0),
+            Command::FoundCity {
+                settler_id,
+                name: "Rome".to_string(),
+            },
+        );
+
+        let view = engine.player_view(PlayerId(1));
+        assert_eq!(view.known_cities.len(), 1);
+        assert_eq!(view.known_cities[0].name, "Rome");
+        assert!(
+            view.known_cities[0].food_stockpile.is_none(),
+            "enemy should not see food details"
+        );
+    }
+
+    // ── City radius tests (Phase 6.4) ───────────────────────────────
+
+    #[test]
+    fn test_city_radius_center_of_map() {
+        let config = test_config();
+        let engine = Engine::new_game(&config).unwrap();
+        let world = engine.world.borrow();
+        let radius = Engine::city_radius_static(&world.tiles, TileCoord { x: 5, y: 5 });
+        // 5x5 minus 4 corners = 21
+        assert_eq!(radius.len(), 21, "city radius should be 21 tiles");
+    }
+
+    #[test]
+    fn test_city_radius_corner_non_wrapping() {
+        let config = GameConfig {
+            world: WorldConfig {
+                width: 10,
+                height: 10,
+                wrap_x: false,
+                num_players: 2,
+                seed: 42,
+            },
+            mod_paths: vec!["base".to_string()],
+            units_per_player: vec![],
+            max_turns: None,
+        };
+        let engine = Engine::new_game(&config).unwrap();
+        let world = engine.world.borrow();
+        let radius = Engine::city_radius_static(&world.tiles, TileCoord { x: 0, y: 0 });
+        // Only tiles in positive quadrant + center row/column within range
+        assert!(
+            radius.len() < 21,
+            "corner city should have fewer than 21 radius tiles, got {}",
+            radius.len()
+        );
+        assert!(
+            radius.len() >= 6,
+            "corner city should have at least 6 radius tiles, got {}",
+            radius.len()
+        );
+    }
+
+    #[test]
+    fn test_city_radius_wrapping_map_edge() {
+        let config = test_config(); // wrap_x = true
+        let engine = Engine::new_game(&config).unwrap();
+        let world = engine.world.borrow();
+        let radius = Engine::city_radius_static(&world.tiles, TileCoord { x: 0, y: 5 });
+        // Should wrap and still get 21 tiles
+        assert_eq!(radius.len(), 21, "wrapping map should still get full radius");
+        // Should include tiles at x=9 (wrapped from x=-1) and x=8 (wrapped from x=-2)
+        assert!(
+            radius.iter().any(|t| t.x == 9),
+            "should wrap to x=9"
+        );
     }
 }

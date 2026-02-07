@@ -49,6 +49,11 @@ pub enum Event {
         city_id: CityId,
         at: TileCoord,
         name: String,
+        owner: PlayerId,
+    },
+    UnitConsumed {
+        unit_id: UnitId,
+        reason: String,
     },
     CombatStarted {
         attacker: UnitId,
@@ -149,6 +154,9 @@ pub enum AvailableCommand {
         targets: Vec<UnitId>,
     },
     Fortify {
+        unit_id: UnitId,
+    },
+    FoundCity {
         unit_id: UnitId,
     },
     EndTurn,
@@ -361,6 +369,11 @@ mod tests {
                 city_id: id0,
                 at: TileCoord { x: 5, y: 5 },
                 name: "Rome".to_string(),
+                owner: PlayerId(0),
+            },
+            Event::UnitConsumed {
+                unit_id: id0,
+                reason: "founded city".to_string(),
             },
             Event::CombatStarted {
                 attacker: id0,
