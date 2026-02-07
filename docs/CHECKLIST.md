@@ -857,15 +857,210 @@ This is a living document. Each task has a checkbox, a short description, accept
 
 ---
 
+## Phase 5: Headless AI Runner
+
+**Goal:** A runnable binary that plays a complete game — two AI players moving, exploring, and fighting on a generated map. No panics across a large number of randomized games.
+
+### 5.1 — Game configuration and setup
+
+- [x] **Extend `GameConfig` with full game setup parameters**
+  - Added `units_per_player: Vec<String>` and `max_turns: Option<u32>` to existing `GameConfig`
+  - AC: `GameConfig` compiles with all fields, serializes round-trip
+  - Commit: 33fac79
+
+- [x] **Implement `Engine::new_game(config)` full setup flow**
+  - Generates map, computes starting positions, spawns units, inits fog, fires on_game_start
+  - AC: `Engine::new_game()` returns an engine with units spawned and fog initialized
+  - Commit: 33fac79
+
+- [x] **Test game setup**
+  - Tests for unit counts, valid positions, fog initialization
+  - AC: Test passes
+  - Commit: 33fac79
+
+### 5.2 — Noise dependency and terrain utilities
+
+- [x] **Add `noise` crate to `oc3_core/Cargo.toml`**
+  - `noise = "0.9"` for Perlin noise-based terrain generation
+  - AC: `cargo check -p oc3_core` succeeds
+  - Commit: 33fac79
+
+- [x] **Create `oc3_core/src/mapgen.rs` module**
+  - Module with `generate_map()` and `compute_starting_positions()`
+  - AC: Module exists, compiles
+  - Commit: 33fac79
+
+### 5.3 — Map generation: terrain
+
+- [x] **Implement elevation-based terrain assignment**
+  - Perlin noise for elevation with continent shapes, latitude biomes, forest/jungle overlay
+  - AC: Generated map has a mix of terrain types
+  - Commit: 041b839
+
+- [x] **Write map generation tests**
+  - Tests for dimensions, determinism, ocean/land ratios, terrain variety, mountains
+  - AC: All pass
+  - Commit: 041b839
+
+### 5.4 — Starting position placement
+
+- [x] **Implement `compute_starting_positions()`**
+  - Distance constraints with relaxation, prefers grassland/plains, Chebyshev distance with wrap
+  - AC: Returns valid spread-out positions on land
+  - Commit: 33fac79
+
+- [x] **Test starting positions**
+  - Tests for land tiles, separation, mostly-ocean maps, determinism
+  - AC: All pass
+  - Commit: 041b839
+
+### 5.5 — Available commands query
+
+- [x] **Implement `Engine::available_commands(player) -> Vec<AvailableCommand>`**
+  - Move, Attack, Fortify, EndTurn variants with proper filtering
+  - AC: Returns sensible commands
+  - Commit: 888449c
+
+- [x] **Test available commands**
+  - Tests for no movement, ocean surrounded, adjacent enemy, already fortified, other player
+  - AC: All pass
+  - Commit: 888449c
+
+### 5.6 — Player elimination and game end
+
+- [x] **Add PlayerEliminated and GameOver events, implement elimination check**
+  - check_elimination() after unit destruction, skip eliminated in turn cycle
+  - AC: Elimination and game over work correctly
+  - Commit: 272aac4
+
+- [x] **Test elimination**
+  - Tests for last unit killed, multiple units, skipped turns
+  - AC: All pass
+  - Commit: 272aac4
+
+### 5.7 — Turn limit as a game-over condition
+
+- [x] **Add `max_turns: Option<u32>` to Engine**
+  - player_with_most_units() as tiebreaker
+  - AC: Games reach max turns and end cleanly
+  - Commit: c690d13
+
+- [x] **Test turn limit**
+  - AC: Test passes
+  - Commit: c690d13
+
+### 5.8 — AI agent module
+
+- [x] **Create `oc3_core/src/ai/mod.rs` with Agent trait and SimpleAgent**
+  - Exploration, combat (attack weakest), and self-preservation (flee/fortify when wounded)
+  - AC: Module compiles, trait is public
+  - Commit: 0c02aa5
+
+- [x] **Test AI produces valid commands, explores, and attacks**
+  - AC: All pass
+  - Commit: 0c02aa5
+
+### 5.9 — ASCII map renderer
+
+- [x] **Create `oc3_core/src/display.rs` with `render_ascii()`**
+  - Terrain symbols, ANSI colors, unit overlay, unit legend
+  - AC: Function returns a multi-line string representing the map
+  - Commit: 26e222f
+
+- [x] **Test ASCII renderer**
+  - Tests for header, terrain, unit legend, dimensions
+  - AC: All pass
+  - Commit: 26e222f
+
+### 5.10 — Event logger
+
+- [x] **Create `format_event()` in `display.rs`**
+  - Human-readable one-line descriptions for all Event variants
+  - AC: All event variants produce readable output
+  - Commit: 26e222f
+
+- [x] **Test event formatting**
+  - Tests for each event variant
+  - AC: All pass
+  - Commit: 26e222f
+
+### 5.11 — Headless runner binary
+
+- [x] **Add CLI argument parsing to `oc3_headless` with clap**
+  - Arguments: --seed, --width, --height, --players, --max-turns, -v, -q, --batch, --save-log, --replay
+  - AC: `--help` prints usage
+  - Commit: 1824d3a
+
+- [x] **Implement the main game loop with AI agents**
+  - SimpleAgent per player, inner loop per turn, safety cap at 500 commands
+  - AC: `cargo run -p oc3_headless` runs a complete game
+  - Commit: 1824d3a
+
+- [x] **Add verbose output, game summary, batch mode, save/replay**
+  - Verbose shows ASCII map and events; summary shows winner, turns, combats, seed
+  - Batch mode with catch_unwind; save-log and replay flags
+  - AC: All modes work correctly
+  - Commit: 1824d3a
+
+### 5.12 — Stress testing infrastructure
+
+- [x] **Create `oc3_core/tests/stress.rs`**
+  - `stress_100_games()` — 100 games with seeds 0–99, 30x20 map, max 200 turns
+  - `stress_1000_games()` — 1000 games with seeds 0–999
+  - Both marked `#[ignore]`
+  - AC: All games complete without panic
+  - Commit: 8490661
+
+- [x] **No panics found** — 100-game and 1000-game stress tests pass cleanly
+  - Commit: 8490661
+
+### 5.13 — Headless batch runner for mass stress testing
+
+- [x] **Batch mode with catch_unwind implemented in 5.11**
+  - `--batch <count>` runs games sequentially with per-game results and aggregate stats
+  - Panics caught and failed seeds reported
+  - AC: `cargo run -p oc3_headless -- --batch 100 --seed 0` runs and prints summary
+  - Commit: 1824d3a
+
+- [x] **Run 10,000 games**
+  - `cargo run --release -p oc3_headless -- --batch 10000 --seed 0 --max-turns 200`
+  - AC: 10,000 games with 0 panics
+  - Commit: 8490661
+
+### 5.14 — Deterministic replay validation
+
+- [x] **Save-log and replay implemented in 5.11**
+  - `--save-log <path>` and `--replay <path>` flags
+  - AC: Save and replay work correctly
+  - Commit: 1824d3a
+
+- [x] **Test replay determinism in stress test**
+  - `stress_replay_determinism()` — 10 games with save/replay/compare
+  - AC: All 10 replay checks pass
+  - Commit: 8490661
+
+### Phase 5 Exit Criteria
+
+- [x] `cargo test --workspace` passes with all Phase 0–5 tests
+- [x] `cargo test --ignored -p oc3_core stress` passes (100+ games, 0 panics)
+- [x] `cargo run -p oc3_headless -- --seed 42` runs a complete game with AI players and prints a result
+- [x] `cargo run -p oc3_headless -- --batch 10000 --seed 0` completes with 0 panics
+- [x] Maps are generated with varied terrain (ocean, land, mountains, forests)
+- [x] AI players explore, fight, and the game ends via elimination or turn limit
+- [x] Verbose mode shows readable ASCII map and event log
+- [x] Replay produces identical results to the original game
+- [x] `cargo clippy --workspace -- -D warnings` clean
+
+---
+
 ## Notes for Future Phases
 
-After Phase 4, the next priorities are:
-- **Phase 5**: Headless AI runner — connect all the above into a running binary with a dumb AI
+After Phase 5, the next priorities are:
 - **Phase 6**: Cities and production — second major game system
 - **Phase 7**: Multi-tile pathfinding (A*)
 - **Phase 8**: Desktop rendering with wgpu
 
-These phases will be planned in the same checklist format once Phases 0–4 are complete and lessons are incorporated.
+These phases will be planned in the same checklist format once Phases 0–5 are complete and lessons are incorporated.
 
 ---
 
