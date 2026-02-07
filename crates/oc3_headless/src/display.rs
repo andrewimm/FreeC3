@@ -1,8 +1,8 @@
 use std::collections::HashMap;
 use std::fmt::Write;
 
-use crate::protocol::{Event, PlayerView, UnitSnapshot};
-use crate::tile::{Terrain, Visibility};
+use oc3_core::protocol::{Event, PlayerView, UnitSnapshot};
+use oc3_core::tile::{Terrain, Visibility};
 
 /// ANSI color codes for player units.
 const PLAYER_COLORS: [&str; 8] = [
@@ -183,9 +183,9 @@ pub fn format_event(event: &Event) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::id::GenId;
-    use crate::protocol::TileSnapshot;
-    use crate::types::{PlayerId, TileCoord};
+    use oc3_core::id::GenId;
+    use oc3_core::protocol::TileSnapshot;
+    use oc3_core::types::{PlayerId, TileCoord};
 
     fn make_view() -> PlayerView {
         // 5x3 map with a mix of terrain
@@ -264,7 +264,6 @@ mod tests {
     fn test_render_ascii_contains_terrain() {
         let view = make_view();
         let rendered = render_ascii(&view, 5, 3);
-        // Should contain terrain chars (some may be overridden by units)
         assert!(rendered.contains('~') || rendered.contains('.') || rendered.contains('F'));
     }
 
@@ -283,9 +282,7 @@ mod tests {
     fn test_render_ascii_correct_dimensions() {
         let view = make_view();
         let rendered = render_ascii(&view, 5, 3);
-        // Count non-header, non-legend lines that form the map grid
         let lines: Vec<&str> = rendered.lines().collect();
-        // Should have at least header + blank + 3 map rows = 5 lines
         assert!(lines.len() >= 5);
     }
 
@@ -443,7 +440,6 @@ mod tests {
 
     #[test]
     fn test_format_all_event_variants_covered() {
-        // Ensure every event variant produces a non-empty string
         let id0 = GenId {
             index: 0,
             generation: 0,
@@ -501,7 +497,11 @@ mod tests {
         ];
         for event in &events {
             let s = format_event(event);
-            assert!(!s.is_empty(), "format_event should produce non-empty string for {:?}", event);
+            assert!(
+                !s.is_empty(),
+                "format_event should produce non-empty string for {:?}",
+                event
+            );
         }
     }
 }

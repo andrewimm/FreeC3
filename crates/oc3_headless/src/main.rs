@@ -4,9 +4,12 @@ use clap::Parser;
 use rand::SeedableRng;
 use rand_chacha::ChaCha8Rng;
 
+mod display;
+
 use oc3_core::ai::{Agent, SimpleAgent};
-use oc3_core::display::{format_event, render_ascii};
 use oc3_core::engine::{Engine, GameConfig, GameLog};
+
+use display::{format_event, render_ascii};
 use oc3_core::protocol::{Command, Event};
 use oc3_core::types::PlayerId;
 use oc3_core::world::WorldConfig;
