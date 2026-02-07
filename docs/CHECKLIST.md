@@ -1476,21 +1476,21 @@ This is a living document. Each task has a checkbox, a short description, accept
   - Commit: ___
 
 ### Phase 6 Exit Criteria
-- [ ] All Phase 0–6 tests pass
-- [ ] Settlers found cities. The settler is consumed.
-- [ ] Cities work tiles based on population. Tile yields are defined in Lua.
-- [ ] Cities grow from food surplus. Growth thresholds defined in Lua.
-- [ ] Cities produce units from shield accumulation. Production rules in Lua.
-- [ ] City defense bonus works (+50% for units in city)
-- [ ] City capture transfers ownership and reduces population
-- [ ] Cities provide visibility (fog of war)
-- [ ] Two adjacent cities don't double-work overlapping tiles
-- [ ] AI founds cities, sets production, and builds units
-- [ ] Headless game runs 200+ turns with city mechanics, no panics
-- [ ] Deterministic replay preserves city state exactly
-- [ ] Save/load round-trip preserves all city and tile ownership data
-- [ ] `cargo clippy --workspace -- -D warnings` clean
-- [ ] At this point, the game has two major pillars: military (movement + combat) and economy (cities + production). It feels like a real (minimal) Civ game.
+- [x] All Phase 0–6 tests pass
+- [x] Settlers found cities. The settler is consumed.
+- [x] Cities work tiles based on population. Tile yields are defined in Lua.
+- [x] Cities grow from food surplus. Growth thresholds defined in Lua.
+- [x] Cities produce units from shield accumulation. Production rules in Lua.
+- [x] City defense bonus works (+50% for units in city)
+- [x] City capture transfers ownership and reduces population
+- [x] Cities provide visibility (fog of war)
+- [x] Two adjacent cities don't double-work overlapping tiles
+- [x] AI founds cities, sets production, and builds units
+- [x] Headless game runs 200+ turns with city mechanics, no panics
+- [x] Deterministic replay preserves city state exactly
+- [x] Save/load round-trip preserves all city and tile ownership data
+- [x] `cargo clippy --workspace -- -D warnings` clean
+- [x] At this point, the game has two major pillars: military (movement + combat) and economy (cities + production). It feels like a real (minimal) Civ game.
 
 ## Notes for Future Phases
 
