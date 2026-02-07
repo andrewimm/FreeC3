@@ -105,7 +105,13 @@ impl DesktopApp {
             })
             .collect();
 
-        let camera = Camera::new(MAP_WIDTH as f32, MAP_HEIGHT as f32, 1280.0, 720.0);
+        let camera = Camera::new(
+            MAP_WIDTH as f32,
+            MAP_HEIGHT as f32,
+            1280.0,
+            720.0,
+            config.world.wrap_x,
+        );
 
         self.game_state = Some(GameState {
             engine,
@@ -324,6 +330,54 @@ fn compute_border_mask(tile: &TileSnapshot, all_tiles: &[TileSnapshot], map_widt
     mask
 }
 
+/// Duplicate tile instances at each wrap offset for seamless x-axis wrapping.
+fn apply_wrap_tile(instances: &[TileInstance], offsets: &[f32]) -> Vec<TileInstance> {
+    if offsets.len() == 1 {
+        return instances.to_vec();
+    }
+    let mut out = Vec::with_capacity(instances.len() * offsets.len());
+    for offset in offsets {
+        for inst in instances {
+            let mut copy = *inst;
+            copy.position[0] += offset;
+            out.push(copy);
+        }
+    }
+    out
+}
+
+/// Duplicate unit instances at each wrap offset.
+fn apply_wrap_unit(instances: &[UnitInstance], offsets: &[f32]) -> Vec<UnitInstance> {
+    if offsets.len() == 1 {
+        return instances.to_vec();
+    }
+    let mut out = Vec::with_capacity(instances.len() * offsets.len());
+    for offset in offsets {
+        for inst in instances {
+            let mut copy = *inst;
+            copy.position[0] += offset;
+            out.push(copy);
+        }
+    }
+    out
+}
+
+/// Duplicate city instances at each wrap offset.
+fn apply_wrap_city(instances: &[CityInstance], offsets: &[f32]) -> Vec<CityInstance> {
+    if offsets.len() == 1 {
+        return instances.to_vec();
+    }
+    let mut out = Vec::with_capacity(instances.len() * offsets.len());
+    for offset in offsets {
+        for inst in instances {
+            let mut copy = *inst;
+            copy.position[0] += offset;
+            out.push(copy);
+        }
+    }
+    out
+}
+
 impl ApplicationHandler for DesktopApp {
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
         if self.render_state.is_some() {
@@ -527,9 +581,14 @@ impl DesktopApp {
         // Build instance data from game state (no &mut self needed)
         let flash_tiles = game.animations.combat_flash_tiles();
         let view = game.cached_view.as_ref().unwrap();
-        let tile_instances = build_tile_instances(view, &flash_tiles);
-        let unit_instances = build_unit_instances(view, &game.animations);
-        let city_instances = build_city_instances(view);
+        let wrap_offsets = game.camera.wrap_offsets();
+        let tile_instances =
+            apply_wrap_tile(&build_tile_instances(view, &flash_tiles), &wrap_offsets);
+        let unit_instances = apply_wrap_unit(
+            &build_unit_instances(view, &game.animations),
+            &wrap_offsets,
+        );
+        let city_instances = apply_wrap_city(&build_city_instances(view), &wrap_offsets);
 
         // Extract values we need for text/title before borrowing render_state
         let camera_uniform = game.camera.to_uniform();
@@ -544,12 +603,16 @@ impl DesktopApp {
         let camera_zoom = game.camera.zoom;
         let gold = view.gold;
 
-        // Collect city info for text overlay
+        // Collect city info for text overlay (duplicated at wrap offsets)
         let city_info: Vec<(f32, f32, i32)> = view
             .own_cities
             .iter()
             .chain(view.known_cities.iter())
-            .map(|c| (c.position.x as f32, c.position.y as f32, c.population))
+            .flat_map(|c| {
+                wrap_offsets
+                    .iter()
+                    .map(move |off| (c.position.x as f32 + off, c.position.y as f32, c.population))
+            })
             .collect();
 
         let rs = match &mut self.render_state {

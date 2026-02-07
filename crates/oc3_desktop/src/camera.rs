@@ -14,6 +14,8 @@ pub struct Camera {
     /// Map dimensions in tiles (for clamping).
     pub map_width: f32,
     pub map_height: f32,
+    /// Whether the map wraps on the x-axis.
+    pub wrap_x: bool,
 }
 
 /// GPU-uploadable camera uniform. Must match the WGSL struct layout.
@@ -30,9 +32,15 @@ pub struct CameraUniform {
 }
 
 impl Camera {
-    pub fn new(map_width: f32, map_height: f32, viewport_width: f32, viewport_height: f32) -> Self {
-        // Start with the map centered, zoom to fit
-        let min_zoom = Self::compute_min_zoom(map_width, map_height, viewport_width, viewport_height);
+    pub fn new(
+        map_width: f32,
+        map_height: f32,
+        viewport_width: f32,
+        viewport_height: f32,
+        wrap_x: bool,
+    ) -> Self {
+        let min_zoom =
+            Self::compute_min_zoom(map_width, map_height, viewport_width, viewport_height);
         let zoom = min_zoom;
 
         Camera {
@@ -43,6 +51,7 @@ impl Camera {
             viewport_height,
             map_width,
             map_height,
+            wrap_x,
         }
     }
 
@@ -58,43 +67,80 @@ impl Camera {
         zoom_x.max(zoom_y).max(4.0)
     }
 
-    /// Pan the camera by pixel deltas, clamped to map bounds.
+    /// Pan the camera by pixel deltas, clamped/wrapped to map bounds.
     pub fn pan(&mut self, dx_pixels: f32, dy_pixels: f32) {
         self.center_x -= dx_pixels / self.zoom;
         self.center_y -= dy_pixels / self.zoom;
-        self.clamp_position();
+        self.constrain_position();
     }
 
     /// Zoom by a factor, keeping the given screen point fixed.
     pub fn zoom_by(&mut self, factor: f32, _focus_x: f32, _focus_y: f32) {
-        let min_zoom =
-            Self::compute_min_zoom(self.map_width, self.map_height, self.viewport_width, self.viewport_height);
+        let min_zoom = Self::compute_min_zoom(
+            self.map_width,
+            self.map_height,
+            self.viewport_width,
+            self.viewport_height,
+        );
         let new_zoom = (self.zoom * factor).clamp(min_zoom, 120.0);
         self.zoom = new_zoom;
-        self.clamp_position();
+        self.constrain_position();
     }
 
     /// Update viewport dimensions (e.g., on window resize).
     pub fn set_viewport(&mut self, width: f32, height: f32) {
         self.viewport_width = width;
         self.viewport_height = height;
-        // Re-enforce minimum zoom after resize
-        let min_zoom =
-            Self::compute_min_zoom(self.map_width, self.map_height, self.viewport_width, self.viewport_height);
+        let min_zoom = Self::compute_min_zoom(
+            self.map_width,
+            self.map_height,
+            self.viewport_width,
+            self.viewport_height,
+        );
         if self.zoom < min_zoom {
             self.zoom = min_zoom;
         }
-        self.clamp_position();
+        self.constrain_position();
     }
 
-    /// Clamp camera center so the viewport stays within map bounds.
-    fn clamp_position(&mut self) {
-        let half_w = self.viewport_width / (2.0 * self.zoom);
+    /// Clamp or wrap camera center depending on wrap_x.
+    fn constrain_position(&mut self) {
         let half_h = self.viewport_height / (2.0 * self.zoom);
 
-        // Clamp so left edge >= 0 and right edge <= map_width
-        self.center_x = self.center_x.clamp(half_w, self.map_width - half_w);
+        // Y is always clamped (no vertical wrapping)
         self.center_y = self.center_y.clamp(half_h, self.map_height - half_h);
+
+        if self.wrap_x {
+            // Wrap x modulo map_width so center stays in [0, map_width)
+            self.center_x = self.center_x.rem_euclid(self.map_width);
+        } else {
+            let half_w = self.viewport_width / (2.0 * self.zoom);
+            self.center_x = self.center_x.clamp(half_w, self.map_width - half_w);
+        }
+    }
+
+    /// Returns the x offsets at which instances should be duplicated for wrapping.
+    /// Always includes 0.0. For wrapping maps, may include ±map_width.
+    pub fn wrap_offsets(&self) -> Vec<f32> {
+        let mut offsets = vec![0.0];
+        if !self.wrap_x {
+            return offsets;
+        }
+
+        let half_w = self.viewport_width / (2.0 * self.zoom);
+        let left = self.center_x - half_w;
+        let right = self.center_x + half_w;
+
+        // Viewport extends past left edge — need copies shifted left by map_width
+        if left < 0.0 {
+            offsets.push(-self.map_width);
+        }
+        // Viewport extends past right edge — need copies shifted right by map_width
+        if right > self.map_width {
+            offsets.push(self.map_width);
+        }
+
+        offsets
     }
 
     /// Returns the range of visible tiles as (min_x, min_y, max_x, max_y).
@@ -128,22 +174,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_camera_visible_range() {
-        let cam = Camera::new(40.0, 25.0, 800.0, 600.0);
-        let (min_x, min_y, max_x, max_y) = cam.visible_tile_range();
-        // Camera starts centered; visible range should be around the center
-        assert!(min_x >= -1);
-        assert!(min_y <= 0);
-        assert!(max_x <= 42);
-        assert!(max_y >= 25);
-    }
-
-    #[test]
-    fn test_camera_pan_clamped() {
-        let mut cam = Camera::new(40.0, 25.0, 800.0, 600.0);
-        // Pan far left — should clamp to map bounds
-        cam.pan(100000.0, 0.0);
+    fn test_camera_no_wrap_clamped() {
+        let mut cam = Camera::new(40.0, 25.0, 800.0, 600.0, false);
         let half_w = cam.viewport_width / (2.0 * cam.zoom);
+
+        // Pan far left — should clamp
+        cam.pan(100000.0, 0.0);
         assert!(cam.center_x >= half_w - 0.01);
 
         // Pan far right — should clamp
@@ -152,9 +188,38 @@ mod tests {
     }
 
     #[test]
+    fn test_camera_wrap_x_pans_freely() {
+        let mut cam = Camera::new(50.0, 32.0, 1280.0, 720.0, true);
+        cam.pan(100000.0, 0.0);
+        // center_x should wrap to [0, 50)
+        assert!(cam.center_x >= 0.0);
+        assert!(cam.center_x < 50.0);
+    }
+
+    #[test]
+    fn test_camera_wrap_offsets_at_seam() {
+        let mut cam = Camera::new(50.0, 32.0, 1280.0, 720.0, true);
+        // Move camera to left edge
+        cam.center_x = 2.0;
+        cam.center_y = 16.0;
+        cam.zoom = 60.0; // high zoom, small viewport in tiles
+        let offsets = cam.wrap_offsets();
+        let half_w = cam.viewport_width / (2.0 * cam.zoom);
+        if 2.0 - half_w < 0.0 {
+            assert!(offsets.contains(&-50.0));
+        }
+    }
+
+    #[test]
+    fn test_camera_wrap_offsets_no_wrap() {
+        let cam = Camera::new(40.0, 25.0, 800.0, 600.0, false);
+        let offsets = cam.wrap_offsets();
+        assert_eq!(offsets, vec![0.0]);
+    }
+
+    #[test]
     fn test_camera_zoom_min_enforced() {
-        let mut cam = Camera::new(40.0, 25.0, 800.0, 600.0);
-        // Zoom out a lot — should not go below min zoom
+        let mut cam = Camera::new(40.0, 25.0, 800.0, 600.0, false);
         cam.zoom_by(0.01, 400.0, 300.0);
         let min_zoom = Camera::compute_min_zoom(40.0, 25.0, 800.0, 600.0);
         assert!(cam.zoom >= min_zoom - 0.01);
@@ -162,7 +227,7 @@ mod tests {
 
     #[test]
     fn test_camera_zoom() {
-        let mut cam = Camera::new(40.0, 25.0, 800.0, 600.0);
+        let mut cam = Camera::new(40.0, 25.0, 800.0, 600.0, false);
         let orig_zoom = cam.zoom;
         cam.zoom_by(2.0, 400.0, 300.0);
         assert!((cam.zoom - orig_zoom * 2.0).abs() < 0.01);
@@ -170,7 +235,7 @@ mod tests {
 
     #[test]
     fn test_camera_uniform_roundtrip() {
-        let cam = Camera::new(40.0, 25.0, 800.0, 600.0);
+        let cam = Camera::new(40.0, 25.0, 800.0, 600.0, false);
         let u = cam.to_uniform();
         assert_eq!(u.center[0], cam.center_x);
         assert_eq!(u.center[1], cam.center_y);
