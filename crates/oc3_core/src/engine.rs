@@ -57,6 +57,7 @@ impl Engine {
         crate::scripting::api_unit::register(&scripts.lua)?;
         crate::scripting::api_tile::register(&scripts.lua)?;
         crate::scripting::api_engine::register(&scripts.lua)?;
+        crate::scripting::api_city::register(&scripts.lua)?;
 
         // Load mods
         for mod_path in &config.mod_paths {

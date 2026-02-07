@@ -1344,36 +1344,36 @@ This is a living document. Each task has a checkbox, a short description, accept
   - Commit: 69546df
 
 ### 6.9 — City visibility
-- [ ] **Cities provide visibility**
+- [x] **Cities provide visibility**
   - A city provides sight range to its owner (sight range 2, like a unit on a hill)
   - When a city is founded, recalculate visibility for the owner
   - Cities are always visible — they don't need to "move" to update fog of war, but they do need to be included in the visibility source list
   - AC: Founding a city reveals tiles around it
-  - Commit: ___
+  - Commit: 06474ee
 
-- [ ] **Refactor visibility calculation to support multiple source types**
+- [x] **Refactor visibility calculation to support multiple source types**
   - Currently visibility is computed from unit positions. Generalize:
     - Visibility sources: units (sight range from unit type or default) + cities (sight range 2)
     - `World::recalculate_visibility(player)` iterates all sources for that player
   - AC: Visibility is the union of all unit sight ranges and all city sight ranges. Existing unit visibility tests still pass.
-  - Commit: ___
+  - Commit: 06474ee
 
-- [ ] **Test city visibility**
+- [x] **Test city visibility**
   - Test: founding a city makes tiles within range 2 visible
   - Test: destroying all units near a city — city still provides visibility
   - Test: city visibility combines with unit visibility correctly
   - AC: All pass
-  - Commit: ___
+  - Commit: 06474ee
 
 ### 6.10 — City in combat (basic)
-- [ ] **Cities as defensive positions**
+- [x] **Cities as defensive positions**
   - Units in a city tile get a defense bonus. Register `on_pre_combat` hook in base mod:
     - If defender is on a city tile, apply +50% defense bonus (Civ3 standard for a city without walls)
   - Fire `on_city_tile_defense` hook so mods can add building-based bonuses later (walls, etc.)
   - AC: Defending in a city gives +50% defense
-  - Commit: ___
+  - Commit: fd92eb1
 
-- [ ] **City capture**
+- [x] **City capture**
   - When all defending units on a city tile are destroyed and an enemy unit moves in:
     - Fire `on_city_captured` hook with `{city_id, old_owner, new_owner, capturing_unit}`
     - Default behavior (base mod): transfer city ownership, population reduced by 1 (minimum 1)
@@ -1381,19 +1381,19 @@ This is a living document. Each task has a checkbox, a short description, accept
   - Emit `Event::CityCaptured { city_id, old_owner, new_owner }` or `Event::CityRazed { city_id, position }`
   - Recalculate tile ownership, fog of war for both players
   - AC: Attacking into undefended city transfers ownership. Population drops by 1.
-  - Commit: ___
+  - Commit: fd92eb1
 
-- [ ] **Test city defense and capture**
+- [x] **Test city defense and capture**
   - Test: warrior defending in city has higher effective defense than on open grassland
   - Test: enemy warrior defeats city defender and captures city — city changes owner, population reduced
   - Test: capturing player can see tiles in city radius
   - Test: old owner loses visibility from that city
   - Test: city capture events are correct and include both old and new owner
   - AC: All pass
-  - Commit: ___
+  - Commit: fd92eb1
 
 ### 6.11 — City names
-- [ ] **Write `mods/base/city_names.lua`**
+- [x] **Write `mods/base/city_names.lua`**
   - Define per-civilization city name lists (at minimum for a "default" civ):
     ```lua
     CITY_NAMES = {
@@ -1405,12 +1405,12 @@ This is a living document. Each task has a checkbox, a short description, accept
   - AC: File loads. Calling `CityNames.next("default")` returns sequential names.
   - Commit: ___
 
-- [ ] **Update `mods/base/mod.lua` to require city_names.lua**
+- [x] **Update `mods/base/mod.lua` to require city_names.lua**
   - AC: City names are available
   - Commit: ___
 
 ### 6.12 — Lua API: City access
-- [ ] **Create `oc3_core/src/scripting/api_city.rs`**
+- [x] **Create `oc3_core/src/scripting/api_city.rs`**
   - `City.get(city_id, attr)` — read: name, owner, x, y, population, food_stockpile, shields_per_turn, producing, etc.
   - `City.set(city_id, attr, value)` — write mutable fields
   - `City.get_worked_tiles(city_id)` — returns array of {x, y} tables
@@ -1420,7 +1420,7 @@ This is a living document. Each task has a checkbox, a short description, accept
   - Depends on: 6.1
   - Commit: ___
 
-- [ ] **Test City Lua API**
+- [x] **Test City Lua API**
   - Found a city from Rust, read its population from Lua — returns 1
   - Set population from Lua to 5, verify from Rust
   - `City.cities_for_player` returns correct cities
