@@ -5,8 +5,36 @@ use crate::tile::{Terrain, Visibility};
 use crate::types::{ImprovementId, PlayerId, TileCoord};
 
 /// A command submitted by a player to the engine.
+///
+/// ## MoveUnit semantics
+///
+/// `MoveUnit { destination }` can target any tile on the map — the engine
+/// pathfinds internally using A* with terrain costs from Lua hooks. The unit
+/// moves tile-by-tile along the shortest path until one of:
+///
+/// - Movement points are exhausted (unit stops, remaining path lost).
+/// - An enemy is spotted in newly revealed tiles → `MoveInterrupted { reason: EnemySpotted }`.
+/// - The unit enters a ZoC-to-ZoC transition → `MoveInterrupted { reason: ZoneOfControl }`,
+///   movement set to 0.
+/// - The destination is reached → final `UnitMoved` event.
+///
+/// One `UnitMoved` event is emitted per tile step, with the current
+/// `movement_left` after each step. Fog-of-war is updated after each step;
+/// newly revealed tiles are emitted as `TilesRevealed` events.
+///
+/// If the destination is unreachable (no path exists), `MoveBlocked` is returned.
+///
+/// ## Movement cost convention (integer-thirds)
+///
+/// Movement uses integer-thirds representation: 1 full movement point = 3
+/// internal units. Terrain costs from Lua: road = 1, grassland/plains = 3,
+/// hill/forest/jungle = 6. A warrior with 1 movement point has 3 internal
+/// units and can traverse one grassland tile (cost 3) or use the "any
+/// movement" rule to enter a hill (cost 6) if it has any movement > 0.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum Command {
+    /// Move a unit to any reachable tile. Engine pathfinds and executes
+    /// tile-by-tile. See module-level docs for full semantics.
     MoveUnit {
         unit_id: UnitId,
         destination: TileCoord,
@@ -111,6 +139,10 @@ pub enum Event {
         player: PlayerId,
         tiles: Vec<TileCoord>,
     },
+    /// Movement was interrupted before reaching the destination.
+    /// The unit stopped at `at` and `remaining_path` contains the tiles
+    /// it would have traversed. Clients can use `remaining_path` to display
+    /// a ghosted "planned path" on the UI.
     MoveInterrupted {
         unit_id: UnitId,
         at: TileCoord,

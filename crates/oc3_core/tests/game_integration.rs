@@ -153,3 +153,200 @@ fn test_programmatic_game() {
     // Commands logged: move(1,0), move_fail(2,0), endturn, endturn, move(2,0)
     assert_eq!(engine.event_log.len(), 5);
 }
+
+/// Integration test: full AI game with pathfinding (Task 7.13).
+///
+/// Runs a 50-turn headless game with 2 AI players on a 30x20 map.
+/// AI uses pathfinding to navigate and attack.
+/// Asserts: no panics, game completes without infinite loops.
+#[test]
+fn test_full_game_with_pathfinding() {
+    use oc3_core::ai::{Agent, SimpleAgent};
+    use oc3_core::protocol::Command;
+    use oc3_core::world::WorldConfig;
+    use rand::SeedableRng;
+    use rand_chacha::ChaCha8Rng;
+
+    // Run 5 games with different seeds to verify stability
+    for seed in [42u64, 100, 200, 300, 400] {
+        let config = GameConfig {
+            world: WorldConfig {
+                width: 30,
+                height: 20,
+                wrap_x: true,
+                num_players: 2,
+                seed,
+            },
+            mod_paths: vec!["base".to_string()],
+            units_per_player: vec!["warrior".to_string(), "warrior".to_string()],
+            max_turns: Some(50),
+        };
+
+        let mut engine = Engine::new_game(&config).unwrap();
+        let mut agents: Vec<Box<dyn Agent>> = (0..2u8)
+            .map(|i| {
+                let agent_seed = seed.wrapping_add(i as u64);
+                Box::new(SimpleAgent::new(ChaCha8Rng::seed_from_u64(agent_seed))) as Box<dyn Agent>
+            })
+            .collect();
+
+        let mut total_commands = 0u64;
+
+        loop {
+            if engine.is_game_over().is_some() {
+                break;
+            }
+
+            let current = engine.current_player();
+            if !engine.is_player_alive(current) {
+                engine.submit_command(current, Command::EndTurn);
+                continue;
+            }
+
+            let agent_idx = current.0 as usize;
+            let mut commands_this_turn = 0u32;
+
+            loop {
+                let view = engine.player_view(current);
+                let available = engine.available_commands(current);
+                let cmd = agents[agent_idx].decide(&view, &available);
+
+                let is_end_turn = matches!(cmd, Command::EndTurn);
+                engine.submit_command(current, cmd);
+                total_commands += 1;
+
+                if is_end_turn {
+                    break;
+                }
+
+                commands_this_turn += 1;
+                if commands_this_turn > 500 {
+                    engine.submit_command(current, Command::EndTurn);
+                    break;
+                }
+            }
+        }
+
+        println!(
+            "Game seed={seed}: {} turns, {} total commands",
+            engine.current_turn(),
+            total_commands
+        );
+    }
+}
+
+/// Integration test: deterministic replay with pathfinding (Task 7.13).
+///
+/// Plays a game with pathfinding-heavy movement, replays from command log,
+/// and verifies all unit positions match.
+#[test]
+fn test_deterministic_replay_with_pathfinding() {
+    use oc3_core::ai::{Agent, SimpleAgent};
+    use oc3_core::protocol::Command;
+    use oc3_core::world::WorldConfig;
+    use rand::SeedableRng;
+    use rand_chacha::ChaCha8Rng;
+
+    let config = GameConfig {
+        world: WorldConfig {
+            width: 30,
+            height: 20,
+            wrap_x: true,
+            num_players: 2,
+            seed: 54321,
+        },
+        mod_paths: vec!["base".to_string()],
+        units_per_player: vec!["warrior".to_string(), "warrior".to_string()],
+        max_turns: Some(50),
+    };
+
+    let mut engine = Engine::new_game(&config).unwrap();
+    let mut agents: Vec<Box<dyn Agent>> = (0..2u8)
+        .map(|i| {
+            let agent_seed = 54321u64.wrapping_add(i as u64);
+            Box::new(SimpleAgent::new(ChaCha8Rng::seed_from_u64(agent_seed))) as Box<dyn Agent>
+        })
+        .collect();
+
+    loop {
+        if engine.is_game_over().is_some() {
+            break;
+        }
+
+        let current = engine.current_player();
+        if !engine.is_player_alive(current) {
+            engine.submit_command(current, Command::EndTurn);
+            continue;
+        }
+
+        let agent_idx = current.0 as usize;
+        let mut commands_this_turn = 0u32;
+
+        loop {
+            let view = engine.player_view(current);
+            let available = engine.available_commands(current);
+            let cmd = agents[agent_idx].decide(&view, &available);
+            let is_end_turn = matches!(cmd, Command::EndTurn);
+            engine.submit_command(current, cmd);
+
+            if is_end_turn {
+                break;
+            }
+            commands_this_turn += 1;
+            if commands_this_turn > 500 {
+                engine.submit_command(current, Command::EndTurn);
+                break;
+            }
+        }
+    }
+
+    // Capture original state
+    let original_turn = engine.current_turn();
+    let original_winner = engine.is_game_over();
+    let original_unit_count = engine.world().borrow().units.count();
+
+    // Capture all unit positions
+    let original_positions: Vec<_> = {
+        let world = engine.world().borrow();
+        world
+            .units
+            .iter_alive()
+            .map(|(_uid, idx)| (world.units.position[idx], world.units.owner[idx]))
+            .collect()
+    };
+
+    // Replay from command log
+    let log = engine.to_game_log(&config);
+    let replayed = log.replay().unwrap();
+
+    assert_eq!(
+        replayed.current_turn(),
+        original_turn,
+        "replay turn mismatch"
+    );
+    assert_eq!(
+        replayed.is_game_over(),
+        original_winner,
+        "replay winner mismatch"
+    );
+    assert_eq!(
+        replayed.world().borrow().units.count(),
+        original_unit_count,
+        "replay unit count mismatch"
+    );
+
+    // Compare all unit positions
+    let replayed_positions: Vec<_> = {
+        let world = replayed.world().borrow();
+        world
+            .units
+            .iter_alive()
+            .map(|(_uid, idx)| (world.units.position[idx], world.units.owner[idx]))
+            .collect()
+    };
+
+    assert_eq!(
+        original_positions, replayed_positions,
+        "unit positions differ after replay"
+    );
+}

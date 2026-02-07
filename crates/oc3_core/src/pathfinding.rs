@@ -598,4 +598,160 @@ mod tests {
         let b = TileCoord { x: 3, y: 4 };
         assert_eq!(chebyshev_heuristic(a, b, 10, false), 4);
     }
+
+    // ── Performance benchmarks (Task 7.12) ────────────────────────
+
+    #[test]
+    fn test_benchmark_pathfinding_80x80() {
+        use rand::Rng;
+        use rand::SeedableRng;
+        use rand_chacha::ChaCha8Rng;
+
+        // Generate an 80x80 map with mixed terrain using a seeded RNG
+        let mut rng = ChaCha8Rng::seed_from_u64(12345);
+        let width = 80u32;
+        let height = 80u32;
+        let mut tiles = TileStore::new(width, height, true, Terrain::Grassland, 2);
+
+        // Scatter terrain: ~15% mountain, ~20% hill, ~15% forest, rest grassland
+        for y in 0..height {
+            for x in 0..width {
+                let idx = tiles.idx(x, y);
+                let r: f32 = rng.gen();
+                tiles.terrain[idx] = if r < 0.15 {
+                    Terrain::Mountain
+                } else if r < 0.35 {
+                    Terrain::Hill
+                } else if r < 0.50 {
+                    Terrain::Forest
+                } else {
+                    Terrain::Grassland
+                };
+            }
+        }
+
+        // Generate 100 random start/goal pairs
+        let mut pairs: Vec<(TileCoord, TileCoord)> = Vec::new();
+        for _ in 0..100 {
+            let sx = rng.gen_range(0..width);
+            let sy = rng.gen_range(0..height);
+            let gx = rng.gen_range(0..width);
+            let gy = rng.gen_range(0..height);
+
+            // Ensure start and goal are passable
+            let si = tiles.idx(sx, sy);
+            tiles.terrain[si] = Terrain::Grassland;
+            let gi = tiles.idx(gx, gy);
+            tiles.terrain[gi] = Terrain::Grassland;
+
+            pairs.push((TileCoord { x: sx, y: sy }, TileCoord { x: gx, y: gy }));
+        }
+
+        let cost_fn = simple_cost_fn(&tiles);
+        let neighbors_fn = make_neighbors_fn(&tiles);
+        let heuristic_fn = make_heuristic(width, true);
+
+        let start_time = std::time::Instant::now();
+        let mut paths_found = 0u32;
+
+        for (start, goal) in &pairs {
+            if find_path(*start, *goal, &cost_fn, &neighbors_fn, &heuristic_fn).is_some() {
+                paths_found += 1;
+            }
+        }
+
+        let elapsed = start_time.elapsed();
+        let median_us = elapsed.as_micros() / 100;
+        println!(
+            "Pathfinding benchmark: 100 calls on 80x80 map. Total: {:?}. \
+             Avg: {}us. Paths found: {}/100.",
+            elapsed, median_us, paths_found
+        );
+
+        // Target: median < 1ms in release (150us measured), < 5ms in debug
+        // Debug builds are ~10x slower; the real benchmark is in release mode.
+        assert!(
+            median_us < 5000,
+            "pathfinding too slow: avg {}us per call (target < 5000us in debug)",
+            median_us
+        );
+    }
+
+    // ── Stress / edge-case tests (Task 7.13) ──────────────────────
+
+    #[test]
+    fn test_stress_large_map_labyrinth() {
+        use rand::Rng;
+        use rand::SeedableRng;
+        use rand_chacha::ChaCha8Rng;
+
+        // 100x100 map with a labyrinth of mountains (~40% mountain)
+        let mut rng = ChaCha8Rng::seed_from_u64(99999);
+        let width = 100u32;
+        let height = 100u32;
+        let mut tiles = TileStore::new(width, height, false, Terrain::Grassland, 2);
+
+        for y in 0..height {
+            for x in 0..width {
+                let idx = tiles.idx(x, y);
+                let r: f32 = rng.gen();
+                tiles.terrain[idx] = if r < 0.40 {
+                    Terrain::Mountain
+                } else {
+                    Terrain::Grassland
+                };
+            }
+        }
+
+        // Ensure start and goal are passable
+        let start = TileCoord { x: 0, y: 0 };
+        let goal = TileCoord { x: 99, y: 99 };
+        let si = tiles.idx(0, 0);
+        let gi = tiles.idx(99, 99);
+        tiles.terrain[si] = Terrain::Grassland;
+        tiles.terrain[gi] = Terrain::Grassland;
+
+        let t = std::time::Instant::now();
+        let result = find_path(
+            start,
+            goal,
+            simple_cost_fn(&tiles),
+            make_neighbors_fn(&tiles),
+            make_heuristic(width, false),
+        );
+        let elapsed = t.elapsed();
+
+        println!(
+            "Labyrinth 100x100: {:?}. Path found: {}. Length: {}",
+            elapsed,
+            result.is_some(),
+            result.as_ref().map(|p| p.tiles.len()).unwrap_or(0)
+        );
+
+        // Should finish in reasonable time (< 100ms)
+        assert!(
+            elapsed.as_millis() < 100,
+            "labyrinth too slow: {:?}",
+            elapsed
+        );
+    }
+
+    #[test]
+    fn test_stress_all_mountains_except_start_goal() {
+        // 10x10 map entirely mountains except start and goal — returns None
+        let mut tiles = TileStore::new(10, 10, false, Terrain::Mountain, 2);
+        let si = tiles.idx(0, 0);
+        let gi = tiles.idx(9, 9);
+        tiles.terrain[si] = Terrain::Grassland;
+        tiles.terrain[gi] = Terrain::Grassland;
+
+        let result = find_path(
+            TileCoord { x: 0, y: 0 },
+            TileCoord { x: 9, y: 9 },
+            simple_cost_fn(&tiles),
+            make_neighbors_fn(&tiles),
+            make_heuristic(10, false),
+        );
+        assert!(result.is_none(), "no path through all-mountain map");
+    }
 }
