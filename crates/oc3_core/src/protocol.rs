@@ -254,6 +254,9 @@ pub struct CitySnapshot {
 pub struct PlayerView {
     pub player: PlayerId,
     pub turn: u32,
+    pub gold: i32,
+    pub science: i32,
+    pub culture: i32,
     pub visible_tiles: Vec<TileSnapshot>,
     pub known_units: Vec<UnitSnapshot>,
     pub own_cities: Vec<CitySnapshot>,

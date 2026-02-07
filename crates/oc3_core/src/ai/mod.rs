@@ -178,11 +178,11 @@ impl Agent for SimpleAgent {
                         "warrior"
                     };
 
-                    // Find the matching option, fall back to first available
+                    // Find the matching option, fall back to first non-wealth option
                     let chosen = options
                         .iter()
                         .find(|o| o.name == target_name)
-                        .or_else(|| options.first());
+                        .or_else(|| options.iter().find(|o| o.name != "wealth"));
 
                     if let Some(option) = chosen {
                         return Command::SetProduction {
@@ -314,6 +314,21 @@ impl Agent for SimpleAgent {
                     };
                 }
                 _ => continue,
+            }
+        }
+
+        // Fallback: set production for any idle city (may have been missed above)
+        for cmd in available {
+            if let AvailableCommand::SetProduction { city_id, options } = cmd {
+                let city = view.own_cities.iter().find(|c| c.id == *city_id);
+                if city.is_some_and(|c| c.producing.is_none()) {
+                    if let Some(option) = options.iter().find(|o| o.name != "wealth") {
+                        return Command::SetProduction {
+                            city_id: *city_id,
+                            item: option.item.clone(),
+                        };
+                    }
+                }
             }
         }
 
@@ -590,6 +605,7 @@ mod tests {
                     let ut = world.unit_types.get(*unit_type_id).unwrap();
                     assert_eq!(ut.name, "warrior", "Should produce warrior with 0 military");
                 }
+                ProductionItem::Wealth => panic!("AI should not produce wealth"),
             }
         }
     }

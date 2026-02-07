@@ -8,6 +8,7 @@ use crate::types::{PlayerId, TileCoord, UnitTypeId};
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub enum ProductionItem {
     Unit { unit_type_id: UnitTypeId },
+    Wealth,
     // Future: Building { building_id: BuildingId }, Wonder { wonder_id: WonderId }
 }
 

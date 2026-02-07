@@ -52,7 +52,12 @@ pub fn render_ascii(view: &PlayerView, map_width: u32, map_height: u32) -> Strin
     let mut out = String::new();
 
     // Header
-    writeln!(out, "Turn {} — Player {}", view.turn, view.player.0).unwrap();
+    writeln!(
+        out,
+        "Turn {} — Player {} — Gold: {}",
+        view.turn, view.player.0, view.gold
+    )
+    .unwrap();
     writeln!(out).unwrap();
 
     // Build lookup tables
@@ -379,6 +384,9 @@ mod tests {
         PlayerView {
             player: PlayerId(0),
             turn: 5,
+            gold: 0,
+            science: 0,
+            culture: 0,
             visible_tiles: tiles,
             known_units: units,
             own_cities: Vec::new(),
@@ -390,7 +398,7 @@ mod tests {
     fn test_render_ascii_contains_header() {
         let view = make_view();
         let rendered = render_ascii(&view, 5, 3);
-        assert!(rendered.contains("Turn 5 — Player 0"));
+        assert!(rendered.contains("Turn 5 — Player 0 — Gold: 0"));
     }
 
     #[test]

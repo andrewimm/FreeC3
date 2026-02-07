@@ -25,6 +25,9 @@ pub struct Player {
     pub id: PlayerId,
     pub name: String,
     pub alive: bool,
+    pub gold: i32,
+    pub science: i32,
+    pub culture: i32,
 }
 
 /// All game state in one struct.
@@ -128,6 +131,7 @@ impl World {
                         .get(*unit_type_id)
                         .map(|ut| ut.name.clone())
                         .unwrap_or_default(),
+                    crate::city::ProductionItem::Wealth => "wealth".to_string(),
                 });
                 own_cities.push(CitySnapshot {
                     id: cid,
@@ -163,9 +167,18 @@ impl World {
             }
         }
 
+        let (gold, science, culture) = self
+            .players
+            .get(player.0 as usize)
+            .map(|p| (p.gold, p.science, p.culture))
+            .unwrap_or((0, 0, 0));
+
         PlayerView {
             player,
             turn: self.turn,
+            gold,
+            science,
+            culture,
             visible_tiles,
             known_units,
             own_cities,
@@ -187,6 +200,9 @@ impl World {
                 id: PlayerId(i),
                 name: format!("Player {}", i),
                 alive: true,
+                gold: 0,
+                science: 0,
+                culture: 0,
             })
             .collect();
 
@@ -211,6 +227,9 @@ impl World {
                 id: PlayerId(i),
                 name: format!("Player {}", i),
                 alive: true,
+                gold: 0,
+                science: 0,
+                culture: 0,
             })
             .collect();
 

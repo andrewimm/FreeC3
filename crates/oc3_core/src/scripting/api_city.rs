@@ -57,6 +57,9 @@ pub fn register(lua: &Lua) -> LuaResult<()> {
                             None => Value::Nil,
                         }
                     }
+                    Some(crate::city::ProductionItem::Wealth) => {
+                        Value::String(lua.create_string("wealth")?)
+                    }
                     None => Value::Nil,
                 },
                 _ => Value::Nil,
