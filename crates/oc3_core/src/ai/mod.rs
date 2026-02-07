@@ -45,8 +45,8 @@ impl SimpleAgent {
         }
     }
 
-    /// Pick the best move destination toward a target.
-    fn move_toward(
+    /// Pick the best adjacent destination toward a target (for retreat/fallback).
+    fn move_toward_adjacent(
         &self,
         destinations: &[TileCoord],
         target: TileCoord,
@@ -78,51 +78,101 @@ impl SimpleAgent {
             .any(|u| u.owner == view.player && u.unit_type_name == "settler")
     }
 
-    /// Find unseen tiles near a unit's position by checking which visible tile
-    /// snapshots are absent from the view. We approximate by looking at move
-    /// destinations and preferring ones that are toward the edge of what we can see.
-    fn pick_exploration_dest(
-        &mut self,
-        view: &PlayerView,
-        unit_pos: TileCoord,
-        destinations: &[TileCoord],
-    ) -> TileCoord {
-        // Build a set of known visible tile positions
-        let visible_set: std::collections::HashSet<(u32, u32)> = view
+    /// Find a distant exploration goal — the nearest tile that is revealed but not
+    /// visible (or any tile the AI hasn't seen near visible boundaries).
+    fn pick_exploration_goal(&mut self, view: &PlayerView, unit_pos: TileCoord) -> TileCoord {
+        let wrap = Self::wrap_width(view);
+
+        // Find revealed-but-not-visible tiles — these are on the fog boundary
+        let revealed_tiles: Vec<TileCoord> = view
             .visible_tiles
             .iter()
-            .filter(|t| t.visibility == crate::tile::Visibility::Visible)
-            .map(|t| (t.coord.x, t.coord.y))
+            .filter(|t| t.visibility == crate::tile::Visibility::Revealed)
+            .map(|t| t.coord)
             .collect();
 
-        // Prefer destinations that are adjacent to tiles we can't see (unseen/revealed)
-        let mut best_dests = Vec::new();
-        for dest in destinations {
-            // Check how many of dest's hypothetical neighbors are not visible
-            let unseen_neighbors = [
-                (dest.x.wrapping_sub(1), dest.y),
-                (dest.x + 1, dest.y),
-                (dest.x, dest.y.wrapping_sub(1)),
-                (dest.x, dest.y + 1),
-            ]
-            .iter()
-            .filter(|&&(x, y)| !visible_set.contains(&(x, y)))
-            .count();
-
-            if unseen_neighbors > 0 {
-                best_dests.push(*dest);
+        if !revealed_tiles.is_empty() {
+            // Pick the nearest revealed tile as our exploration target
+            if let Some(nearest) = revealed_tiles
+                .iter()
+                .min_by_key(|t| Self::distance(unit_pos, **t, wrap))
+            {
+                return *nearest;
             }
         }
 
-        if !best_dests.is_empty() {
-            let idx = self.rng.gen_range(0..best_dests.len());
-            return best_dests[idx];
+        // No revealed tiles — pick a random distant tile to explore
+        let w = view.map_width;
+        let h = view.map_height;
+        let target_x = self.rng.gen_range(0..w);
+        let target_y = self.rng.gen_range(0..h);
+        TileCoord {
+            x: target_x,
+            y: target_y,
+        }
+    }
+
+    /// Find the best city founding location for a settler.
+    fn pick_city_site(&self, view: &PlayerView, settler_pos: TileCoord) -> Option<TileCoord> {
+        let wrap = Self::wrap_width(view);
+
+        // Score visible tiles: sum of food yields in approximate city radius
+        let mut best_tile = None;
+        let mut best_score = i32::MIN;
+
+        for tile_snap in &view.visible_tiles {
+            let coord = tile_snap.coord;
+
+            // Must be passable land
+            if matches!(
+                tile_snap.terrain,
+                crate::tile::Terrain::Ocean
+                    | crate::tile::Terrain::Mountain
+                    | crate::tile::Terrain::Coast
+            ) {
+                continue;
+            }
+
+            // Must be > 4 tiles from any existing city
+            let too_close = view
+                .own_cities
+                .iter()
+                .any(|c| Self::distance(coord, c.position, wrap) <= 4);
+            if too_close {
+                continue;
+            }
+
+            // Score: food potential of adjacent tiles (simple heuristic)
+            let score = Self::estimate_food_score(view, coord, wrap);
+
+            // Tiebreak by distance from settler (prefer closer)
+            let dist = Self::distance(settler_pos, coord, wrap) as i32;
+            let adjusted = score * 100 - dist;
+
+            if adjusted > best_score {
+                best_score = adjusted;
+                best_tile = Some(coord);
+            }
         }
 
-        // Fallback: pick random destination
-        let _ = unit_pos; // suppress unused warning in fallback
-        let idx = self.rng.gen_range(0..destinations.len());
-        destinations[idx]
+        best_tile
+    }
+
+    /// Rough food score for a potential city site.
+    fn estimate_food_score(view: &PlayerView, center: TileCoord, wrap: Option<u32>) -> i32 {
+        let mut score = 0;
+        for tile in &view.visible_tiles {
+            if Self::distance(center, tile.coord, wrap) <= 2 {
+                score += match tile.terrain {
+                    crate::tile::Terrain::Grassland => 2,
+                    crate::tile::Terrain::Plains => 1,
+                    crate::tile::Terrain::Coast => 1,
+                    crate::tile::Terrain::Forest => 1,
+                    _ => 0,
+                };
+            }
+        }
+        score
     }
 
     /// Generate a city name for the AI.
@@ -294,7 +344,7 @@ impl Agent for SimpleAgent {
             }
         }
 
-        // 5. Move: explore, chase enemies, move settlers toward good city spots
+        // 5. Move: goal-based movement with pathfinding
         for cmd in available {
             match cmd {
                 AvailableCommand::Move {
@@ -306,15 +356,27 @@ impl Agent for SimpleAgent {
                         None => continue,
                     };
 
-                    // Settlers: move away from existing cities to find a founding spot
+                    // Settlers: move toward the best city site
                     if unit.unit_type_name == "settler" {
-                        // Move toward least-explored area, away from cities
-                        let dest =
-                            self.pick_exploration_dest(view, unit.position, valid_destinations);
-                        return Command::MoveUnit {
-                            unit_id: *unit_id,
-                            destination: dest,
-                        };
+                        if let Some(site) = self.pick_city_site(view, unit.position) {
+                            return Command::MoveUnit {
+                                unit_id: *unit_id,
+                                destination: site,
+                            };
+                        }
+                        // No good site found — pick any adjacent destination to keep moving
+                        if !valid_destinations.is_empty() {
+                            let goal = self.pick_exploration_goal(view, unit.position);
+                            if let Some(dest) =
+                                self.move_toward_adjacent(valid_destinations, goal, wrap)
+                            {
+                                return Command::MoveUnit {
+                                    unit_id: *unit_id,
+                                    destination: dest,
+                                };
+                            }
+                        }
+                        continue;
                     }
 
                     // Self-preservation: low HP and no enemies adjacent -> fortify
@@ -327,27 +389,24 @@ impl Agent for SimpleAgent {
                         return Command::FortifyUnit { unit_id: *unit_id };
                     }
 
-                    // Chase visible enemies within 5 tiles
+                    // Chase visible enemies: move directly toward nearest enemy
                     if let Some(nearest_enemy) = enemies
                         .iter()
-                        .filter(|e| Self::distance(unit.position, e.position, wrap) <= 5)
+                        .filter(|e| Self::distance(unit.position, e.position, wrap) <= 10)
                         .min_by_key(|e| Self::distance(unit.position, e.position, wrap))
                     {
-                        if let Some(dest) =
-                            self.move_toward(valid_destinations, nearest_enemy.position, wrap)
-                        {
-                            return Command::MoveUnit {
-                                unit_id: *unit_id,
-                                destination: dest,
-                            };
-                        }
+                        // Issue a long-distance move toward the enemy
+                        return Command::MoveUnit {
+                            unit_id: *unit_id,
+                            destination: nearest_enemy.position,
+                        };
                     }
 
-                    // Explore: move toward unseen tiles
-                    let dest = self.pick_exploration_dest(view, unit.position, valid_destinations);
+                    // Explore: move toward distant unseen/revealed tiles
+                    let goal = self.pick_exploration_goal(view, unit.position);
                     return Command::MoveUnit {
                         unit_id: *unit_id,
-                        destination: dest,
+                        destination: goal,
                     };
                 }
                 _ => continue,
@@ -426,19 +485,15 @@ mod tests {
             let available = engine.available_commands(PlayerId(0));
             let cmd = agent.decide(&view, &available);
 
-            // Verify the command is valid (present in available commands)
+            // Verify the command is valid
             let is_valid = match &cmd {
                 Command::EndTurn => true,
-                Command::MoveUnit {
-                    unit_id,
-                    destination,
-                } => available.iter().any(|c| match c {
-                    AvailableCommand::Move {
-                        unit_id: uid,
-                        valid_destinations,
-                    } => *uid == *unit_id && valid_destinations.contains(destination),
-                    _ => false,
-                }),
+                // MoveUnit: engine supports pathfinding to any reachable tile,
+                // so the AI can issue moves to non-adjacent destinations.
+                // We just verify the unit has a Move available command.
+                Command::MoveUnit { unit_id, .. } => available
+                    .iter()
+                    .any(|c| matches!(c, AvailableCommand::Move { unit_id: uid, .. } if *uid == *unit_id)),
                 Command::AttackUnit { attacker, defender } => available.iter().any(|c| match c {
                     AvailableCommand::Attack {
                         unit_id: uid,
@@ -816,5 +871,43 @@ mod tests {
 
         // With wrapping on map width 20: distance is still 8 (non-wrapped is shorter)
         assert_eq!(SimpleAgent::distance(a, b, Some(20)), 8);
+    }
+
+    #[test]
+    fn test_ai_chases_visible_enemy() {
+        // AI should move toward a visible enemy within 10 tiles
+        let engine = Engine::new_game(&test_config()).unwrap();
+        let p0_unit = spawn_warrior(&engine, PlayerId(0), TileCoord { x: 2, y: 5 });
+        let _enemy = spawn_warrior(&engine, PlayerId(1), TileCoord { x: 7, y: 5 });
+
+        // Manually make all tiles visible so AI can see the enemy
+        {
+            let mut world = engine.world().borrow_mut();
+            for y in 0..world.tiles.height {
+                for x in 0..world.tiles.width {
+                    world
+                        .tiles
+                        .set_visibility(PlayerId(0), x, y, crate::tile::Visibility::Visible);
+                }
+            }
+        }
+
+        let mut agent = SimpleAgent::new(ChaCha8Rng::seed_from_u64(42));
+        let view = engine.player_view(PlayerId(0));
+        let available = engine.available_commands(PlayerId(0));
+        let cmd = agent.decide(&view, &available);
+
+        // Should issue a move toward the enemy position
+        match &cmd {
+            Command::MoveUnit {
+                unit_id,
+                destination,
+            } => {
+                assert_eq!(*unit_id, p0_unit);
+                // Destination should be the enemy's position (7,5)
+                assert_eq!(*destination, TileCoord { x: 7, y: 5 });
+            }
+            _ => panic!("AI should move toward visible enemy, got: {:?}", cmd),
+        }
     }
 }

@@ -1854,7 +1854,7 @@ Testing pathfinding thoroughly is critical. These tests use hand-crafted maps wi
   - Commit: ___
 
 ### 7.11 — Update AI to use pathfinding
-- [ ] **Refactor AI movement to use destination-based commands**
+- [x] **Refactor AI movement to use destination-based commands**
   - Previously: AI picked a random adjacent tile. Now:
     - AI identifies a **goal** (nearest unexplored tile, nearest enemy, city to attack, location to settle)
     - AI issues `MoveUnit { destination: goal }` — engine pathfinds and moves as far as possible
@@ -1862,7 +1862,7 @@ Testing pathfinding thoroughly is critical. These tests use hand-crafted maps wi
   - AC: AI issues long-distance move commands. Units move multiple tiles per turn.
   - Commit: ___
 
-- [ ] **AI goal selection logic**
+- [x] **AI goal selection logic**
   - Priority-based goal selection for each unit:
     1. **Settlers**: move toward best unoccupied city location (> 4 tiles from any city, prefer high-food terrain). Found city on arrival.
     2. **Military units near enemy**: move toward nearest visible enemy unit or city. Attack when adjacent.
@@ -1872,7 +1872,7 @@ Testing pathfinding thoroughly is critical. These tests use hand-crafted maps wi
   - AC: AI units move purposefully toward goals, not randomly.
   - Commit: ___
 
-- [ ] **AI handles movement interrupts**
+- [x] **AI handles movement interrupts**
   - If `MoveInterrupted { reason: EnemySpotted }` is returned:
     - If unit can attack the spotted enemy: issue `AttackUnit` command
     - Otherwise: skip this unit (wait for next turn)
@@ -1880,7 +1880,7 @@ Testing pathfinding thoroughly is critical. These tests use hand-crafted maps wi
   - AC: AI responds to interrupts without panicking or entering infinite loops
   - Commit: ___
 
-- [ ] **AI settler placement scoring**
+- [x] **AI settler placement scoring**
   - Simple heuristic for choosing where to found a city:
     - Score each candidate tile: sum of food yields in the city radius
     - Must be > 4 tiles from any existing city
