@@ -13,12 +13,11 @@ pub trait Agent {
 /// A simple AI agent that explores, fights, founds cities, and produces units.
 pub struct SimpleAgent {
     rng: ChaCha8Rng,
-    city_count: u32,
 }
 
 impl SimpleAgent {
     pub fn new(rng: ChaCha8Rng) -> Self {
-        Self { rng, city_count: 0 }
+        Self { rng }
     }
 
     /// Find the unit snapshot for a given ID.
@@ -201,34 +200,6 @@ impl SimpleAgent {
         score
     }
 
-    /// Generate a city name for the AI.
-    fn next_city_name(&mut self) -> String {
-        const NAMES: &[&str] = &[
-            "Alexandria",
-            "Byzantium",
-            "Carthage",
-            "Damascus",
-            "Eridu",
-            "Florence",
-            "Gao",
-            "Heliopolis",
-            "Isin",
-            "Jerusalem",
-            "Lagos",
-            "Memphis",
-            "Nara",
-            "Olympia",
-            "Persepolis",
-        ];
-        let idx = self.city_count as usize;
-        self.city_count += 1;
-        if idx < NAMES.len() {
-            NAMES[idx].to_string()
-        } else {
-            format!("City {}", idx + 1)
-        }
-    }
-
     /// Check if there's a friendly city within a given distance of a position.
     fn has_nearby_city(&self, view: &PlayerView, pos: TileCoord, max_dist: u32) -> bool {
         let wrap = Self::wrap_width(view);
@@ -253,14 +224,18 @@ impl Agent for SimpleAgent {
 
         // 1. Found cities: if we have a settler and no city within 4 tiles, found one
         for cmd in available {
-            if let AvailableCommand::FoundCity { unit_id } = cmd {
-                if let Some(unit) = self.find_unit(view, *unit_id) {
-                    if !self.has_nearby_city(view, unit.position, 4) {
-                        let name = self.next_city_name();
-                        return Command::FoundCity {
-                            settler_id: *unit_id,
-                            name,
-                        };
+            if let AvailableCommand::UnitAction {
+                unit_id, action_id, ..
+            } = cmd
+            {
+                if action_id == "found_city" {
+                    if let Some(unit) = self.find_unit(view, *unit_id) {
+                        if !self.has_nearby_city(view, unit.position, 4) {
+                            return Command::PerformAction {
+                                unit_id: *unit_id,
+                                action_id: "found_city".to_string(),
+                            };
+                        }
                     }
                 }
             }
@@ -566,8 +541,8 @@ mod tests {
                 Command::FortifyUnit { unit_id } => available.iter().any(
                     |c| matches!(c, AvailableCommand::Fortify { unit_id: uid } if *uid == *unit_id),
                 ),
-                Command::FoundCity { settler_id, .. } => available.iter().any(
-                    |c| matches!(c, AvailableCommand::FoundCity { unit_id } if *unit_id == *settler_id),
+                Command::PerformAction { unit_id, action_id } => available.iter().any(
+                    |c| matches!(c, AvailableCommand::UnitAction { unit_id: uid, action_id: aid, .. } if *uid == *unit_id && aid == action_id),
                 ),
                 Command::SetProduction { city_id, .. } => available.iter().any(
                     |c| matches!(c, AvailableCommand::SetProduction { city_id: cid, .. } if *cid == *city_id),
@@ -690,7 +665,7 @@ mod tests {
         let cmd = agent.decide(&view, &available);
 
         assert!(
-            matches!(cmd, Command::FoundCity { .. }),
+            matches!(cmd, Command::PerformAction { ref action_id, .. } if action_id == "found_city"),
             "AI should found a city with settler, got: {:?}",
             cmd
         );
@@ -704,9 +679,9 @@ mod tests {
         engine.update_visibility(PlayerId(0));
         engine.submit_command(
             PlayerId(0),
-            Command::FoundCity {
-                settler_id: settler1,
-                name: "Rome".to_string(),
+            Command::PerformAction {
+                unit_id: settler1,
+                action_id: "found_city".to_string(),
             },
         );
 
@@ -738,9 +713,9 @@ mod tests {
         engine.update_visibility(PlayerId(0));
         engine.submit_command(
             PlayerId(0),
-            Command::FoundCity {
-                settler_id: settler,
-                name: "Rome".to_string(),
+            Command::PerformAction {
+                unit_id: settler,
+                action_id: "found_city".to_string(),
             },
         );
 

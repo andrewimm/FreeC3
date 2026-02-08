@@ -46,16 +46,16 @@ pub enum Command {
     FortifyUnit {
         unit_id: UnitId,
     },
-    FoundCity {
-        settler_id: UnitId,
-        name: String,
-    },
     SetProduction {
         city_id: CityId,
         item: crate::city::ProductionItem,
     },
     SkipUnit {
         unit_id: UnitId,
+    },
+    PerformAction {
+        unit_id: UnitId,
+        action_id: String,
     },
     EndTurn,
 }
@@ -158,6 +158,17 @@ pub enum Event {
     PlayerEliminated {
         player: PlayerId,
     },
+    ActionCompleted {
+        unit_id: UnitId,
+        action_id: String,
+        at: TileCoord,
+    },
+    ActionStarted {
+        unit_id: UnitId,
+        action_id: String,
+        turns_remaining: i32,
+        at: TileCoord,
+    },
     GameOver {
         winner: PlayerId,
     },
@@ -249,8 +260,11 @@ pub enum AvailableCommand {
     Skip {
         unit_id: UnitId,
     },
-    FoundCity {
+    UnitAction {
         unit_id: UnitId,
+        action_id: String,
+        name: String,
+        hotkey: Option<String>,
     },
     SetProduction {
         city_id: CityId,
@@ -440,18 +454,18 @@ mod tests {
                     generation: 0,
                 },
             },
-            Command::FoundCity {
-                settler_id: GenId {
-                    index: 0,
-                    generation: 0,
-                },
-                name: "Rome".to_string(),
-            },
             Command::SkipUnit {
                 unit_id: GenId {
                     index: 0,
                     generation: 0,
                 },
+            },
+            Command::PerformAction {
+                unit_id: GenId {
+                    index: 0,
+                    generation: 0,
+                },
+                action_id: "found_city".to_string(),
             },
             Command::EndTurn,
         ];
@@ -555,6 +569,17 @@ mod tests {
                 at: TileCoord { x: 3, y: 0 },
                 reason: MoveInterruptReason::EnemySpotted,
                 remaining_path: vec![TileCoord { x: 4, y: 0 }, TileCoord { x: 5, y: 0 }],
+            },
+            Event::ActionCompleted {
+                unit_id: id0,
+                action_id: "found_city".to_string(),
+                at: TileCoord { x: 5, y: 5 },
+            },
+            Event::ActionStarted {
+                unit_id: id0,
+                action_id: "build_road".to_string(),
+                turns_remaining: 3,
+                at: TileCoord { x: 5, y: 5 },
             },
             Event::PlayerEliminated {
                 player: PlayerId(1),

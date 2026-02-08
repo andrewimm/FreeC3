@@ -5,194 +5,10 @@ use crate::types::{PlayerId, TileCoord};
 use super::Engine;
 
 impl Engine {
-    pub(super) fn handle_found_city(
-        &mut self,
-        player: PlayerId,
-        settler_id: crate::id::UnitId,
-        name: String,
-    ) -> CommandResult {
-        // Validate settler exists and player owns it
-        let (settler_pos, has_found_city_trait) = {
-            let world = self.world.borrow();
-            let idx = match world.units.get(settler_id) {
-                Some(i) => i,
-                None => return CommandResult::err(GameError::InvalidUnit),
-            };
-            if world.units.owner[idx] != player {
-                return CommandResult::err(GameError::InvalidUnit);
-            }
-            let type_id = world.units.unit_type[idx];
-            let has_trait = world
-                .unit_types
-                .get(type_id)
-                .map(|ut| ut.traits.contains(&"found_city".to_string()))
-                .unwrap_or(false);
-            (world.units.position[idx], has_trait)
-        };
-
-        // Validate unit has the found_city trait
-        if !has_found_city_trait {
-            return CommandResult::err(GameError::Custom(
-                "unit does not have the found_city trait".to_string(),
-            ));
-        }
-
-        // Validate no existing city on this tile
-        {
-            let world = self.world.borrow();
-            for (_, idx) in world.cities.iter_alive() {
-                if world.cities.position[idx] == settler_pos {
-                    return CommandResult::err(GameError::Custom(
-                        "a city already exists on this tile".to_string(),
-                    ));
-                }
-            }
-        }
-
-        // Fire on_can_found_city hook to let mods validate terrain and spacing
-        let can_found = self.check_can_found_city(settler_pos);
-        if let Some(reason) = can_found {
-            return CommandResult::err(GameError::Custom(reason));
-        }
-
-        // Found the city
-        let mut events = Vec::new();
-
-        let city_id = {
-            let mut world = self.world.borrow_mut();
-            let cid = world.cities.spawn(name.clone(), player, settler_pos);
-
-            // Set tile ownership for tiles within city radius
-            let radius_tiles = Self::city_radius_static(&world.tiles, settler_pos);
-            for tile_pos in &radius_tiles {
-                let tile_idx = world.tiles.idx(tile_pos.x, tile_pos.y);
-                world.tiles.owner[tile_idx] = Some(player);
-            }
-
-            // Destroy the settler (consumed)
-            world.units.destroy(settler_id);
-
-            cid
-        };
-
-        events.push(Event::CityFounded {
-            city_id,
-            at: settler_pos,
-            name,
-            owner: player,
-        });
-        events.push(Event::UnitConsumed {
-            unit_id: settler_id,
-            reason: "founded city".to_string(),
-        });
-
-        // Fire on_city_founded hook
-        let city_id_lua = (city_id.generation as i64) << 32 | city_id.index as i64;
-        self.fire_hook_simple(
-            "on_city_founded",
-            &[
-                ("city_id", city_id_lua),
-                ("player_id", player.0 as i64),
-                ("x", settler_pos.x as i64),
-                ("y", settler_pos.y as i64),
-            ],
-        );
-
-        // Assign worked tiles and calculate yields
-        self.reassign_city_tiles(city_id);
-
-        // Recalculate fog of war (city provides visibility)
-        self.update_visibility(player);
-
-        CommandResult::with_events(events)
-    }
-
-    /// Checks if a city can be founded at the given position by firing the on_can_found_city hook.
-    /// Returns None if founding is allowed, or Some(reason) if blocked.
-    pub(super) fn check_can_found_city(&self, pos: crate::types::TileCoord) -> Option<String> {
-        let terrain_str = {
-            let world = self.world.borrow();
-            let tile_idx = world.tiles.idx(pos.x, pos.y);
-            match world.tiles.terrain[tile_idx] {
-                crate::tile::Terrain::Grassland => "grassland",
-                crate::tile::Terrain::Plains => "plains",
-                crate::tile::Terrain::Desert => "desert",
-                crate::tile::Terrain::Tundra => "tundra",
-                crate::tile::Terrain::Ocean => "ocean",
-                crate::tile::Terrain::Coast => "coast",
-                crate::tile::Terrain::Mountain => "mountain",
-                crate::tile::Terrain::Hill => "hill",
-                crate::tile::Terrain::Forest => "forest",
-                crate::tile::Terrain::Jungle => "jungle",
-            }
-            .to_string()
-        };
-
-        // Build a list of existing city positions for the hook to check spacing
-        let city_positions: Vec<(i64, i64)> = {
-            let world = self.world.borrow();
-            world
-                .cities
-                .iter_alive()
-                .map(|(_, idx)| {
-                    let p = world.cities.position[idx];
-                    (p.x as i64, p.y as i64)
-                })
-                .collect()
-        };
-
-        let (map_width, wrap_x) = {
-            let world = self.world.borrow();
-            (world.tiles.width, world.tiles.wrap_x)
-        };
-
-        let city_pos_lua = city_positions
-            .iter()
-            .map(|(x, y)| format!("{{x={x}, y={y}}}"))
-            .collect::<Vec<_>>()
-            .join(", ");
-
-        let code = format!(
-            r#"
-            local ctx = {{
-                x = {x},
-                y = {y},
-                terrain = "{terrain}",
-                blocked = false,
-                reason = "",
-                existing_cities = {{ {city_pos_lua} }},
-                map_width = {map_width},
-                wrap_x = {wrap_x}
-            }}
-            ctx = fire_hook("on_can_found_city", ctx)
-            return ctx
-            "#,
-            x = pos.x,
-            y = pos.y,
-            terrain = terrain_str,
-            wrap_x = if wrap_x { "true" } else { "false" },
-        );
-
-        match self.scripts.lua.load(&code).eval::<mlua::Table>() {
-            Ok(table) => {
-                if table.get::<bool>("blocked").unwrap_or(false) {
-                    Some(
-                        table
-                            .get::<String>("reason")
-                            .unwrap_or_else(|_| "cannot found city here".to_string()),
-                    )
-                } else {
-                    None
-                }
-            }
-            Err(_) => None, // No hook = allowed
-        }
-    }
-
     /// Returns the tiles within a city's workable radius (Chebyshev distance 2, 21-tile "fat cross").
     /// Static method that takes a TileStore reference.
     // TODO: Refine to match actual Civ3 fat cross shape (exclude the 4 outermost corners)
-    pub(super) fn city_radius_static(
+    pub fn city_radius_static(
         tiles: &crate::tile::TileStore,
         center: crate::types::TileCoord,
     ) -> Vec<crate::types::TileCoord> {
@@ -503,7 +319,7 @@ impl Engine {
             let is_settler = world
                 .unit_types
                 .get(*unit_type_id)
-                .is_some_and(|ut| ut.traits.contains(&"found_city".to_string()));
+                .is_some_and(|ut| ut.actions.contains(&"found_city".to_string()));
             if is_settler {
                 let city_idx = world.cities.get(city_id).unwrap();
                 if world.cities.population[city_idx] < 3 {
@@ -745,7 +561,7 @@ impl Engine {
                             let mut world = self.world.borrow_mut();
                             if let Some(template) = world.unit_types.get(*unit_type_id).cloned() {
                                 let is_settler =
-                                    template.traits.contains(&"found_city".to_string());
+                                    template.actions.contains(&"found_city".to_string());
                                 let uid =
                                     world
                                         .units

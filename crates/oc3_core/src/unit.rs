@@ -45,6 +45,10 @@ pub struct UnitStore {
     pub has_moved: Vec<bool>,
     pub skipped: Vec<bool>,
 
+    // Action tracking
+    pub current_action: Vec<Option<String>>,
+    pub action_turns_left: Vec<i32>,
+
     // Mod-defined attributes
     pub dynamic: DynamicColumns,
 }
@@ -67,6 +71,8 @@ impl UnitStore {
             fortified: Vec::new(),
             has_moved: Vec::new(),
             skipped: Vec::new(),
+            current_action: Vec::new(),
+            action_turns_left: Vec::new(),
             dynamic: DynamicColumns::new(),
         }
     }
@@ -99,6 +105,8 @@ impl UnitStore {
             self.fortified[i] = false;
             self.has_moved[i] = false;
             self.skipped[i] = false;
+            self.current_action[i] = None;
+            self.action_turns_left[i] = 0;
             i
         } else {
             let i = self.generation.len();
@@ -114,6 +122,8 @@ impl UnitStore {
             self.fortified.push(false);
             self.has_moved.push(false);
             self.skipped.push(false);
+            self.current_action.push(None);
+            self.action_turns_left.push(0);
             self.dynamic.grow(i + 1);
             i
         };
@@ -197,6 +207,7 @@ mod tests {
             cost: 10,
             category: "melee".to_string(),
             traits: vec![],
+            actions: vec![],
             replaces: None,
             requires_civ: None,
         }

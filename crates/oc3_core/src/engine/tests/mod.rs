@@ -57,14 +57,14 @@ fn found_city(
     engine: &mut Engine,
     player: PlayerId,
     pos: TileCoord,
-    name: &str,
+    _name: &str,
 ) -> crate::id::CityId {
     let settler_id = spawn_settler(engine, player, pos);
     let result = engine.submit_command(
         player,
-        Command::FoundCity {
-            settler_id,
-            name: name.to_string(),
+        Command::PerformAction {
+            unit_id: settler_id,
+            action_id: "found_city".to_string(),
         },
     );
     assert!(

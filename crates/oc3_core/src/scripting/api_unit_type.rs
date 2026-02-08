@@ -46,6 +46,18 @@ pub fn register(lua: &Lua) -> LuaResult<()> {
                 _ => Vec::new(),
             };
 
+            // Read actions array
+            let actions: Vec<String> = match table.get::<Value>("actions") {
+                Ok(Value::Table(t)) => {
+                    let mut v = Vec::new();
+                    for pair in t.sequence_values::<String>() {
+                        v.push(pair?);
+                    }
+                    v
+                }
+                _ => Vec::new(),
+            };
+
             // Optional fields
             let replaces: Option<UnitTypeId> = table
                 .get::<Option<u16>>("replaces")
@@ -64,6 +76,7 @@ pub fn register(lua: &Lua) -> LuaResult<()> {
                 cost,
                 category,
                 traits,
+                actions,
                 replaces,
                 requires_civ,
             };
@@ -152,6 +165,7 @@ mod tests {
         let world = Rc::new(RefCell::new(world));
         engine.lua.set_app_data(world);
         register(&engine.lua).unwrap();
+        crate::scripting::api_action::register(&engine.lua).unwrap();
         engine
     }
 
@@ -297,37 +311,27 @@ mod tests {
     }
 
     #[test]
-    fn test_get_traits_settler_has_found_city() {
+    fn test_settler_has_found_city_action() {
         let engine = setup();
         let mod_dir = ScriptEngine::find_mod_dir("base");
         engine.load_mod(&mod_dir).unwrap();
 
-        // Spawn a settler
-        let uid_lua = {
-            let world = engine
-                .lua
-                .app_data_ref::<Rc<RefCell<World>>>()
-                .unwrap()
-                .clone();
-            let mut world = world.borrow_mut();
-            let sid = world.unit_types.get_by_name("settler").unwrap().id;
-            let template = world.unit_types.get(sid).unwrap().clone();
-            let uid = world.units.spawn(
-                sid,
-                crate::types::PlayerId(0),
-                crate::types::TileCoord { x: 0, y: 0 },
-                &template,
-            );
-            api_unit::unit_id_to_lua(uid)
-        };
-
-        engine.lua.globals().set("test_uid", uid_lua).unwrap();
-        let trait_name: String = engine
+        // Verify settler has found_city in its actions list (not traits)
+        let world = engine
             .lua
-            .load("return UnitType.get_traits(test_uid)[1]")
-            .eval()
-            .unwrap();
-        assert_eq!(trait_name, "found_city");
+            .app_data_ref::<Rc<RefCell<World>>>()
+            .unwrap()
+            .clone();
+        let world = world.borrow();
+        let settler = world.unit_types.get_by_name("settler").unwrap();
+        assert!(
+            settler.actions.contains(&"found_city".to_string()),
+            "settler should have found_city in actions"
+        );
+        assert!(
+            settler.traits.is_empty(),
+            "settler should have no traits (found_city moved to actions)"
+        );
     }
 
     #[test]
@@ -383,6 +387,10 @@ mod tests {
         let settler = world.unit_types.get_by_name("settler").unwrap();
         assert_eq!(settler.attack, 0);
         assert_eq!(settler.cost, 30);
-        assert_eq!(settler.traits, vec!["found_city"]);
+        assert!(
+            settler.traits.is_empty(),
+            "settler traits should be empty (found_city moved to actions)"
+        );
+        assert_eq!(settler.actions, vec!["found_city"]);
     }
 }

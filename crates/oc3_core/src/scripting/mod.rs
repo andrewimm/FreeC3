@@ -1,3 +1,4 @@
+pub mod api_action;
 pub mod api_city;
 pub mod api_engine;
 pub mod api_tile;
@@ -362,6 +363,7 @@ mod tests {
         let world = Rc::new(RefCell::new(world));
         engine.lua.set_app_data(world);
         crate::scripting::api_unit_type::register(&engine.lua).unwrap();
+        crate::scripting::api_action::register(&engine.lua).unwrap();
         engine
     }
 

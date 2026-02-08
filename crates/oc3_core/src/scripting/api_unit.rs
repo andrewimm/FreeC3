@@ -138,6 +138,31 @@ pub fn register(lua: &Lua) -> LuaResult<()> {
         })?,
     )?;
 
+    // Unit.consume(unit_id_int, reason) -> bool
+    // Destroys a unit and pushes events to pending queues.
+    unit_table.set(
+        "consume",
+        lua.create_function(|lua, (uid_int, reason): (i64, String)| {
+            let world = lua
+                .app_data_ref::<Rc<RefCell<World>>>()
+                .ok_or_else(|| mlua::Error::external("world not initialized"))?
+                .clone();
+            let mut world = world.borrow_mut();
+            let uid = lua_to_unit_id(uid_int);
+            if !world.units.destroy(uid) {
+                return Ok(false);
+            }
+            world
+                .pending_events
+                .push(crate::protocol::Event::UnitConsumed {
+                    unit_id: uid,
+                    reason,
+                });
+            world.pending_consumed_units.push(uid);
+            Ok(true)
+        })?,
+    )?;
+
     lua.globals().set("Unit", unit_table)?;
     Ok(())
 }
@@ -161,6 +186,7 @@ mod tests {
             cost: 10,
             category: "melee".to_string(),
             traits: vec![],
+            actions: vec![],
             replaces: None,
             requires_civ: None,
         }

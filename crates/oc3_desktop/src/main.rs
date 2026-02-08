@@ -1244,20 +1244,20 @@ impl DesktopApp {
                 return;
             }
 
-            // Check if FoundCity is available for this unit
+            // Check if found_city action is available for this unit
             let available = game.engine.available_commands(game.viewing_player);
             let can_found = available
                 .iter()
-                .any(|cmd| matches!(cmd, oc3_core::protocol::AvailableCommand::FoundCity { unit_id: uid } if *uid == unit_id));
+                .any(|cmd| matches!(cmd, oc3_core::protocol::AvailableCommand::UnitAction { unit_id: uid, action_id, .. } if *uid == unit_id && action_id == "found_city"));
             if !can_found {
                 return;
             }
 
             let result = game.engine.submit_command(
                 game.viewing_player,
-                Command::FoundCity {
-                    settler_id: unit_id,
-                    name: String::new(), // engine will assign a name
+                Command::PerformAction {
+                    unit_id,
+                    action_id: "found_city".to_string(),
                 },
             );
             game.cached_view = None;

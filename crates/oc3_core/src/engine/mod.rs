@@ -1,3 +1,4 @@
+mod action;
 mod city;
 mod combat;
 mod movement;
@@ -85,6 +86,7 @@ impl Engine {
         crate::scripting::api_tile::register(&scripts.lua)?;
         crate::scripting::api_engine::register(&scripts.lua)?;
         crate::scripting::api_city::register(&scripts.lua)?;
+        crate::scripting::api_action::register(&scripts.lua)?;
 
         // Load mods
         for mod_path in &config.mod_paths {
@@ -246,7 +248,8 @@ impl Engine {
     /// Returns the list of available commands for the given player.
     pub fn available_commands(&self, player: PlayerId) -> Vec<AvailableCommand> {
         let mut commands = Vec::new();
-        let mut settler_candidates: Vec<(crate::id::UnitId, crate::types::TileCoord)> = Vec::new();
+        let mut action_candidates: Vec<(crate::id::UnitId, String, String, Option<String>)> =
+            Vec::new();
 
         {
             let world = self.world.borrow();
@@ -262,6 +265,11 @@ impl Engine {
                 }
 
                 if world.units.skipped[idx] {
+                    continue;
+                }
+
+                // Skip units with active multi-turn actions
+                if world.units.current_action[idx].is_some() {
                     continue;
                 }
 
@@ -332,11 +340,18 @@ impl Engine {
                 // Skip: always available for units with movement
                 commands.push(AvailableCommand::Skip { unit_id: uid });
 
-                // FoundCity candidate: if unit has found_city trait
+                // UnitAction candidates: collect actions from unit type
                 let type_id = world.units.unit_type[idx];
                 if let Some(ut) = world.unit_types.get(type_id) {
-                    if ut.traits.contains(&"found_city".to_string()) {
-                        settler_candidates.push((uid, pos));
+                    for action_id in &ut.actions {
+                        if let Some(def) = world.action_registry.get(action_id) {
+                            action_candidates.push((
+                                uid,
+                                action_id.clone(),
+                                def.name.clone(),
+                                def.hotkey.clone(),
+                            ));
+                        }
                     }
                 }
             }
@@ -346,7 +361,7 @@ impl Engine {
             let base_options: Vec<crate::protocol::ProductionOption> = world
                 .unit_types
                 .iter()
-                .filter(|ut| !ut.traits.contains(&"found_city".to_string()))
+                .filter(|ut| !ut.actions.contains(&"found_city".to_string()))
                 .map(|ut| crate::protocol::ProductionOption {
                     name: ut.name.clone(),
                     item: crate::city::ProductionItem::Unit {
@@ -358,7 +373,7 @@ impl Engine {
             let settler_options: Vec<crate::protocol::ProductionOption> = world
                 .unit_types
                 .iter()
-                .filter(|ut| ut.traits.contains(&"found_city".to_string()))
+                .filter(|ut| ut.actions.contains(&"found_city".to_string()))
                 .map(|ut| crate::protocol::ProductionOption {
                     name: ut.name.clone(),
                     item: crate::city::ProductionItem::Unit {
@@ -379,6 +394,7 @@ impl Engine {
                     && world.units.movement[idx] > 0
                     && !world.units.fortified[idx]
                     && !world.units.skipped[idx]
+                    && world.units.current_action[idx].is_none()
             });
 
             let mut has_idle_city = false;
@@ -407,10 +423,15 @@ impl Engine {
             }
         }
 
-        // FoundCity: check via Lua hook (requires dropping world borrow first)
-        for (uid, pos) in settler_candidates {
-            if self.check_can_found_city(pos).is_none() {
-                commands.push(AvailableCommand::FoundCity { unit_id: uid });
+        // UnitAction: check valid_conditions for each action candidate
+        for (uid, action_id, name, hotkey) in action_candidates {
+            if self.check_action_valid(uid, &action_id).is_none() {
+                commands.push(AvailableCommand::UnitAction {
+                    unit_id: uid,
+                    action_id,
+                    name,
+                    hotkey,
+                });
             }
         }
 
@@ -441,11 +462,11 @@ impl Engine {
             }
             Command::FortifyUnit { unit_id } => self.handle_fortify_unit(player, unit_id),
             Command::SkipUnit { unit_id } => self.handle_skip_unit(player, unit_id),
-            Command::FoundCity { settler_id, name } => {
-                self.handle_found_city(player, settler_id, name)
-            }
             Command::SetProduction { city_id, item } => {
                 self.handle_set_production(player, city_id, item)
+            }
+            Command::PerformAction { unit_id, action_id } => {
+                self.handle_perform_action(player, unit_id, action_id)
             }
         }
     }
@@ -463,12 +484,13 @@ impl Engine {
                 }
             }
 
-            // Validate all units have been handled (moved, fortified, or skipped)
+            // Validate all units have been handled (moved, fortified, skipped, or performing an action)
             let has_unhandled = world.units.iter_alive().any(|(_, idx)| {
                 world.units.owner[idx] == player
                     && world.units.movement[idx] > 0
                     && !world.units.fortified[idx]
                     && !world.units.skipped[idx]
+                    && world.units.current_action[idx].is_none()
             });
             if has_unhandled {
                 return CommandResult::err(GameError::Custom(
@@ -546,6 +568,10 @@ impl Engine {
                 events.extend(food_events);
                 let prod_events = self.process_city_production(next_player);
                 events.extend(prod_events);
+
+                // Process multi-turn actions
+                let action_events = self.process_unit_actions(next_player);
+                events.extend(action_events);
 
                 events.push(Event::TurnStarted {
                     player: next_player,

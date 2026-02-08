@@ -6,6 +6,8 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
+use oc3_core::scripting::api_action;
+use oc3_core::scripting::api_city;
 use oc3_core::scripting::api_engine;
 use oc3_core::scripting::api_tile;
 use oc3_core::scripting::api_unit;
@@ -33,6 +35,8 @@ fn full_setup() -> (ScriptEngine, Rc<RefCell<World>>) {
     api_unit::register(&engine.lua).unwrap();
     api_tile::register(&engine.lua).unwrap();
     api_engine::register(&engine.lua).unwrap();
+    api_action::register(&engine.lua).unwrap();
+    api_city::register(&engine.lua).unwrap();
 
     // Load the base mod
     let mod_dir = ScriptEngine::find_mod_dir("base");

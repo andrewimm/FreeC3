@@ -16,6 +16,7 @@ pub struct UnitType {
     pub cost: i32,
     pub category: String,
     pub traits: Vec<String>,
+    pub actions: Vec<String>,
     pub replaces: Option<UnitTypeId>,
     pub requires_civ: Option<String>,
 }
@@ -84,6 +85,7 @@ mod tests {
             cost: 10,
             category: "melee".to_string(),
             traits: vec![],
+            actions: vec![],
             replaces: None,
             requires_civ: None,
         }
@@ -100,6 +102,7 @@ mod tests {
             cost: 30,
             category: "civilian".to_string(),
             traits: vec!["found_city".to_string()],
+            actions: vec![],
             replaces: None,
             requires_civ: None,
         }

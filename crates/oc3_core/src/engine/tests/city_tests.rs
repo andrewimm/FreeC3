@@ -8,9 +8,9 @@ fn test_found_city_settler_on_grassland() {
 
     let result = engine.submit_command(
         PlayerId(0),
-        Command::FoundCity {
-            settler_id,
-            name: "Alexandria".to_string(),
+        Command::PerformAction {
+            unit_id: settler_id,
+            action_id: "found_city".to_string(),
         },
     );
     assert!(
@@ -56,9 +56,9 @@ fn test_found_city_on_ocean_blocked() {
 
     let result = engine.submit_command(
         PlayerId(0),
-        Command::FoundCity {
-            settler_id,
-            name: "Atlantis".to_string(),
+        Command::PerformAction {
+            unit_id: settler_id,
+            action_id: "found_city".to_string(),
         },
     );
     assert!(!result.is_ok());
@@ -77,9 +77,9 @@ fn test_found_city_on_mountain_blocked() {
 
     let result = engine.submit_command(
         PlayerId(0),
-        Command::FoundCity {
-            settler_id,
-            name: "Olympus".to_string(),
+        Command::PerformAction {
+            unit_id: settler_id,
+            action_id: "found_city".to_string(),
         },
     );
     assert!(!result.is_ok());
@@ -93,9 +93,9 @@ fn test_found_city_too_close_to_existing_blocked() {
     let settler1 = spawn_settler(&engine, PlayerId(0), TileCoord { x: 5, y: 5 });
     let result = engine.submit_command(
         PlayerId(0),
-        Command::FoundCity {
-            settler_id: settler1,
-            name: "Rome".to_string(),
+        Command::PerformAction {
+            unit_id: settler1,
+            action_id: "found_city".to_string(),
         },
     );
     assert!(result.is_ok());
@@ -104,9 +104,9 @@ fn test_found_city_too_close_to_existing_blocked() {
     let settler2 = spawn_settler(&engine, PlayerId(0), TileCoord { x: 6, y: 5 });
     let result = engine.submit_command(
         PlayerId(0),
-        Command::FoundCity {
-            settler_id: settler2,
-            name: "Naples".to_string(),
+        Command::PerformAction {
+            unit_id: settler2,
+            action_id: "found_city".to_string(),
         },
     );
     assert!(!result.is_ok());
@@ -120,9 +120,9 @@ fn test_found_city_warrior_cannot_found() {
 
     let result = engine.submit_command(
         PlayerId(0),
-        Command::FoundCity {
-            settler_id: warrior_id,
-            name: "Rome".to_string(),
+        Command::PerformAction {
+            unit_id: warrior_id,
+            action_id: "found_city".to_string(),
         },
     );
     assert!(!result.is_ok());
@@ -136,9 +136,9 @@ fn test_found_city_sets_tile_ownership() {
 
     engine.submit_command(
         PlayerId(0),
-        Command::FoundCity {
-            settler_id,
-            name: "Rome".to_string(),
+        Command::PerformAction {
+            unit_id: settler_id,
+            action_id: "found_city".to_string(),
         },
     );
 
@@ -158,15 +158,18 @@ fn test_found_city_appears_in_own_player_view() {
 
     engine.submit_command(
         PlayerId(0),
-        Command::FoundCity {
-            settler_id,
-            name: "Rome".to_string(),
+        Command::PerformAction {
+            unit_id: settler_id,
+            action_id: "found_city".to_string(),
         },
     );
 
     let view = engine.player_view(PlayerId(0));
     assert_eq!(view.own_cities.len(), 1);
-    assert_eq!(view.own_cities[0].name, "Rome");
+    assert!(
+        !view.own_cities[0].name.is_empty(),
+        "city should have a name"
+    );
     assert_eq!(view.own_cities[0].population, 1);
     assert!(view.own_cities[0].food_stockpile.is_some());
 }
@@ -186,15 +189,18 @@ fn test_found_city_appears_in_enemy_known_cities() {
 
     engine.submit_command(
         PlayerId(0),
-        Command::FoundCity {
-            settler_id,
-            name: "Rome".to_string(),
+        Command::PerformAction {
+            unit_id: settler_id,
+            action_id: "found_city".to_string(),
         },
     );
 
     let view = engine.player_view(PlayerId(1));
     assert_eq!(view.known_cities.len(), 1);
-    assert_eq!(view.known_cities[0].name, "Rome");
+    assert!(
+        !view.known_cities[0].name.is_empty(),
+        "city should have a name"
+    );
     assert!(
         view.known_cities[0].food_stockpile.is_none(),
         "enemy should not see food details"
@@ -257,9 +263,9 @@ fn test_city_pop1_works_center_plus_one() {
 
     engine.submit_command(
         PlayerId(0),
-        Command::FoundCity {
-            settler_id,
-            name: "Rome".to_string(),
+        Command::PerformAction {
+            unit_id: settler_id,
+            action_id: "found_city".to_string(),
         },
     );
 
@@ -286,9 +292,9 @@ fn test_city_pop3_works_center_plus_three() {
 
     engine.submit_command(
         PlayerId(0),
-        Command::FoundCity {
-            settler_id,
-            name: "Rome".to_string(),
+        Command::PerformAction {
+            unit_id: settler_id,
+            action_id: "found_city".to_string(),
         },
     );
 
@@ -317,17 +323,17 @@ fn test_two_cities_no_double_work() {
     let settler1 = spawn_settler(&engine, PlayerId(0), TileCoord { x: 3, y: 5 });
     engine.submit_command(
         PlayerId(0),
-        Command::FoundCity {
-            settler_id: settler1,
-            name: "Rome".to_string(),
+        Command::PerformAction {
+            unit_id: settler1,
+            action_id: "found_city".to_string(),
         },
     );
     let settler2 = spawn_settler(&engine, PlayerId(0), TileCoord { x: 7, y: 5 });
     engine.submit_command(
         PlayerId(0),
-        Command::FoundCity {
-            settler_id: settler2,
-            name: "Milan".to_string(),
+        Command::PerformAction {
+            unit_id: settler2,
+            action_id: "found_city".to_string(),
         },
     );
 
@@ -370,9 +376,9 @@ fn test_city_yield_on_mixed_terrain() {
     let settler_id = spawn_settler(&engine, PlayerId(0), TileCoord { x: 5, y: 5 });
     engine.submit_command(
         PlayerId(0),
-        Command::FoundCity {
-            settler_id,
-            name: "Rome".to_string(),
+        Command::PerformAction {
+            unit_id: settler_id,
+            action_id: "found_city".to_string(),
         },
     );
 
@@ -1325,9 +1331,9 @@ fn test_city_defense_bonus_in_combat() {
     engine.submit_command(PlayerId(0), Command::EndTurn);
     let found_result = engine.submit_command(
         PlayerId(1),
-        Command::FoundCity {
-            settler_id: settler,
-            name: "Enemy City".to_string(),
+        Command::PerformAction {
+            unit_id: settler,
+            action_id: "found_city".to_string(),
         },
     );
     let p1_city_id = found_result
@@ -1385,9 +1391,9 @@ fn test_city_capture_on_defeating_last_defender() {
     engine.submit_command(PlayerId(0), Command::EndTurn);
     let found_result = engine.submit_command(
         PlayerId(1),
-        Command::FoundCity {
-            settler_id: settler,
-            name: "Enemy City".to_string(),
+        Command::PerformAction {
+            unit_id: settler,
+            action_id: "found_city".to_string(),
         },
     );
     assert!(found_result.is_ok());
@@ -1467,15 +1473,12 @@ fn test_city_capture_on_defeating_last_defender() {
 
         // Verify city ownership changed
         let world = engine.world.borrow();
-        for (_, idx) in world.cities.iter_alive() {
-            if world.cities.name[idx] == "Enemy City" {
-                assert_eq!(
-                    world.cities.owner[idx],
-                    PlayerId(0),
-                    "city should be captured by P0"
-                );
-            }
-        }
+        let idx = world.cities.get(p1_city_id).unwrap();
+        assert_eq!(
+            world.cities.owner[idx],
+            PlayerId(0),
+            "city should be captured by P0"
+        );
     }
 }
 
@@ -1488,9 +1491,9 @@ fn test_city_capture_reduces_population() {
     engine.submit_command(PlayerId(0), Command::EndTurn);
     let found_result = engine.submit_command(
         PlayerId(1),
-        Command::FoundCity {
-            settler_id: settler,
-            name: "Big City".to_string(),
+        Command::PerformAction {
+            unit_id: settler,
+            action_id: "found_city".to_string(),
         },
     );
     let p1_city_id = found_result
@@ -1560,9 +1563,9 @@ fn test_elimination_requires_no_units_and_no_cities() {
     engine.submit_command(PlayerId(0), Command::EndTurn);
     engine.submit_command(
         PlayerId(1),
-        Command::FoundCity {
-            settler_id: settler,
-            name: "Last Hope".to_string(),
+        Command::PerformAction {
+            unit_id: settler,
+            action_id: "found_city".to_string(),
         },
     );
 
@@ -1772,7 +1775,10 @@ fn test_serialization_roundtrip_with_cities() {
 
     // Verify city 1 state
     let idx1 = back.cities.get(city1_id).unwrap();
-    assert_eq!(back.cities.name[idx1], "Rome");
+    assert!(
+        !back.cities.name[idx1].is_empty(),
+        "city 1 should have a name"
+    );
     assert_eq!(back.cities.owner[idx1], PlayerId(0));
     assert_eq!(back.cities.position[idx1], TileCoord { x: 3, y: 3 });
     assert_eq!(back.cities.population[idx1], 3);
@@ -1782,7 +1788,10 @@ fn test_serialization_roundtrip_with_cities() {
 
     // Verify city 2 state
     let idx2 = back.cities.get(city2_id).unwrap();
-    assert_eq!(back.cities.name[idx2], "Milan");
+    assert!(
+        !back.cities.name[idx2].is_empty(),
+        "city 2 should have a name"
+    );
     assert_eq!(back.cities.population[idx2], 2);
     assert_eq!(back.cities.food_stockpile[idx2], 4);
 
@@ -1827,9 +1836,9 @@ fn test_wrapping_distance_blocks_city_founding() {
     let settler2 = spawn_settler(&engine, PlayerId(0), TileCoord { x: 9, y: 5 });
     let result = engine.submit_command(
         PlayerId(0),
-        Command::FoundCity {
-            settler_id: settler2,
-            name: "Carthage".to_string(),
+        Command::PerformAction {
+            unit_id: settler2,
+            action_id: "found_city".to_string(),
         },
     );
     assert!(
@@ -1863,9 +1872,9 @@ fn test_wrapping_distance_allows_city_founding_beyond_min_spacing() {
     let settler2 = spawn_settler(&engine, PlayerId(0), TileCoord { x: 6, y: 5 });
     let result = engine.submit_command(
         PlayerId(0),
-        Command::FoundCity {
-            settler_id: settler2,
-            name: "Carthage".to_string(),
+        Command::PerformAction {
+            unit_id: settler2,
+            action_id: "found_city".to_string(),
         },
     );
     assert!(
@@ -1890,10 +1899,10 @@ fn test_found_city_suppressed_in_available_commands_when_too_close() {
     let available = engine.available_commands(PlayerId(0));
     let has_found_city = available
         .iter()
-        .any(|c| matches!(c, AvailableCommand::FoundCity { .. }));
+        .any(|c| matches!(c, AvailableCommand::UnitAction { action_id, .. } if action_id == "found_city"));
     assert!(
         !has_found_city,
-        "FoundCity should not be available when too close to existing city"
+        "found_city action should not be available when too close to existing city"
     );
 }
 
@@ -2044,7 +2053,7 @@ fn test_settler_production_reduces_population_by_2() {
                 world
                     .unit_types
                     .get(tid)
-                    .is_some_and(|ut| ut.traits.contains(&"found_city".to_string()))
+                    .is_some_and(|ut| ut.actions.contains(&"found_city".to_string()))
             }
         })
         .count();

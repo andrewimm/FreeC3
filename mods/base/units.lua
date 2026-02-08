@@ -49,5 +49,5 @@ UnitType.define({
     max_hp = 1,
     cost = 30,
     category = "civilian",
-    traits = {"found_city"},
+    actions = {"found_city"},
 })

@@ -199,6 +199,7 @@ mod tests {
                 cost: 10,
                 category: "melee".to_string(),
                 traits: vec![],
+                actions: vec![],
                 replaces: None,
                 requires_civ: None,
             };

@@ -156,6 +156,96 @@ pub fn register(lua: &Lua) -> LuaResult<()> {
         })?,
     )?;
 
+    // City.create(name, owner, x, y) -> city_id integer
+    // Creates a new city and pushes events/ids to pending queues.
+    city_table.set(
+        "create",
+        lua.create_function(|lua, (name, owner, x, y): (String, i64, i64, i64)| {
+            let world = lua
+                .app_data_ref::<Rc<RefCell<World>>>()
+                .ok_or_else(|| mlua::Error::external("world not initialized"))?
+                .clone();
+            let mut world = world.borrow_mut();
+            let player = crate::types::PlayerId(owner as u8);
+            let pos = crate::types::TileCoord {
+                x: x as u32,
+                y: y as u32,
+            };
+
+            let city_id = world.cities.spawn(name.clone(), player, pos);
+
+            // Set tile ownership for city radius tiles
+            let width = world.tiles.width as i64;
+            let height = world.tiles.height as i64;
+            let wrap_x = world.tiles.wrap_x;
+            let mut radius_tiles = Vec::new();
+            for dy in -2i64..=2 {
+                for dx in -2i64..=2 {
+                    if dx.abs() == 2 && dy.abs() == 2 {
+                        continue;
+                    }
+                    let ny = pos.y as i64 + dy;
+                    if ny < 0 || ny >= height {
+                        continue;
+                    }
+                    let nx = pos.x as i64 + dx;
+                    let actual_x = if wrap_x {
+                        nx.rem_euclid(width) as u32
+                    } else {
+                        if nx < 0 || nx >= width {
+                            continue;
+                        }
+                        nx as u32
+                    };
+                    radius_tiles.push(crate::types::TileCoord {
+                        x: actual_x,
+                        y: ny as u32,
+                    });
+                }
+            }
+            for tile_pos in &radius_tiles {
+                let tile_idx = world.tiles.idx(tile_pos.x, tile_pos.y);
+                world.tiles.owner[tile_idx] = Some(player);
+            }
+
+            // Push pending event and city_id
+            world
+                .pending_events
+                .push(crate::protocol::Event::CityFounded {
+                    city_id,
+                    at: pos,
+                    name,
+                    owner: player,
+                });
+            world.pending_city_ids.push(city_id);
+
+            Ok(city_id_to_lua(city_id))
+        })?,
+    )?;
+
+    // City.all_positions() -> array of {x, y} tables for all alive cities
+    city_table.set(
+        "all_positions",
+        lua.create_function(|lua, ()| {
+            let world = lua
+                .app_data_ref::<Rc<RefCell<World>>>()
+                .ok_or_else(|| mlua::Error::external("world not initialized"))?
+                .clone();
+            let world = world.borrow();
+            let result = lua.create_table()?;
+            let mut i = 1;
+            for (_, idx) in world.cities.iter_alive() {
+                let pos = world.cities.position[idx];
+                let entry = lua.create_table()?;
+                entry.set("x", pos.x as i64)?;
+                entry.set("y", pos.y as i64)?;
+                result.set(i, entry)?;
+                i += 1;
+            }
+            Ok(result)
+        })?,
+    )?;
+
     lua.globals().set("City", city_table)?;
     Ok(())
 }

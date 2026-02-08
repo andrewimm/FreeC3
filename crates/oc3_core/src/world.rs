@@ -2,8 +2,10 @@ use rand::SeedableRng;
 use rand_chacha::ChaCha8Rng;
 use serde::{Deserialize, Serialize};
 
+use crate::action::ActionRegistry;
 use crate::city::CityStore;
-use crate::protocol::{CitySnapshot, PlayerView, TileSnapshot, UnitSnapshot};
+use crate::id::{CityId, UnitId};
+use crate::protocol::{CitySnapshot, Event, PlayerView, TileSnapshot, UnitSnapshot};
 use crate::tile::{Terrain, TileStore, Visibility};
 use crate::types::PlayerId;
 use crate::unit::UnitStore;
@@ -37,6 +39,7 @@ pub struct World {
     pub units: UnitStore,
     pub cities: CityStore,
     pub unit_types: UnitTypeRegistry,
+    pub action_registry: ActionRegistry,
     pub players: Vec<Player>,
     pub turn: u32,
     pub current_player: PlayerId,
@@ -46,6 +49,15 @@ pub struct World {
     pub rng_seed: u64,
     /// Number of RNG calls made, for deterministic reconstruction.
     pub rng_calls: u64,
+    /// Pending events queued by Lua API functions during action on_complete.
+    #[serde(skip, default)]
+    pub pending_events: Vec<Event>,
+    /// Pending city IDs that need post-processing (reassign tiles, hooks).
+    #[serde(skip, default)]
+    pub pending_city_ids: Vec<CityId>,
+    /// Pending unit IDs that were consumed by Lua during action on_complete.
+    #[serde(skip, default)]
+    pub pending_consumed_units: Vec<UnitId>,
 }
 
 fn default_rng() -> ChaCha8Rng {
@@ -226,12 +238,16 @@ impl World {
             units: UnitStore::new(),
             cities: CityStore::new(),
             unit_types: UnitTypeRegistry::new(),
+            action_registry: ActionRegistry::new(),
             players,
             turn: 1,
             current_player: PlayerId(0),
             rng: ChaCha8Rng::seed_from_u64(config.seed),
             rng_seed: config.seed,
             rng_calls: 0,
+            pending_events: Vec::new(),
+            pending_city_ids: Vec::new(),
+            pending_consumed_units: Vec::new(),
         }
     }
 
@@ -259,12 +275,16 @@ impl World {
             units: UnitStore::new(),
             cities: CityStore::new(),
             unit_types: UnitTypeRegistry::new(),
+            action_registry: ActionRegistry::new(),
             players,
             turn: 1,
             current_player: PlayerId(0),
             rng: ChaCha8Rng::seed_from_u64(config.seed),
             rng_seed: config.seed,
             rng_calls: 0,
+            pending_events: Vec::new(),
+            pending_city_ids: Vec::new(),
+            pending_consumed_units: Vec::new(),
         }
     }
 }
@@ -320,6 +340,7 @@ mod tests {
             cost: 10,
             category: "melee".to_string(),
             traits: vec![],
+            actions: vec![],
             replaces: None,
             requires_civ: None,
         };
@@ -361,6 +382,7 @@ mod tests {
             cost: 10,
             category: "melee".to_string(),
             traits: vec![],
+            actions: vec![],
             replaces: None,
             requires_civ: None,
         };
@@ -418,6 +440,7 @@ mod tests {
             cost: 10,
             category: "melee".to_string(),
             traits: vec![],
+            actions: vec![],
             replaces: None,
             requires_civ: None,
         };
@@ -455,6 +478,7 @@ mod tests {
             cost: 10,
             category: "melee".to_string(),
             traits: vec![],
+            actions: vec![],
             replaces: None,
             requires_civ: None,
         };
