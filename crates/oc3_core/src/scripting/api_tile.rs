@@ -130,6 +130,17 @@ pub fn register(lua: &Lua) -> LuaResult<()> {
                     }
                     _ => {}
                 },
+                "improvement" => match value {
+                    Value::Integer(v) => {
+                        world.tiles.improvement[idx] = Some(crate::types::ImprovementId(v as u16));
+                        return Ok(true);
+                    }
+                    Value::Nil => {
+                        world.tiles.improvement[idx] = None;
+                        return Ok(true);
+                    }
+                    _ => {}
+                },
                 _ => {}
             }
             Ok(false)

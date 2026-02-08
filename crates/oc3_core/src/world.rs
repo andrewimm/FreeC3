@@ -124,6 +124,7 @@ impl World {
                 max_movement: self.units.max_movement[idx],
                 fortified: self.units.fortified[idx],
                 skipped: self.units.skipped[idx],
+                current_action: self.units.current_action[idx].clone(),
             });
         }
 

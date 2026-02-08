@@ -1,5 +1,5 @@
 use oc3_core::tile::Terrain;
-use oc3_core::types::PlayerId;
+use oc3_core::types::{ImprovementId, PlayerId};
 
 /// Map terrain types to RGB colors for rendering.
 pub fn terrain_color(terrain: Terrain) -> [f32; 3] {
@@ -40,6 +40,20 @@ pub fn road_tint(base: [f32; 3]) -> [f32; 3] {
         base[0] * (1.0 - t) + road[0] * t,
         base[1] * (1.0 - t) + road[1] * t,
         base[2] * (1.0 - t) + road[2] * t,
+    ]
+}
+
+/// Subtle improvement tint: mine=brown/amber, irrigation=blue-green.
+pub fn improvement_tint(base: [f32; 3], improvement: ImprovementId) -> [f32; 3] {
+    let (tint, t) = match improvement.0 {
+        1 => ([0.65, 0.45, 0.20], 0.25), // Mine: amber/brown
+        2 => ([0.20, 0.55, 0.50], 0.25), // Irrigation: blue-green
+        _ => return base,
+    };
+    [
+        base[0] * (1.0 - t) + tint[0] * t,
+        base[1] * (1.0 - t) + tint[1] * t,
+        base[2] * (1.0 - t) + tint[2] * t,
     ]
 }
 

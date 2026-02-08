@@ -1,5 +1,9 @@
 -- actions.lua — Action definitions for the base mod
 
+-- Improvement type constants (must match yields.lua)
+IMPROVEMENT_MINE = 1
+IMPROVEMENT_IRRIGATION = 2
+
 Action.define({
     id = "found_city",
     name = "Found City",
@@ -34,5 +38,80 @@ Action.define({
     on_complete = function(ctx)
         local name = CityNames.next(ctx.player_id)
         City.create(name, ctx.player_id, ctx.x, ctx.y)
+    end,
+})
+
+Action.define({
+    id = "build_road",
+    name = "Build Road",
+    hotkey = "R",
+    turns = 2,
+    consumes_unit = false,
+    valid_conditions = function(ctx)
+        if ctx.terrain == "ocean" or ctx.terrain == "coast" or ctx.terrain == "mountain" then
+            ctx.blocked = true
+            ctx.reason = "cannot build a road on " .. ctx.terrain
+            return ctx
+        end
+        local road = Tile.get(ctx.x, ctx.y, "road_level")
+        if road and road > 0 then
+            ctx.blocked = true
+            ctx.reason = "road already exists"
+            return ctx
+        end
+        return ctx
+    end,
+    on_complete = function(ctx)
+        Tile.set(ctx.x, ctx.y, "road_level", 1)
+    end,
+})
+
+Action.define({
+    id = "build_mine",
+    name = "Build Mine",
+    hotkey = "M",
+    turns = 3,
+    consumes_unit = false,
+    valid_conditions = function(ctx)
+        if ctx.terrain ~= "hill" then
+            ctx.blocked = true
+            ctx.reason = "mines can only be built on hills"
+            return ctx
+        end
+        local imp = Tile.get(ctx.x, ctx.y, "improvement")
+        if imp ~= nil then
+            ctx.blocked = true
+            ctx.reason = "improvement already exists"
+            return ctx
+        end
+        return ctx
+    end,
+    on_complete = function(ctx)
+        Tile.set(ctx.x, ctx.y, "improvement", IMPROVEMENT_MINE)
+    end,
+})
+
+Action.define({
+    id = "build_irrigation",
+    name = "Build Irrigation",
+    hotkey = "I",
+    turns = 3,
+    consumes_unit = false,
+    valid_conditions = function(ctx)
+        if ctx.terrain ~= "grassland" and ctx.terrain ~= "plains" and ctx.terrain ~= "desert" then
+            ctx.blocked = true
+            ctx.reason = "irrigation can only be built on grassland, plains, or desert"
+            return ctx
+        end
+        local imp = Tile.get(ctx.x, ctx.y, "improvement")
+        if imp ~= nil then
+            ctx.blocked = true
+            ctx.reason = "improvement already exists"
+            return ctx
+        end
+        return ctx
+    end,
+    on_complete = function(ctx)
+        Tile.set(ctx.x, ctx.y, "improvement", IMPROVEMENT_IRRIGATION)
     end,
 })

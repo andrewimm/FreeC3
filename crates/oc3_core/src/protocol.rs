@@ -306,6 +306,7 @@ pub struct UnitSnapshot {
     pub max_movement: i32,
     pub fortified: bool,
     pub skipped: bool,
+    pub current_action: Option<String>,
 }
 
 /// Snapshot of a city as seen by a player.

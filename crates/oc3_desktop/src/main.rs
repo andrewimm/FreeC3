@@ -36,7 +36,7 @@ mod ui_layer;
 use animation::AnimationState;
 use camera::{Camera, CameraUniform};
 use city_view::CityViewData;
-use colors::{ownership_tint, player_color, road_tint, terrain_color};
+use colors::{improvement_tint, ownership_tint, player_color, road_tint, terrain_color};
 use input::InputState;
 use instances::{CityInstance, TileInstance, UIRectInstance, UnitInstance};
 use renderer::Renderer;
@@ -250,6 +250,10 @@ fn build_tile_instances(
 
         if tile.road_level > 0 {
             color = road_tint(color);
+        }
+
+        if let Some(imp) = tile.improvement {
+            color = improvement_tint(color, imp);
         }
 
         if let Some(owner) = tile.owner {
@@ -1080,12 +1084,13 @@ impl DesktopApp {
                 .unwrap_or(false);
 
             if !unit_still_moveable {
-                // Find next moveable unit (excluding fortified and skipped)
+                // Find next moveable unit (excluding fortified, skipped, and acting)
                 let next = view.known_units.iter().find(|u| {
                     u.owner == game.viewing_player
                         && u.movement > 0
                         && !u.fortified
                         && !u.skipped
+                        && u.current_action.is_none()
                         && u.id != uid
                 });
                 if let Some(next_unit) = next {
@@ -1156,11 +1161,34 @@ impl DesktopApp {
             KeyCode::Enter | KeyCode::NumpadEnter => {
                 self.handle_end_turn();
             }
-            KeyCode::KeyF => {
-                self.handle_found_city();
-            }
             KeyCode::KeyX => {
                 self.handle_fortify();
+            }
+            key @ (KeyCode::KeyA
+            | KeyCode::KeyB
+            | KeyCode::KeyC
+            | KeyCode::KeyD
+            | KeyCode::KeyE
+            | KeyCode::KeyF
+            | KeyCode::KeyG
+            | KeyCode::KeyH
+            | KeyCode::KeyI
+            | KeyCode::KeyJ
+            | KeyCode::KeyK
+            | KeyCode::KeyL
+            | KeyCode::KeyM
+            | KeyCode::KeyN
+            | KeyCode::KeyO
+            | KeyCode::KeyP
+            | KeyCode::KeyQ
+            | KeyCode::KeyR
+            | KeyCode::KeyS
+            | KeyCode::KeyT
+            | KeyCode::KeyU
+            | KeyCode::KeyV
+            | KeyCode::KeyY
+            | KeyCode::KeyZ) => {
+                self.handle_action_hotkey(key);
             }
             KeyCode::Equal | KeyCode::NumpadAdd => {
                 if let Some(game) = &mut self.game_state {
@@ -1324,13 +1352,14 @@ impl DesktopApp {
             .submit_command(game.viewing_player, Command::FortifyUnit { unit_id });
         game.cached_view = None;
 
-        // Select next moveable unit (excluding fortified and skipped)
+        // Select next moveable unit (excluding fortified, skipped, and acting)
         let view = game.engine.player_view(game.viewing_player);
         let next = view.known_units.iter().find(|u| {
             u.owner == game.viewing_player
                 && u.movement > 0
                 && !u.fortified
                 && !u.skipped
+                && u.current_action.is_none()
                 && u.id != unit_id
         });
         if let Some(next_unit) = next {
@@ -1362,13 +1391,14 @@ impl DesktopApp {
             .submit_command(game.viewing_player, Command::SkipUnit { unit_id });
         game.cached_view = None;
 
-        // Select next moveable unit (excluding skipped)
+        // Select next moveable unit (excluding skipped and acting)
         let view = game.engine.player_view(game.viewing_player);
         let next = view.known_units.iter().find(|u| {
             u.owner == game.viewing_player
                 && u.movement > 0
                 && !u.fortified
                 && !u.skipped
+                && u.current_action.is_none()
                 && u.id != unit_id
         });
         if let Some(next_unit) = next {
@@ -1378,6 +1408,103 @@ impl DesktopApp {
             game.input.selected_unit = None;
         }
         game.cached_view = Some(view);
+    }
+
+    fn keycode_to_letter(key: KeyCode) -> Option<char> {
+        match key {
+            KeyCode::KeyA => Some('a'),
+            KeyCode::KeyB => Some('b'),
+            KeyCode::KeyC => Some('c'),
+            KeyCode::KeyD => Some('d'),
+            KeyCode::KeyE => Some('e'),
+            KeyCode::KeyF => Some('f'),
+            KeyCode::KeyG => Some('g'),
+            KeyCode::KeyH => Some('h'),
+            KeyCode::KeyI => Some('i'),
+            KeyCode::KeyJ => Some('j'),
+            KeyCode::KeyK => Some('k'),
+            KeyCode::KeyL => Some('l'),
+            KeyCode::KeyM => Some('m'),
+            KeyCode::KeyN => Some('n'),
+            KeyCode::KeyO => Some('o'),
+            KeyCode::KeyP => Some('p'),
+            KeyCode::KeyQ => Some('q'),
+            KeyCode::KeyR => Some('r'),
+            KeyCode::KeyS => Some('s'),
+            KeyCode::KeyT => Some('t'),
+            KeyCode::KeyU => Some('u'),
+            KeyCode::KeyV => Some('v'),
+            KeyCode::KeyW => Some('w'),
+            KeyCode::KeyY => Some('y'),
+            KeyCode::KeyZ => Some('z'),
+            _ => None,
+        }
+    }
+
+    fn handle_action_hotkey(&mut self, key: KeyCode) {
+        let letter = match Self::keycode_to_letter(key) {
+            Some(c) => c,
+            None => return,
+        };
+
+        // Check for a found_city action first (needs special handling for city view)
+        let is_found_city = {
+            let game = match &mut self.game_state {
+                Some(g) => g,
+                None => return,
+            };
+            if game.auto_play || game.game_over {
+                return;
+            }
+            let unit_id = match game.input.selected_unit {
+                Some(uid) => uid,
+                None => return,
+            };
+            if game.engine.current_player() != game.viewing_player {
+                return;
+            }
+
+            // Find an action for this unit with a matching hotkey
+            let available = game.engine.available_commands(game.viewing_player);
+            let matching_action = available.iter().find_map(|cmd| {
+                if let oc3_core::protocol::AvailableCommand::UnitAction {
+                    unit_id: uid,
+                    action_id,
+                    hotkey,
+                    ..
+                } = cmd
+                {
+                    if *uid == unit_id
+                        && hotkey
+                            .as_ref()
+                            .is_some_and(|h| h.to_lowercase() == letter.to_string())
+                    {
+                        return Some(action_id.clone());
+                    }
+                }
+                None
+            });
+
+            match matching_action {
+                Some(ref id) if id == "found_city" => true,
+                Some(action_id) => {
+                    let result = game.engine.submit_command(
+                        game.viewing_player,
+                        Command::PerformAction { unit_id, action_id },
+                    );
+                    game.cached_view = None;
+                    if result.errors.is_empty() {
+                        Self::select_first_moveable_unit(game);
+                    }
+                    return;
+                }
+                None => return,
+            }
+        };
+
+        if is_found_city {
+            self.handle_found_city();
+        }
     }
 
     fn handle_end_turn(&mut self) {
@@ -1571,7 +1698,11 @@ impl DesktopApp {
     fn select_first_moveable_unit(game: &mut GameState) {
         let view = game.engine.player_view(game.viewing_player);
         let next = view.known_units.iter().find(|u| {
-            u.owner == game.viewing_player && u.movement > 0 && !u.fortified && !u.skipped
+            u.owner == game.viewing_player
+                && u.movement > 0
+                && !u.fortified
+                && !u.skipped
+                && u.current_action.is_none()
         });
         if let Some(unit) = next {
             game.input.selected_unit = Some(unit.id);
@@ -1754,10 +1885,13 @@ impl DesktopApp {
         let can_end_turn = if auto_play {
             false
         } else {
-            let has_unhandled = view
-                .known_units
-                .iter()
-                .any(|u| u.owner == viewing_player && u.movement > 0 && !u.fortified && !u.skipped);
+            let has_unhandled = view.known_units.iter().any(|u| {
+                u.owner == viewing_player
+                    && u.movement > 0
+                    && !u.fortified
+                    && !u.skipped
+                    && u.current_action.is_none()
+            });
             let has_idle_city = view.own_cities.iter().any(|c| c.producing.is_none());
             !has_unhandled && !has_idle_city
         };
@@ -2302,6 +2436,9 @@ impl DesktopApp {
             let mut color = terrain_color(ts.terrain);
             if ts.road_level > 0 {
                 color = road_tint(color);
+            }
+            if let Some(imp) = ts.improvement {
+                color = improvement_tint(color, imp);
             }
             // Worked tiles get brighter tint
             if worked_set.contains(&ts.coord) {

@@ -2,6 +2,7 @@ mod city_tests;
 mod combat_tests;
 mod core_tests;
 mod movement_zoc_tests;
+mod worker_tests;
 
 use super::*;
 use crate::id::GenId;

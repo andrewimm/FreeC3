@@ -31,5 +31,12 @@ register_hook("on_calculate_tile_yield", function(ctx)
         ctx.commerce = ctx.commerce + 1
     end
 
+    -- Improvement bonuses
+    if ctx.improvement == 1 then       -- Mine
+        ctx.shields = ctx.shields + 1
+    elseif ctx.improvement == 2 then   -- Irrigation
+        ctx.food = ctx.food + 1
+    end
+
     return ctx
 end, 50)

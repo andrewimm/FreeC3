@@ -97,7 +97,7 @@ impl Engine {
 
     /// Calculates the yield (food, shields, commerce) for a tile by firing the Lua hook.
     pub fn calculate_tile_yield(&self, x: u32, y: u32) -> (i32, i32, i32) {
-        let (terrain_str, road_level) = {
+        let (terrain_str, road_level, improvement) = {
             let world = self.world.borrow();
             let tile_idx = world.tiles.idx(x, y);
             let terrain = match world.tiles.terrain[tile_idx] {
@@ -112,7 +112,16 @@ impl Engine {
                 crate::tile::Terrain::Forest => "forest",
                 crate::tile::Terrain::Jungle => "jungle",
             };
-            (terrain.to_string(), world.tiles.road_level[tile_idx])
+            (
+                terrain.to_string(),
+                world.tiles.road_level[tile_idx],
+                world.tiles.improvement[tile_idx],
+            )
+        };
+
+        let improvement_str = match improvement {
+            Some(id) => format!("{}", id.0),
+            None => "nil".to_string(),
         };
 
         let code = format!(
@@ -122,6 +131,7 @@ impl Engine {
                 y = {y},
                 terrain = "{terrain}",
                 road_level = {road_level},
+                improvement = {improvement},
                 food = 0,
                 shields = 0,
                 commerce = 0
@@ -131,6 +141,7 @@ impl Engine {
             "#,
             terrain = terrain_str,
             road_level = road_level,
+            improvement = improvement_str,
         );
 
         match self.scripts.lua.load(&code).eval::<mlua::Table>() {

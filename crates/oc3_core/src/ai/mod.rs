@@ -77,6 +77,13 @@ impl SimpleAgent {
             .any(|u| u.owner == view.player && u.unit_type_name == "settler")
     }
 
+    /// Check if the player already has a worker unit.
+    fn has_worker_unit(view: &PlayerView) -> bool {
+        view.known_units
+            .iter()
+            .any(|u| u.owner == view.player && u.unit_type_name == "worker")
+    }
+
     /// Find a distant exploration goal — the nearest tile that is revealed but not
     /// visible (or any tile the AI hasn't seen near visible boundaries).
     fn pick_exploration_goal(&mut self, view: &PlayerView, unit_pos: TileCoord) -> TileCoord {
@@ -212,7 +219,11 @@ impl SimpleAgent {
     fn count_military_units(&self, view: &PlayerView) -> usize {
         view.known_units
             .iter()
-            .filter(|u| u.owner == view.player && u.unit_type_name != "settler")
+            .filter(|u| {
+                u.owner == view.player
+                    && u.unit_type_name != "settler"
+                    && u.unit_type_name != "worker"
+            })
             .count()
     }
 }
@@ -241,8 +252,27 @@ impl Agent for SimpleAgent {
             }
         }
 
-        // 2. Set production for idle cities
+        // 2. Worker actions: build improvements when available
+        for cmd in available {
+            if let AvailableCommand::UnitAction {
+                unit_id, action_id, ..
+            } = cmd
+            {
+                if action_id == "build_mine"
+                    || action_id == "build_irrigation"
+                    || action_id == "build_road"
+                {
+                    return Command::PerformAction {
+                        unit_id: *unit_id,
+                        action_id: action_id.clone(),
+                    };
+                }
+            }
+        }
+
+        // 3. Set production for idle cities
         let has_settler = Self::has_settler_unit(view);
+        let has_worker = Self::has_worker_unit(view);
         for cmd in available {
             if let AvailableCommand::SetProduction { city_id, options } = cmd {
                 // Check if this city already has production set
@@ -252,10 +282,13 @@ impl Agent for SimpleAgent {
                     let military_count = self.count_military_units(view);
                     let city_count = view.own_cities.len();
 
-                    // Heuristic: warriors if < 3 military, settlers if < 3 cities
-                    // (but only if we don't already have a settler), else warriors
+                    // Heuristic: warriors if < 3 military, worker if don't have one,
+                    // settlers if < 3 cities (but only if we don't already have a settler),
+                    // else warriors
                     let target_name = if military_count < 3 {
                         "warrior"
+                    } else if !has_worker {
+                        "worker"
                     } else if city_count < 3 && !has_settler {
                         "settler"
                     } else {
@@ -294,8 +327,8 @@ impl Agent for SimpleAgent {
                         None => continue,
                     };
 
-                    // Don't attack with settlers
-                    if unit.unit_type_name == "settler" {
+                    // Don't attack with civilians
+                    if unit.unit_type_name == "settler" || unit.unit_type_name == "worker" {
                         continue;
                     }
 
@@ -356,6 +389,26 @@ impl Agent for SimpleAgent {
                         Some(u) => u,
                         None => continue,
                     };
+
+                    // Workers: explore (no special goal-based movement)
+                    if unit.unit_type_name == "worker" {
+                        let goal = self.pick_exploration_goal(view, unit.position);
+                        if valid_destinations.contains(&goal) {
+                            return Command::MoveUnit {
+                                unit_id: *unit_id,
+                                destination: goal,
+                            };
+                        }
+                        if let Some(dest) =
+                            self.move_toward_adjacent(valid_destinations, goal, wrap)
+                        {
+                            return Command::MoveUnit {
+                                unit_id: *unit_id,
+                                destination: dest,
+                            };
+                        }
+                        continue;
+                    }
 
                     // Settlers: move toward the best city site
                     if unit.unit_type_name == "settler" {

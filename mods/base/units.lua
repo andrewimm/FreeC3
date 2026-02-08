@@ -51,3 +51,14 @@ UnitType.define({
     category = "civilian",
     actions = {"found_city"},
 })
+
+UnitType.define({
+    name = "worker",
+    attack = 0,
+    defense = 0,
+    movement = 1,
+    max_hp = 1,
+    cost = 15,
+    category = "civilian",
+    actions = {"build_road", "build_mine", "build_irrigation"},
+})
