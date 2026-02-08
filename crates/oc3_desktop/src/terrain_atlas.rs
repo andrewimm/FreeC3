@@ -1,78 +1,120 @@
-use std::collections::HashMap;
+use std::collections::HashSet;
 use std::path::Path;
 
 use oc3_core::tile::Terrain;
 
-/// Civ3 tile dimensions in pixels.
-const TILE_W: u32 = 128;
-const TILE_H: u32 = 64;
-
-/// Configuration for extracting a terrain tile from a PCX file.
-struct TerrainTextureConfig {
-    /// PCX filename relative to Art/Terrain/ (e.g. "xtgc.pcx")
+/// Configuration for a Civ3 terrain PCX file.
+/// Each PCX is a 9×9 grid of tiles encoding 3^4 = 81 neighbor-transition variants
+/// for 3 terrain types.
+struct TerrainFileConfig {
     filename: &'static str,
-    /// Source rect within the PCX: (x, y) top-left corner in pixels
-    src_x: u32,
-    src_y: u32,
+    terrains: [Terrain; 3],
 }
 
-/// Returns terrain texture configs. Initially just grassland.
-fn terrain_configs() -> Vec<(Terrain, TerrainTextureConfig)> {
-    vec![(
-        Terrain::Grassland,
-        TerrainTextureConfig {
+/// Metadata for a loaded PCX file within the atlas.
+struct LoadedFile {
+    terrains: [Terrain; 3],
+    tile_w: u32,
+    tile_h: u32,
+    y_offset: u32, // pixel offset in the vertical atlas
+}
+
+/// The 6 Civ3 terrain PCX files covering Grassland, Plains, Desert, Tundra, and Coast.
+fn terrain_file_configs() -> Vec<TerrainFileConfig> {
+    use Terrain::*;
+    vec![
+        TerrainFileConfig {
             filename: "xggc.pcx",
-            src_x: 129,
-            src_y: 1,
+            terrains: [Grassland, Grassland, Coast],
         },
-    )]
+        TerrainFileConfig {
+            filename: "xtgc.pcx",
+            terrains: [Tundra, Grassland, Coast],
+        },
+        TerrainFileConfig {
+            filename: "xdgc.pcx",
+            terrains: [Desert, Grassland, Coast],
+        },
+        TerrainFileConfig {
+            filename: "xdgp.pcx",
+            terrains: [Desert, Grassland, Plains],
+        },
+        TerrainFileConfig {
+            filename: "xdpc.pcx",
+            terrains: [Desert, Plains, Coast],
+        },
+        TerrainFileConfig {
+            filename: "xpgc.pcx",
+            terrains: [Plains, Grassland, Coast],
+        },
+    ]
 }
 
-/// Holds a GPU texture atlas of terrain tiles and per-terrain UV rects.
+/// Holds a GPU texture atlas of terrain tiles and per-file metadata for variant lookup.
 pub struct TerrainAtlas {
     pub bind_group_layout: wgpu::BindGroupLayout,
     pub bind_group: wgpu::BindGroup,
-    regions: HashMap<Terrain, [f32; 4]>,
+    files: Vec<LoadedFile>,
+    atlas_w: u32,
+    atlas_h: u32,
 }
 
 impl TerrainAtlas {
-    /// Create a 1x1 white fallback texture (no terrain textures loaded).
+    /// Create a 1×1 white fallback texture (no terrain textures loaded).
     pub fn fallback(device: &wgpu::Device, queue: &wgpu::Queue) -> Self {
         let (bind_group_layout, bind_group) =
             create_atlas_texture(device, queue, 1, 1, &[255, 255, 255, 255]);
         TerrainAtlas {
             bind_group_layout,
             bind_group,
-            regions: HashMap::new(),
+            files: Vec::new(),
+            atlas_w: 1,
+            atlas_h: 1,
         }
     }
 
     /// Load terrain textures from a Civ3 resource directory and build the atlas.
-    /// Falls back gracefully for missing or corrupt files.
+    /// Each PCX file is loaded as a full image and stacked vertically.
     pub fn from_resource_dir(
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         resource_dir: &Path,
     ) -> Self {
-        let configs = terrain_configs();
-        if configs.is_empty() {
-            return Self::fallback(device, queue);
-        }
-
+        let configs = terrain_file_configs();
         let terrain_art_dir = resource_dir.join("Art").join("Terrain");
 
-        // Load each terrain's tile data
-        let mut loaded: Vec<(Terrain, Vec<u8>)> = Vec::new();
-        for (terrain, config) in &configs {
+        // Load each PCX file as a full RGBA image
+        struct RawFile {
+            terrains: [Terrain; 3],
+            width: u32,
+            height: u32,
+            data: Vec<u8>,
+        }
+
+        let mut raw_files: Vec<RawFile> = Vec::new();
+        for config in &configs {
             let pcx_path = terrain_art_dir.join(config.filename);
-            match load_terrain_tile(&pcx_path, config.src_x, config.src_y) {
-                Ok(rgba) => {
-                    loaded.push((*terrain, rgba));
-                }
+            match std::fs::read(&pcx_path) {
+                Ok(file_data) => match oc3_pcx::read_pcx(&file_data) {
+                    Ok(image) => {
+                        raw_files.push(RawFile {
+                            terrains: config.terrains,
+                            width: image.width as u32,
+                            height: image.height as u32,
+                            data: image.data,
+                        });
+                    }
+                    Err(e) => {
+                        log::warn!(
+                            "Failed to decode PCX {}: {}",
+                            pcx_path.display(),
+                            e
+                        );
+                    }
+                },
                 Err(e) => {
                     log::warn!(
-                        "Failed to load terrain texture {:?} from {}: {}",
-                        terrain,
+                        "Failed to read {}: {}",
                         pcx_path.display(),
                         e
                     );
@@ -80,43 +122,52 @@ impl TerrainAtlas {
             }
         }
 
-        if loaded.is_empty() {
-            log::warn!("No terrain textures loaded, using fallback");
+        if raw_files.is_empty() {
+            log::warn!("No terrain PCX files loaded, using fallback");
             return Self::fallback(device, queue);
         }
 
-        // Build horizontal strip atlas
-        let atlas_w = TILE_W * loaded.len() as u32;
-        let atlas_h = TILE_H;
-        let mut atlas_data = vec![0u8; (atlas_w * atlas_h * 4) as usize];
+        // All PCX files should have the same width; use the first as canonical
+        let atlas_w = raw_files[0].width;
+        let mut atlas_h: u32 = 0;
+        let mut files: Vec<LoadedFile> = Vec::new();
 
-        let mut regions = HashMap::new();
-        for (i, (terrain, tile_rgba)) in loaded.iter().enumerate() {
-            let x_offset = i as u32 * TILE_W;
-            // Copy tile pixels into atlas row by row
-            for row in 0..TILE_H {
-                let src_start = (row * TILE_W * 4) as usize;
-                let src_end = src_start + (TILE_W * 4) as usize;
-                let dst_start = ((row * atlas_w + x_offset) * 4) as usize;
-                let dst_end = dst_start + (TILE_W * 4) as usize;
-                if src_end <= tile_rgba.len() {
-                    atlas_data[dst_start..dst_end].copy_from_slice(&tile_rgba[src_start..src_end]);
+        for raw in &raw_files {
+            let tile_w = raw.width / 9;
+            let tile_h = raw.height / 9;
+            files.push(LoadedFile {
+                terrains: raw.terrains,
+                tile_w,
+                tile_h,
+                y_offset: atlas_h,
+            });
+            atlas_h += raw.height;
+        }
+
+        // Build vertical atlas: stack all PCX images top to bottom
+        let mut atlas_data = vec![0u8; (atlas_w * atlas_h * 4) as usize];
+        let mut y_cursor: u32 = 0;
+        for raw in &raw_files {
+            // If this file's width matches atlas width, copy row by row
+            let copy_w = raw.width.min(atlas_w);
+            for row in 0..raw.height {
+                let src_start = (row * raw.width * 4) as usize;
+                let src_end = src_start + (copy_w * 4) as usize;
+                let dst_start = ((y_cursor + row) * atlas_w * 4) as usize;
+                let dst_end = dst_start + (copy_w * 4) as usize;
+                if src_end <= raw.data.len() && dst_end <= atlas_data.len() {
+                    atlas_data[dst_start..dst_end]
+                        .copy_from_slice(&raw.data[src_start..src_end]);
                 }
             }
-
-            // UV rect: [u, v, w, h] normalized to atlas dimensions
-            let u = x_offset as f32 / atlas_w as f32;
-            let v = 0.0;
-            let w = TILE_W as f32 / atlas_w as f32;
-            let h = 1.0; // full height of atlas
-            regions.insert(*terrain, [u, v, w, h]);
+            y_cursor += raw.height;
         }
 
         log::info!(
-            "Built terrain atlas: {}x{} with {} terrain(s)",
+            "Built terrain atlas: {}x{} with {} PCX file(s)",
             atlas_w,
             atlas_h,
-            regions.len()
+            files.len()
         );
 
         let (bind_group_layout, bind_group) =
@@ -125,51 +176,123 @@ impl TerrainAtlas {
         TerrainAtlas {
             bind_group_layout,
             bind_group,
-            regions,
+            files,
+            atlas_w,
+            atlas_h,
         }
     }
 
-    /// Returns atlas UV rect for a terrain type, or [0,0,0,0] if no texture loaded.
-    pub fn get_rect(&self, terrain: Terrain) -> [f32; 4] {
-        self.regions.get(&terrain).copied().unwrap_or([0.0; 4])
+    /// Returns atlas UV rect for a terrain tile given its center terrain and
+    /// 4 edge-sharing neighbors [N, W, E, S].
+    ///
+    /// The 9×9 grid in each PCX encodes 3^4 = 81 variants:
+    ///   index = N_slot×1 + W_slot×3 + E_slot×9 + S_slot×27
+    ///   col = index % 9,  row = index / 9
+    pub fn get_rect(&self, center: Terrain, neighbors: [Terrain; 4]) -> [f32; 4] {
+        if self.files.is_empty() {
+            return [0.0; 4];
+        }
+
+        // Collect all unique terrains we need to represent
+        let mut needed: HashSet<Terrain> = HashSet::new();
+        needed.insert(center);
+        for &n in &neighbors {
+            needed.insert(n);
+        }
+
+        // Find the best file: must contain all needed terrains (deduplicated).
+        // Prefer files that contain the center terrain.
+        let file = match self.select_file(center, &needed) {
+            Some(f) => f,
+            None => return [0.0; 4],
+        };
+
+        // Map each neighbor to a slot (0, 1, or 2) in the file's terrain triplet.
+        // If a neighbor terrain isn't in the file, substitute the center terrain's slot.
+        let center_slot = terrain_slot(&file.terrains, center);
+        let n_slot = terrain_slot_or(&file.terrains, neighbors[0], center_slot);
+        let w_slot = terrain_slot_or(&file.terrains, neighbors[1], center_slot);
+        let e_slot = terrain_slot_or(&file.terrains, neighbors[2], center_slot);
+        let s_slot = terrain_slot_or(&file.terrains, neighbors[3], center_slot);
+
+        let index = n_slot + w_slot * 3 + e_slot * 9 + s_slot * 27;
+        let col = index % 9;
+        let row = index / 9;
+
+        let px_x = col * file.tile_w;
+        let px_y = file.y_offset + row * file.tile_h;
+
+        [
+            px_x as f32 / self.atlas_w as f32,
+            px_y as f32 / self.atlas_h as f32,
+            file.tile_w as f32 / self.atlas_w as f32,
+            file.tile_h as f32 / self.atlas_h as f32,
+        ]
+    }
+
+    /// Select the best PCX file for the given center terrain and needed terrain set.
+    fn select_file(&self, center: Terrain, needed: &HashSet<Terrain>) -> Option<&LoadedFile> {
+        // Only terrains covered by PCX files
+        if !is_pcx_terrain(center) {
+            return None;
+        }
+
+        let mut best: Option<&LoadedFile> = None;
+        let mut best_score: i32 = -1;
+
+        for file in &self.files {
+            let file_set: HashSet<Terrain> = file.terrains.iter().copied().collect();
+
+            // File must contain the center terrain
+            if !file_set.contains(&center) {
+                continue;
+            }
+
+            // Score: how many of the needed terrains does this file cover?
+            let mut score: i32 = 0;
+            for t in needed {
+                if file_set.contains(t) {
+                    score += 1;
+                }
+            }
+
+            if score > best_score {
+                best_score = score;
+                best = Some(file);
+            }
+        }
+
+        best
     }
 }
 
-/// Load a single terrain tile from a PCX file, extracting a TILE_W x TILE_H subrect.
-fn load_terrain_tile(
-    pcx_path: &Path,
-    src_x: u32,
-    src_y: u32,
-) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
-    let file_data = std::fs::read(pcx_path)?;
-    let image = oc3_pcx::read_pcx(&file_data)?;
+/// Terrains that have PCX transition files.
+fn is_pcx_terrain(t: Terrain) -> bool {
+    matches!(
+        t,
+        Terrain::Grassland | Terrain::Plains | Terrain::Desert | Terrain::Tundra | Terrain::Coast
+    )
+}
 
-    let img_w = image.width as u32;
-    let img_h = image.height as u32;
-
-    if src_x + TILE_W > img_w || src_y + TILE_H > img_h {
-        return Err(format!(
-            "Subrect ({},{})..({},{}) exceeds image {}x{}",
-            src_x,
-            src_y,
-            src_x + TILE_W,
-            src_y + TILE_H,
-            img_w,
-            img_h
-        )
-        .into());
+/// Find the slot index (0, 1, or 2) for a terrain in a file's terrain triplet.
+/// Returns the first matching slot.
+fn terrain_slot(terrains: &[Terrain; 3], target: Terrain) -> u32 {
+    for (i, &t) in terrains.iter().enumerate() {
+        if t == target {
+            return i as u32;
+        }
     }
+    0
+}
 
-    let mut out = vec![0u8; (TILE_W * TILE_H * 4) as usize];
-    for row in 0..TILE_H {
-        let src_row_start = ((src_y + row) * img_w + src_x) as usize * 4;
-        let src_row_end = src_row_start + (TILE_W as usize * 4);
-        let dst_row_start = (row * TILE_W) as usize * 4;
-        let dst_row_end = dst_row_start + (TILE_W as usize * 4);
-        out[dst_row_start..dst_row_end].copy_from_slice(&image.data[src_row_start..src_row_end]);
+/// Find the slot for a terrain, or return a fallback slot if not found.
+fn terrain_slot_or(terrains: &[Terrain; 3], target: Terrain, fallback: u32) -> u32 {
+    for (i, &t) in terrains.iter().enumerate() {
+        if t == target {
+            return i as u32;
+        }
     }
-
-    Ok(out)
+    fallback
 }
 
 /// Create a GPU texture + sampler + bind group for the terrain atlas.

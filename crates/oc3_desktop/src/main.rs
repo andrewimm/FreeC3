@@ -19,7 +19,7 @@ use winit::window::{WindowAttributes, WindowId};
 use oc3_core::ai::{Agent, SimpleAgent};
 use oc3_core::engine::{Engine, GameConfig};
 use oc3_core::protocol::{Command, Event, PlayerView, TileSnapshot};
-use oc3_core::tile::Visibility;
+use oc3_core::tile::{Terrain, Visibility};
 use oc3_core::types::{PlayerId, TileCoord};
 use oc3_core::world::WorldConfig;
 
@@ -266,6 +266,26 @@ fn build_tile_instances(
 ) -> Vec<TileInstance> {
     let mut instances = Vec::with_capacity(view.visible_tiles.len());
 
+    // Build terrain lookup for neighbor queries
+    let terrain_map: HashMap<(u32, u32), Terrain> = view
+        .visible_tiles
+        .iter()
+        .map(|t| ((t.coord.x, t.coord.y), t.terrain))
+        .collect();
+
+    let neighbor_terrain = |coord: TileCoord, dx: i32, dy: i32, fallback: Terrain| -> Terrain {
+        let nx = (coord.x as i32 + dx).rem_euclid(view.map_width as i32) as u32;
+        let ny = coord.y as i32 + dy;
+        let ny = if view.wrap_y {
+            ny.rem_euclid(view.map_height as i32) as u32
+        } else if ny < 0 || ny >= view.map_height as i32 {
+            return fallback;
+        } else {
+            ny as u32
+        };
+        terrain_map.get(&(nx, ny)).copied().unwrap_or(fallback)
+    };
+
     for tile in &view.visible_tiles {
         let mut color = terrain_color(tile.terrain);
 
@@ -337,7 +357,12 @@ fn build_tile_instances(
             visibility,
             border_color,
             border_mask: border_mask as f32,
-            atlas_rect: terrain_atlas.get_rect(tile.terrain),
+            atlas_rect: terrain_atlas.get_rect(tile.terrain, [
+                neighbor_terrain(tile.coord, 0, -1, tile.terrain),
+                neighbor_terrain(tile.coord, -1, 0, tile.terrain),
+                neighbor_terrain(tile.coord, 1, 0, tile.terrain),
+                neighbor_terrain(tile.coord, 0, 1, tile.terrain),
+            ]),
         });
     }
 
@@ -2067,6 +2092,26 @@ impl DesktopApp {
                 )
             })
         });
+        let hovered_tile_info: String = game
+            .input
+            .hovered_tile
+            .and_then(|coord| {
+                view.visible_tiles
+                    .iter()
+                    .find(|t| t.coord == coord && t.visibility != Visibility::Unseen)
+            })
+            .map(|t| {
+                let mut info = format!("{:?} ({},{})", t.terrain, t.coord.x, t.coord.y);
+                if let Some(imp) = t.improvement {
+                    info.push_str(&format!(" | {:?}", imp));
+                }
+                if t.road_level > 0 {
+                    info.push_str(" | Road");
+                }
+                info
+            })
+            .unwrap_or_default();
+
         let auto_play = game.auto_play;
         let science_per_turn = view.science_per_turn;
         let researching = view.researching.clone();
@@ -2195,6 +2240,19 @@ impl DesktopApp {
             );
             unit_buffer.shape_until_scroll(&mut ts.font_system, false);
 
+            let tile_info_width = hovered_tile_info.len() as f32 * 9.0 + 20.0;
+            let mut tile_info_buffer =
+                TextBuffer::new(&mut ts.font_system, Metrics::new(16.0, 20.0));
+            tile_info_buffer.set_size(&mut ts.font_system, Some(tile_info_width), Some(24.0));
+            tile_info_buffer.set_text(
+                &mut ts.font_system,
+                &hovered_tile_info,
+                &Attrs::new().family(Family::Monospace),
+                Shaping::Basic,
+                None,
+            );
+            tile_info_buffer.shape_until_scroll(&mut ts.font_system, false);
+
             let mut all_text_areas = vec![
                 TextArea {
                     buffer: &hud_buffer,
@@ -2222,6 +2280,20 @@ impl DesktopApp {
                         bottom: height_f as i32,
                     },
                     default_color: TextColor::rgb(255, 255, 180),
+                    custom_glyphs: &[],
+                },
+                TextArea {
+                    buffer: &tile_info_buffer,
+                    left: width_f - tile_info_width - 220.0,
+                    top: height_f - 28.0,
+                    scale: 1.0,
+                    bounds: TextBounds {
+                        left: 0,
+                        top: 0,
+                        right: width_f as i32,
+                        bottom: height_f as i32,
+                    },
+                    default_color: TextColor::rgb(200, 220, 255),
                     custom_glyphs: &[],
                 },
             ];
