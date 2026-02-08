@@ -1,4 +1,4 @@
-// City instanced rendering shader
+// City instanced rendering shader — isometric projection
 // Renders filled square with border for city markers
 
 struct CameraUniform {
@@ -42,10 +42,21 @@ fn vs_main(
 ) -> VertexOutput {
     let local = QUAD_VERTICES[vertex_index];
 
-    // City square: centered on tile, sized 0.7 tiles
+    // Compute iso center of tile
     let city_size = 0.7;
-    let city_offset = (1.0 - city_size) / 2.0;
-    let world_pos = instance.position + city_offset + local * city_size;
+    let tile_pos = instance.position + vec2<f32>(0.5, 0.5);
+    let iso_center = vec2<f32>(
+        tile_pos.x - tile_pos.y,
+        (tile_pos.x + tile_pos.y) * 0.5
+    );
+
+    // City quad: axis-aligned rectangle in iso space centered at iso_center
+    let half_w = city_size;       // half of iso tile width * city_size
+    let half_h = city_size * 0.5; // half of iso tile height * city_size
+    let world_pos = iso_center + vec2<f32>(
+        (local.x - 0.5) * half_w * 2.0,
+        (local.y - 0.5) * half_h * 2.0
+    );
 
     let offset = (world_pos - camera.center) * camera.zoom;
     let clip_x = offset.x / (camera.viewport_w * 0.5);

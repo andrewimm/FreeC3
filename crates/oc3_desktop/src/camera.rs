@@ -1,22 +1,37 @@
 use oc3_core::types::TileCoord;
 
-/// Camera for 2D tile-based map rendering.
+/// Convert logical tile coordinates to isometric world coordinates.
+/// iso_x = lx - ly, iso_y = (lx + ly) * 0.5
+#[inline]
+pub fn logical_to_iso(lx: f32, ly: f32) -> (f32, f32) {
+    (lx - ly, (lx + ly) * 0.5)
+}
+
+/// Convert isometric world coordinates back to logical tile coordinates.
+/// lx = ix/2 + iy, ly = iy - ix/2
+#[inline]
+pub fn iso_to_logical(ix: f32, iy: f32) -> (f32, f32) {
+    (ix / 2.0 + iy, iy - ix / 2.0)
+}
+
+/// Camera for 2D isometric map rendering.
 ///
-/// Coordinates: world space is tile-based (1 unit = 1 tile).
-/// The camera center and zoom define the visible region.
+/// Camera center lives in iso world space. The shader performs the
+/// logical-to-iso transform per-instance, so instance data stays in
+/// logical tile coordinates.
 pub struct Camera {
-    /// Center of the viewport in world (tile) coordinates.
+    /// Center of the viewport in iso world coordinates.
     pub center_x: f32,
     pub center_y: f32,
-    /// Pixels per tile.
+    /// Pixels per iso unit.
     pub zoom: f32,
     /// Viewport dimensions in pixels.
     pub viewport_width: f32,
     pub viewport_height: f32,
-    /// Map dimensions in tiles (for clamping).
+    /// Map dimensions in logical tiles (for clamping).
     pub map_width: f32,
     pub map_height: f32,
-    /// Whether the map wraps on the x-axis.
+    /// Whether the map wraps on the logical x-axis.
     pub wrap_x: bool,
 }
 
@@ -34,6 +49,14 @@ pub struct CameraUniform {
 }
 
 impl Camera {
+    /// Iso extent of the full map.
+    fn iso_extent(map_width: f32, map_height: f32) -> (f32, f32) {
+        // The iso bounding box of a W x H logical grid:
+        // iso_x ranges from -(H) to +(W), so width = W + H
+        // iso_y ranges from 0 to (W+H)/2, so height = (W + H) / 2
+        (map_width + map_height, (map_width + map_height) / 2.0)
+    }
+
     pub fn new(
         map_width: f32,
         map_height: f32,
@@ -45,9 +68,12 @@ impl Camera {
             Self::compute_min_zoom(map_width, map_height, viewport_width, viewport_height);
         let zoom = min_zoom;
 
+        // Center on the logical map center
+        let (cx, cy) = logical_to_iso(map_width / 2.0, map_height / 2.0);
+
         Camera {
-            center_x: map_width / 2.0,
-            center_y: map_height / 2.0,
+            center_x: cx,
+            center_y: cy,
             zoom,
             viewport_width,
             viewport_height,
@@ -57,15 +83,16 @@ impl Camera {
         }
     }
 
-    /// Minimum zoom so the viewport never exceeds map dimensions.
+    /// Minimum zoom so the viewport never exceeds the iso map extent.
     fn compute_min_zoom(
         map_width: f32,
         map_height: f32,
         viewport_width: f32,
         viewport_height: f32,
     ) -> f32 {
-        let zoom_x = viewport_width / map_width;
-        let zoom_y = viewport_height / map_height;
+        let (iso_w, iso_h) = Self::iso_extent(map_width, map_height);
+        let zoom_x = viewport_width / iso_w;
+        let zoom_y = viewport_height / iso_h;
         zoom_x.max(zoom_y).max(4.0)
     }
 
@@ -106,65 +133,83 @@ impl Camera {
     }
 
     /// Clamp or wrap camera center depending on wrap_x.
+    /// Works by converting to logical space, clamping/wrapping there,
+    /// then converting back to iso.
     fn constrain_position(&mut self) {
-        let half_h = self.viewport_height / (2.0 * self.zoom);
+        let (mut lx, mut ly) = iso_to_logical(self.center_x, self.center_y);
 
-        // Y is always clamped (no vertical wrapping)
-        self.center_y = self.center_y.clamp(half_h, self.map_height - half_h);
+        // Compute the logical extent visible from the viewport.
+        // In iso space, viewport half-sizes in iso units:
+        let iso_half_w = self.viewport_width / (2.0 * self.zoom);
+        let iso_half_h = self.viewport_height / (2.0 * self.zoom);
+        // The worst-case logical extent covered by the viewport is
+        // approximately iso_half_w/2 + iso_half_h in each logical axis.
+        let margin = iso_half_w / 2.0 + iso_half_h;
+
+        // Clamp y, centering when the map is smaller than the viewport
+        let min_y = margin;
+        let max_y = self.map_height - margin;
+        if min_y >= max_y {
+            ly = self.map_height / 2.0;
+        } else {
+            ly = ly.clamp(min_y, max_y);
+        }
 
         if self.wrap_x {
-            // Wrap x modulo map_width so center stays in [0, map_width)
-            self.center_x = self.center_x.rem_euclid(self.map_width);
+            lx = lx.rem_euclid(self.map_width);
         } else {
-            let half_w = self.viewport_width / (2.0 * self.zoom);
-            self.center_x = self.center_x.clamp(half_w, self.map_width - half_w);
+            let min_x = margin;
+            let max_x = self.map_width - margin;
+            if min_x >= max_x {
+                lx = self.map_width / 2.0;
+            } else {
+                lx = lx.clamp(min_x, max_x);
+            }
         }
+
+        let (ix, iy) = logical_to_iso(lx, ly);
+        self.center_x = ix;
+        self.center_y = iy;
     }
 
-    /// Returns the x offsets at which instances should be duplicated for wrapping.
-    /// Always includes 0.0. For wrapping maps, may include ±map_width.
+    /// Returns the logical x offsets at which instances should be duplicated for wrapping.
+    /// Always includes 0.0. For wrapping maps, always includes ±map_width so both
+    /// wrap seams are covered regardless of camera position.
     pub fn wrap_offsets(&self) -> Vec<f32> {
-        let mut offsets = vec![0.0];
         if !self.wrap_x {
-            return offsets;
+            return vec![0.0];
         }
-
-        let half_w = self.viewport_width / (2.0 * self.zoom);
-        let left = self.center_x - half_w;
-        let right = self.center_x + half_w;
-
-        // Viewport extends past left edge — need copies shifted left by map_width
-        if left < 0.0 {
-            offsets.push(-self.map_width);
-        }
-        // Viewport extends past right edge — need copies shifted right by map_width
-        if right > self.map_width {
-            offsets.push(self.map_width);
-        }
-
-        offsets
+        vec![-self.map_width, 0.0, self.map_width]
     }
 
     /// Returns the range of visible tiles as (min_x, min_y, max_x, max_y).
     #[allow(dead_code)]
     pub fn visible_tile_range(&self) -> (i32, i32, i32, i32) {
-        let half_w = self.viewport_width / (2.0 * self.zoom);
-        let half_h = self.viewport_height / (2.0 * self.zoom);
-        let min_x = (self.center_x - half_w).floor() as i32 - 1;
-        let min_y = (self.center_y - half_h).floor() as i32 - 1;
-        let max_x = (self.center_x + half_w).ceil() as i32 + 1;
-        let max_y = (self.center_y + half_h).ceil() as i32 + 1;
+        let iso_half_w = self.viewport_width / (2.0 * self.zoom);
+        let iso_half_h = self.viewport_height / (2.0 * self.zoom);
+        // Convert iso viewport corners to logical and take bounding box
+        let corners = [
+            iso_to_logical(self.center_x - iso_half_w, self.center_y - iso_half_h),
+            iso_to_logical(self.center_x + iso_half_w, self.center_y - iso_half_h),
+            iso_to_logical(self.center_x - iso_half_w, self.center_y + iso_half_h),
+            iso_to_logical(self.center_x + iso_half_w, self.center_y + iso_half_h),
+        ];
+        let min_x = corners.iter().map(|c| c.0).fold(f32::MAX, f32::min).floor() as i32 - 1;
+        let min_y = corners.iter().map(|c| c.1).fold(f32::MAX, f32::min).floor() as i32 - 1;
+        let max_x = corners.iter().map(|c| c.0).fold(f32::MIN, f32::max).ceil() as i32 + 1;
+        let max_y = corners.iter().map(|c| c.1).fold(f32::MIN, f32::max).ceil() as i32 + 1;
         (min_x, min_y, max_x, max_y)
     }
 
-    /// Convert screen pixel coordinates to world (tile) coordinates.
+    /// Convert screen pixel coordinates to iso world coordinates.
     pub fn screen_to_world(&self, screen_x: f32, screen_y: f32) -> (f32, f32) {
-        let world_x = (screen_x - self.viewport_width / 2.0) / self.zoom + self.center_x;
-        let world_y = (screen_y - self.viewport_height / 2.0) / self.zoom + self.center_y;
-        (world_x, world_y)
+        let iso_x = (screen_x - self.viewport_width / 2.0) / self.zoom + self.center_x;
+        let iso_y = (screen_y - self.viewport_height / 2.0) / self.zoom + self.center_y;
+        (iso_x, iso_y)
     }
 
     /// Convert screen pixel coordinates to a tile coordinate, handling wrapping.
+    /// screen → iso world → logical tile
     pub fn screen_to_tile(
         &self,
         screen_x: f32,
@@ -172,9 +217,11 @@ impl Camera {
         map_width: u32,
         map_height: u32,
     ) -> Option<TileCoord> {
-        let (wx, wy) = self.screen_to_world(screen_x, screen_y);
-        let mut tx = wx.floor() as i32;
-        let ty = wy.floor() as i32;
+        let (iso_x, iso_y) = self.screen_to_world(screen_x, screen_y);
+        let (lx, ly) = iso_to_logical(iso_x, iso_y);
+
+        let mut tx = lx.floor() as i32;
+        let ty = ly.floor() as i32;
 
         if ty < 0 || ty >= map_height as i32 {
             return None;
@@ -194,8 +241,9 @@ impl Camera {
 
     /// Center the camera on a specific tile coordinate.
     pub fn center_on(&mut self, coord: TileCoord) {
-        self.center_x = coord.x as f32 + 0.5;
-        self.center_y = coord.y as f32 + 0.5;
+        let (ix, iy) = logical_to_iso(coord.x as f32 + 0.5, coord.y as f32 + 0.5);
+        self.center_x = ix;
+        self.center_y = iy;
         self.constrain_position();
     }
 
@@ -218,40 +266,36 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_camera_no_wrap_clamped() {
-        let mut cam = Camera::new(40.0, 25.0, 800.0, 600.0, false);
-        let half_w = cam.viewport_width / (2.0 * cam.zoom);
+    fn test_logical_iso_roundtrip() {
+        let (ix, iy) = logical_to_iso(10.0, 5.0);
+        let (lx, ly) = iso_to_logical(ix, iy);
+        assert!((lx - 10.0).abs() < 0.001);
+        assert!((ly - 5.0).abs() < 0.001);
+    }
 
-        // Pan far left — should clamp
-        cam.pan(100000.0, 0.0);
-        assert!(cam.center_x >= half_w - 0.01);
-
-        // Pan far right — should clamp
-        cam.pan(-200000.0, 0.0);
-        assert!(cam.center_x <= 40.0 - half_w + 0.01);
+    #[test]
+    fn test_camera_new_centers_on_map() {
+        let cam = Camera::new(40.0, 25.0, 800.0, 600.0, false);
+        let (expected_cx, expected_cy) = logical_to_iso(20.0, 12.5);
+        assert!((cam.center_x - expected_cx).abs() < 0.01);
+        assert!((cam.center_y - expected_cy).abs() < 0.01);
     }
 
     #[test]
     fn test_camera_wrap_x_pans_freely() {
         let mut cam = Camera::new(50.0, 32.0, 1280.0, 720.0, true);
         cam.pan(100000.0, 0.0);
-        // center_x should wrap to [0, 50)
-        assert!(cam.center_x >= 0.0);
-        assert!(cam.center_x < 50.0);
+        // After constraining, the logical x should wrap to [0, 50)
+        let (lx, _ly) = iso_to_logical(cam.center_x, cam.center_y);
+        assert!(lx >= 0.0);
+        assert!(lx < 50.0);
     }
 
     #[test]
-    fn test_camera_wrap_offsets_at_seam() {
-        let mut cam = Camera::new(50.0, 32.0, 1280.0, 720.0, true);
-        // Move camera to left edge
-        cam.center_x = 2.0;
-        cam.center_y = 16.0;
-        cam.zoom = 60.0; // high zoom, small viewport in tiles
+    fn test_camera_wrap_offsets_wrapping() {
+        let cam = Camera::new(50.0, 32.0, 1280.0, 720.0, true);
         let offsets = cam.wrap_offsets();
-        let half_w = cam.viewport_width / (2.0 * cam.zoom);
-        if 2.0 - half_w < 0.0 {
-            assert!(offsets.contains(&-50.0));
-        }
+        assert_eq!(offsets, vec![-50.0, 0.0, 50.0]);
     }
 
     #[test]
@@ -298,8 +342,10 @@ mod tests {
     fn test_screen_to_tile_center() {
         let mut cam = Camera::new(40.0, 25.0, 800.0, 600.0, false);
         cam.zoom = 40.0;
-        cam.center_x = 20.0;
-        cam.center_y = 12.5;
+        // Center on tile (20, 12) in iso space
+        let (ix, iy) = logical_to_iso(20.5, 12.5);
+        cam.center_x = ix;
+        cam.center_y = iy;
         // Screen center should map to tile (20, 12)
         let tile = cam.screen_to_tile(400.0, 300.0, 40, 25);
         assert_eq!(tile, Some(TileCoord { x: 20, y: 12 }));
@@ -309,8 +355,9 @@ mod tests {
     fn test_screen_to_tile_wrapping() {
         let mut cam = Camera::new(50.0, 32.0, 1280.0, 720.0, true);
         cam.zoom = 40.0;
-        cam.center_x = 1.0;
-        cam.center_y = 16.0;
+        let (ix, iy) = logical_to_iso(1.0, 16.0);
+        cam.center_x = ix;
+        cam.center_y = iy;
         // Screen left of center should be negative x, which wraps
         let tile = cam.screen_to_tile(0.0, 360.0, 50, 32);
         assert!(tile.is_some());
@@ -327,10 +374,12 @@ mod tests {
 
     #[test]
     fn test_center_on_tile() {
-        let mut cam = Camera::new(40.0, 25.0, 800.0, 600.0, false);
-        // Use a tile near the center of the map so clamping doesn't interfere
-        cam.center_on(TileCoord { x: 20, y: 12 });
-        assert!((cam.center_x - 20.5).abs() < 0.01);
-        assert!((cam.center_y - 12.5).abs() < 0.01);
+        let mut cam = Camera::new(80.0, 50.0, 800.0, 600.0, false);
+        // Zoom in enough that centering on a mid-map tile won't be constrained
+        cam.zoom = 60.0;
+        cam.center_on(TileCoord { x: 40, y: 25 });
+        let (expected_ix, expected_iy) = logical_to_iso(40.5, 25.5);
+        assert!((cam.center_x - expected_ix).abs() < 0.01);
+        assert!((cam.center_y - expected_iy).abs() < 0.01);
     }
 }

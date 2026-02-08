@@ -1,4 +1,4 @@
-// Unit instanced rendering shader
+// Unit instanced rendering shader — isometric projection
 // Renders circle (military) and diamond (civilian) shapes using SDF
 
 struct CameraUniform {
@@ -46,10 +46,22 @@ fn vs_main(
 ) -> VertexOutput {
     let local = QUAD_VERTICES[vertex_index];
 
-    // Unit quad: centered on tile, sized 0.6 tiles
+    // Compute iso center of the tile
     let unit_size = 0.6;
-    let unit_offset = (1.0 - unit_size) / 2.0;
-    let world_pos = instance.position + instance.offset + unit_offset + local * unit_size;
+    let tile_pos = instance.position + instance.offset + vec2<f32>(0.5, 0.5);
+    let iso_center = vec2<f32>(
+        tile_pos.x - tile_pos.y,
+        (tile_pos.x + tile_pos.y) * 0.5
+    );
+
+    // Unit quad: axis-aligned rectangle in iso space centered at iso_center
+    // Width proportional to iso tile width (2.0), height to tile height (1.0)
+    let half_w = unit_size;       // half of iso tile width * unit_size
+    let half_h = unit_size * 0.5; // half of iso tile height * unit_size
+    let world_pos = iso_center + vec2<f32>(
+        (local.x - 0.5) * half_w * 2.0,
+        (local.y - 0.5) * half_h * 2.0
+    );
 
     let offset = (world_pos - camera.center) * camera.zoom;
     let clip_x = offset.x / (camera.viewport_w * 0.5);

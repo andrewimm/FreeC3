@@ -34,7 +34,7 @@ mod screen;
 mod ui_layer;
 
 use animation::AnimationState;
-use camera::{Camera, CameraUniform};
+use camera::{logical_to_iso, Camera, CameraUniform};
 use city_view::CityViewData;
 use colors::{improvement_tint, ownership_tint, player_color, road_tint, terrain_color};
 use input::InputState;
@@ -990,7 +990,10 @@ impl DesktopApp {
 
         let available = game.engine.available_commands(game.viewing_player);
         let tech_cmd = available.iter().find(|cmd| {
-            matches!(cmd, oc3_core::protocol::AvailableCommand::SetResearch { .. })
+            matches!(
+                cmd,
+                oc3_core::protocol::AvailableCommand::SetResearch { .. }
+            )
         });
 
         if let Some(oc3_core::protocol::AvailableCommand::SetResearch { options }) = tech_cmd {
@@ -1593,9 +1596,9 @@ impl DesktopApp {
                 Some(g) => g,
                 None => return,
             };
-            let view = game.cached_view.get_or_insert_with(|| {
-                game.engine.player_view(game.viewing_player)
-            });
+            let view = game
+                .cached_view
+                .get_or_insert_with(|| game.engine.player_view(game.viewing_player));
             view.researching.is_none() && !view.own_cities.is_empty()
         };
 
@@ -1757,10 +1760,8 @@ impl DesktopApp {
                 }
             }
             LayerEvent::TechSelected { tech_id } => {
-                game.engine.submit_command(
-                    game.viewing_player,
-                    Command::SetResearch { tech_id },
-                );
+                game.engine
+                    .submit_command(game.viewing_player, Command::SetResearch { tech_id });
                 game.cached_view = None;
                 game.ui_layers.pop();
             }
@@ -1969,8 +1970,7 @@ impl DesktopApp {
                     && u.current_action.is_none()
             });
             let has_idle_city = view.own_cities.iter().any(|c| c.producing.is_none());
-            let needs_research =
-                view.researching.is_none() && !view.own_cities.is_empty();
+            let needs_research = view.researching.is_none() && !view.own_cities.is_empty();
             !has_unhandled && !has_idle_city && !needs_research
         };
 
@@ -1979,9 +1979,11 @@ impl DesktopApp {
             .iter()
             .chain(view.known_cities.iter())
             .flat_map(|c| {
-                wrap_offsets
-                    .iter()
-                    .map(move |off| (c.position.x as f32 + off, c.position.y as f32, c.population))
+                wrap_offsets.iter().map(move |off| {
+                    let (ix, iy) =
+                        logical_to_iso(c.position.x as f32 + off + 0.5, c.position.y as f32 + 0.5);
+                    (ix, iy, c.population)
+                })
             })
             .collect();
 
@@ -2019,9 +2021,12 @@ impl DesktopApp {
         let minimap_tile_instances = build_minimap_tiles(view);
         rs.renderer.upload_minimap_tiles(&minimap_tile_instances);
 
+        let (iso_map_cx, iso_map_cy) = logical_to_iso(map_width_f / 2.0, map_height_f / 2.0);
+        let iso_map_w = map_width_f + map_height_f;
+        let iso_map_h = (map_width_f + map_height_f) / 2.0;
         let minimap_camera = CameraUniform {
-            center: [map_width_f / 2.0, map_height_f / 2.0],
-            zoom: (minimap_w / map_width_f).min(minimap_h / map_height_f),
+            center: [iso_map_cx, iso_map_cy],
+            zoom: (minimap_w / iso_map_w).min(minimap_h / iso_map_h),
             aspect: minimap_w / minimap_h,
             viewport_w: minimap_w,
             viewport_h: minimap_h,
@@ -2114,8 +2119,8 @@ impl DesktopApp {
 
             let mut city_buffers: Vec<(TextBuffer, f32, f32)> = Vec::new();
             for &(cx, cy, pop) in &city_info {
-                let screen_x = (cx + 0.5 - camera_center_x) * camera_zoom + width_f / 2.0;
-                let screen_y = (cy + 0.5 - camera_center_y) * camera_zoom + height_f / 2.0;
+                let screen_x = (cx - camera_center_x) * camera_zoom + width_f / 2.0;
+                let screen_y = (cy - camera_center_y) * camera_zoom + height_f / 2.0;
 
                 if screen_x < -50.0
                     || screen_x > width_f + 50.0
@@ -2305,9 +2310,12 @@ impl DesktopApp {
         let minimap_tile_instances = build_minimap_tiles(view);
         rs.renderer.upload_minimap_tiles(&minimap_tile_instances);
 
+        let (iso_map_cx, iso_map_cy) = logical_to_iso(map_width_f / 2.0, map_height_f / 2.0);
+        let iso_map_w = map_width_f + map_height_f;
+        let iso_map_h = (map_width_f + map_height_f) / 2.0;
         let minimap_camera = CameraUniform {
-            center: [map_width_f / 2.0, map_height_f / 2.0],
-            zoom: (minimap_w / map_width_f).min(minimap_h / map_height_f),
+            center: [iso_map_cx, iso_map_cy],
+            zoom: (minimap_w / iso_map_w).min(minimap_h / iso_map_h),
             aspect: minimap_w / minimap_h,
             viewport_w: minimap_w,
             viewport_h: minimap_h,
@@ -2560,9 +2568,11 @@ impl DesktopApp {
         let half_h = height_f / 2.0;
 
         // Use minimap camera buffer for city view tiles (they never coexist)
-        let city_zoom = half_h / 7.0; // ~7 tiles across the top half
+        let city_zoom = half_h / 7.0; // ~7 iso units across the top half
+        let (city_iso_x, city_iso_y) =
+            logical_to_iso(city_pos.x as f32 + 0.5, city_pos.y as f32 + 0.5);
         let city_camera = CameraUniform {
-            center: [city_pos.x as f32 + 0.5, city_pos.y as f32 + 0.5],
+            center: [city_iso_x, city_iso_y],
             zoom: city_zoom,
             aspect: width_f / half_h,
             viewport_w: width_f,
@@ -2639,10 +2649,9 @@ impl DesktopApp {
             // Yield annotations on tiles (top half)
             let mut yield_buffers: Vec<(TextBuffer, f32, f32)> = Vec::new();
             for &(coord, f, s, c) in &cvd.tile_yields {
-                let screen_x =
-                    (coord.x as f32 + 0.5 - (city_pos.x as f32 + 0.5)) * city_zoom + width_f / 2.0;
-                let screen_y =
-                    (coord.y as f32 + 0.5 - (city_pos.y as f32 + 0.5)) * city_zoom + half_h / 2.0;
+                let (tile_ix, tile_iy) = logical_to_iso(coord.x as f32 + 0.5, coord.y as f32 + 0.5);
+                let screen_x = (tile_ix - city_iso_x) * city_zoom + width_f / 2.0;
+                let screen_y = (tile_iy - city_iso_y) * city_zoom + half_h / 2.0;
 
                 if screen_x < -50.0
                     || screen_x > width_f + 50.0

@@ -1,4 +1,4 @@
-// Tile instanced rendering shader
+// Tile instanced rendering shader — isometric diamond tiles
 // Renders terrain tiles with fog of war, ownership tint, and grid lines
 
 struct CameraUniform {
@@ -31,14 +31,24 @@ struct VertexOutput {
     @location(4) border_mask: f32,
 };
 
-// Quad vertices: two triangles forming a unit square
-var<private> QUAD_VERTICES: array<vec2<f32>, 6> = array<vec2<f32>, 6>(
-    vec2<f32>(0.0, 0.0),
-    vec2<f32>(1.0, 0.0),
-    vec2<f32>(0.0, 1.0),
-    vec2<f32>(1.0, 0.0),
-    vec2<f32>(1.0, 1.0),
-    vec2<f32>(0.0, 1.0),
+// Diamond vertices relative to iso center (width=2, height=1 in iso space)
+var<private> DIAMOND_VERTS: array<vec2<f32>, 6> = array<vec2<f32>, 6>(
+    vec2<f32>(0.0, -0.5),  // top
+    vec2<f32>(1.0, 0.0),   // right
+    vec2<f32>(0.0, 0.5),   // bottom
+    vec2<f32>(0.0, -0.5),  // top
+    vec2<f32>(0.0, 0.5),   // bottom
+    vec2<f32>(-1.0, 0.0),  // left
+);
+
+// UVs for diamond-in-rectangle texture mapping
+var<private> DIAMOND_UVS: array<vec2<f32>, 6> = array<vec2<f32>, 6>(
+    vec2<f32>(0.5, 0.0),   // top
+    vec2<f32>(1.0, 0.5),   // right
+    vec2<f32>(0.5, 1.0),   // bottom
+    vec2<f32>(0.5, 0.0),   // top
+    vec2<f32>(0.5, 1.0),   // bottom
+    vec2<f32>(0.0, 0.5),   // left
 );
 
 @vertex
@@ -46,11 +56,15 @@ fn vs_main(
     @builtin(vertex_index) vertex_index: u32,
     instance: TileInstance,
 ) -> VertexOutput {
-    let local = QUAD_VERTICES[vertex_index];
-    let world_pos = instance.position + local;
+    // Iso center of tile: logical_to_iso(col + 0.5, row + 0.5)
+    let iso_center = vec2<f32>(
+        instance.position.x - instance.position.y,
+        (instance.position.x + instance.position.y + 1.0) * 0.5
+    );
+    let iso_pos = iso_center + DIAMOND_VERTS[vertex_index];
 
     // Camera transform: center on camera, scale by zoom
-    let offset = (world_pos - camera.center) * camera.zoom;
+    let offset = (iso_pos - camera.center) * camera.zoom;
     let clip_x = offset.x / (camera.viewport_w * 0.5);
     let clip_y = -offset.y / (camera.viewport_h * 0.5);
 
@@ -58,7 +72,7 @@ fn vs_main(
     out.clip_position = vec4<f32>(clip_x, clip_y, 0.0, 1.0);
     out.color = instance.color;
     out.visibility = instance.visibility;
-    out.local_uv = local;
+    out.local_uv = DIAMOND_UVS[vertex_index];
     out.border_color = instance.border_color;
     out.border_mask = instance.border_mask;
     return out;
@@ -78,28 +92,30 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
         color = color * 0.4;
     }
 
-    // Grid lines
-    let edge_width = 0.03;
     let uv = in.local_uv;
-    if uv.x < edge_width || uv.x > (1.0 - edge_width) || uv.y < edge_width || uv.y > (1.0 - edge_width) {
+    let d_sum = uv.x + uv.y;
+    let d_diff = uv.x - uv.y;
+
+    // Distance to each diamond edge (positive = inside)
+    let near_tl = d_sum - 0.5;       // top-left edge (W)
+    let near_tr = 0.5 - d_diff;      // top-right edge (N)
+    let near_br = 1.5 - d_sum;       // bottom-right edge (E)
+    let near_bl = d_diff + 0.5;      // bottom-left edge (S)
+
+    // Grid lines along diamond edges
+    let edge_width = 0.04;
+    let dist_to_edge = min(min(near_tl, near_tr), min(near_br, near_bl));
+    if dist_to_edge < edge_width {
         color = mix(color, vec3<f32>(0.15, 0.15, 0.15), 0.5);
     }
 
-    // Territory border edges (2-3px thick colored lines)
-    let border_width = 0.06;
+    // Territory borders on specific diamond edges
+    let border_width = 0.08;
     let mask = u32(in.border_mask);
-    if (mask & 1u) != 0u && uv.y < border_width {
-        color = in.border_color;
-    }
-    if (mask & 2u) != 0u && uv.x > (1.0 - border_width) {
-        color = in.border_color;
-    }
-    if (mask & 4u) != 0u && uv.y > (1.0 - border_width) {
-        color = in.border_color;
-    }
-    if (mask & 8u) != 0u && uv.x < border_width {
-        color = in.border_color;
-    }
+    if (mask & 1u) != 0u && near_tr < border_width { color = in.border_color; }  // N
+    if (mask & 2u) != 0u && near_br < border_width { color = in.border_color; }  // E
+    if (mask & 4u) != 0u && near_bl < border_width { color = in.border_color; }  // S
+    if (mask & 8u) != 0u && near_tl < border_width { color = in.border_color; }  // W
 
     return vec4<f32>(color, 1.0);
 }
