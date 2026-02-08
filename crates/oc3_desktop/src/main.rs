@@ -974,6 +974,55 @@ impl DesktopApp {
         game.active_screen = UIScreen::CityView { city_id };
     }
 
+    fn open_tech_popup(&mut self) {
+        let (w, h) = match &self.render_state {
+            Some(rs) => (
+                rs.renderer.config.width as f32,
+                rs.renderer.config.height as f32,
+            ),
+            None => return,
+        };
+
+        let game = match &mut self.game_state {
+            Some(g) => g,
+            None => return,
+        };
+
+        let available = game.engine.available_commands(game.viewing_player);
+        let tech_cmd = available.iter().find(|cmd| {
+            matches!(cmd, oc3_core::protocol::AvailableCommand::SetResearch { .. })
+        });
+
+        if let Some(oc3_core::protocol::AvailableCommand::SetResearch { options }) = tech_cmd {
+            if options.is_empty() {
+                return;
+            }
+
+            let items: Vec<PopupMenuItem> = options
+                .iter()
+                .map(|opt| PopupMenuItem {
+                    label: opt.name.clone(),
+                    detail: Some(format!("{} sci", opt.cost)),
+                    enabled: true,
+                })
+                .collect();
+
+            let menu = PopupMenu::new(
+                Some("Choose Research".to_string()),
+                items,
+                w / 2.0 - 160.0,
+                h / 3.0,
+                w,
+                h,
+            );
+
+            game.ui_layers.push(UILayer::TechPopup {
+                menu,
+                options: options.clone(),
+            });
+        }
+    }
+
     fn handle_right_click(&mut self, target: TileCoord) {
         let game = match &mut self.game_state {
             Some(g) => g,
@@ -1538,6 +1587,23 @@ impl DesktopApp {
             return;
         }
 
+        // Check if research needs to be set
+        let needs_research = {
+            let game = match &mut self.game_state {
+                Some(g) => g,
+                None => return,
+            };
+            let view = game.cached_view.get_or_insert_with(|| {
+                game.engine.player_view(game.viewing_player)
+            });
+            view.researching.is_none() && !view.own_cities.is_empty()
+        };
+
+        if needs_research {
+            self.open_tech_popup();
+            return;
+        }
+
         let game = match &mut self.game_state {
             Some(g) => g,
             None => return,
@@ -1689,6 +1755,14 @@ impl DesktopApp {
                         game.cached_view = Some(view);
                     }
                 }
+            }
+            LayerEvent::TechSelected { tech_id } => {
+                game.engine.submit_command(
+                    game.viewing_player,
+                    Command::SetResearch { tech_id },
+                );
+                game.cached_view = None;
+                game.ui_layers.pop();
             }
         }
     }
@@ -1881,6 +1955,8 @@ impl DesktopApp {
             })
         });
         let auto_play = game.auto_play;
+        let science_per_turn = view.science_per_turn;
+        let researching = view.researching.clone();
 
         let can_end_turn = if auto_play {
             false
@@ -1893,7 +1969,9 @@ impl DesktopApp {
                     && u.current_action.is_none()
             });
             let has_idle_city = view.own_cities.iter().any(|c| c.producing.is_none());
-            !has_unhandled && !has_idle_city
+            let needs_research =
+                view.researching.is_none() && !view.own_cities.is_empty();
+            !has_unhandled && !has_idle_city && !needs_research
         };
 
         let city_info: Vec<(f32, f32, i32)> = view
@@ -1955,18 +2033,23 @@ impl DesktopApp {
         let width_f = width as f32;
         let height_f = height as f32;
 
+        let research_info = match &researching {
+            Some(tech_id) => format!(" | Res: {} [{}/t]", tech_id, science_per_turn),
+            None => String::new(),
+        };
+
         let hud_text = if game_over {
             let w = winner.map(|p| p.0).unwrap_or(0);
             format!("GAME OVER — Player {} wins!", w)
         } else if auto_play {
             format!(
-                "Turn {} — Player {} | Gold: {} | Space=Pause  WASD=Pan  +/-=Zoom",
+                "Turn {} — Player {} | Gold: {}{research_info} | Space=Pause  WASD=Pan  +/-=Zoom",
                 turn, viewing_player.0, gold
             )
         } else {
             let end_hint = if can_end_turn { " Enter=End" } else { "" };
             format!(
-                "Turn {} | Gold: {} | LClick=Select RClick=Move/Attack{end_hint} Space=Skip X=Fortify{action_hints}",
+                "Turn {} | Gold: {}{research_info} | LClick=Select RClick=Move/Attack{end_hint} Space=Skip X=Fortify{action_hints}",
                 turn, gold
             )
         };

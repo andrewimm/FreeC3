@@ -14,7 +14,9 @@ use std::rc::Rc;
 use serde::{Deserialize, Serialize};
 
 use crate::pathfinding::MovementCostCache;
-use crate::protocol::{AvailableCommand, Command, CommandResult, Event, GameError, PlayerView};
+use crate::protocol::{
+    AvailableCommand, Command, CommandResult, Event, GameError, PlayerView, TechOption,
+};
 use crate::scripting::ScriptEngine;
 use crate::tile::Terrain;
 use crate::turn::{TurnStateMachine, TurnTransition};
@@ -87,6 +89,7 @@ impl Engine {
         crate::scripting::api_engine::register(&scripts.lua)?;
         crate::scripting::api_city::register(&scripts.lua)?;
         crate::scripting::api_action::register(&scripts.lua)?;
+        crate::scripting::api_tech::register(&scripts.lua)?;
 
         // Load mods
         for mod_path in &config.mod_paths {
@@ -386,9 +389,31 @@ impl Engine {
             });
         }
 
-        // EndTurn is only available when all cities have production set
-        // and all units have been handled (moved, fortified, or skipped)
-        if !has_idle_city && !has_unhandled_unit {
+        // SetResearch: offer tech options when player has cities and no research set
+        let has_cities = !city_ids_for_player.is_empty();
+        let needs_research = has_cities && {
+            let world = self.world.borrow();
+            world
+                .players
+                .get(player.0 as usize)
+                .is_some_and(|p| p.researching.is_none())
+        };
+        let tech_options = if needs_research {
+            let techs = self.available_techs(player);
+            if !techs.is_empty() {
+                commands.push(AvailableCommand::SetResearch {
+                    options: techs.clone(),
+                });
+            }
+            techs
+        } else {
+            Vec::new()
+        };
+        let needs_research = needs_research && !tech_options.is_empty();
+
+        // EndTurn is only available when all cities have production set,
+        // all units have been handled, and research is set (if applicable)
+        if !has_idle_city && !has_unhandled_unit && !needs_research {
             commands.push(AvailableCommand::EndTurn);
         }
 
@@ -437,10 +462,14 @@ impl Engine {
             Command::PerformAction { unit_id, action_id } => {
                 self.handle_perform_action(player, unit_id, action_id)
             }
+            Command::SetResearch { tech_id } => self.handle_set_research(player, tech_id),
         }
     }
 
     fn handle_end_turn(&mut self, player: PlayerId) -> CommandResult {
+        // Track whether we need to check research (computed inside borrow, checked outside)
+        let needs_research_check;
+
         {
             let world = self.world.borrow();
 
@@ -466,11 +495,30 @@ impl Engine {
                     "all units must be moved, fortified, or skipped".to_string(),
                 ));
             }
+
+            // Check if research validation is needed
+            needs_research_check = world
+                .players
+                .get(player.0 as usize)
+                .is_some_and(|p| {
+                    p.researching.is_none()
+                        && world
+                            .cities
+                            .iter_alive()
+                            .any(|(_, idx)| world.cities.owner[idx] == player)
+                });
+        }
+
+        // Validate research is set (outside borrow since available_techs borrows world)
+        if needs_research_check && !self.available_techs(player).is_empty() {
+            return CommandResult::err(GameError::Custom(
+                "must set research before ending turn".to_string(),
+            ));
         }
 
         let mut events = Vec::new();
 
-        // Accumulate commerce → gold for the ending player
+        // Accumulate commerce → gold and science for the ending player
         {
             let mut world = self.world.borrow_mut();
             let mut total_commerce = 0i32;
@@ -481,6 +529,38 @@ impl Engine {
             }
             if let Some(p) = world.players.get_mut(player.0 as usize) {
                 p.gold += total_commerce;
+                if p.researching.is_some() {
+                    p.science += total_commerce;
+                }
+            }
+        }
+
+        // Check tech completion
+        {
+            let mut world = self.world.borrow_mut();
+            // Read the tech cost first to avoid borrow conflict
+            let tech_info = world
+                .players
+                .get(player.0 as usize)
+                .and_then(|p| p.researching.clone())
+                .and_then(|tech_id| {
+                    world
+                        .tech_registry
+                        .get(&tech_id)
+                        .map(|t| (tech_id, t.cost))
+                });
+            if let Some((tech_id, tech_cost)) = tech_info {
+                if let Some(p) = world.players.get_mut(player.0 as usize) {
+                    if p.science >= tech_cost {
+                        p.science -= tech_cost;
+                        p.researched_techs.push(tech_id.clone());
+                        p.researching = None;
+                        events.push(Event::TechResearched {
+                            player,
+                            tech_id,
+                        });
+                    }
+                }
             }
         }
 
@@ -621,6 +701,74 @@ impl Engine {
         self.fire_hook_simple("on_unit_skipped", &[("unit_id", unit_id_to_lua(unit_id))]);
 
         CommandResult::ok(Event::UnitSkipped { unit_id })
+    }
+
+    /// Returns the list of technologies available for a player to research.
+    pub(super) fn available_techs(&self, player: PlayerId) -> Vec<TechOption> {
+        let world = self.world.borrow();
+        let p = match world.players.get(player.0 as usize) {
+            Some(p) => p,
+            None => return Vec::new(),
+        };
+        let researched = &p.researched_techs;
+        world
+            .tech_registry
+            .all()
+            .iter()
+            .filter(|tech| {
+                // Not already researched
+                !researched.contains(&tech.id)
+                    // All prerequisites met
+                    && tech.requires.iter().all(|req| researched.contains(req))
+            })
+            .map(|tech| TechOption {
+                id: tech.id.clone(),
+                name: tech.name.clone(),
+                cost: tech.cost,
+            })
+            .collect()
+    }
+
+    fn handle_set_research(&mut self, player: PlayerId, tech_id: String) -> CommandResult {
+        // Validate tech exists and is available
+        {
+            let world = self.world.borrow();
+            let p = match world.players.get(player.0 as usize) {
+                Some(p) => p,
+                None => return CommandResult::err(GameError::Custom("invalid player".to_string())),
+            };
+            let tech = match world.tech_registry.get(&tech_id) {
+                Some(t) => t,
+                None => {
+                    return CommandResult::err(GameError::Custom(format!(
+                        "unknown tech: {tech_id}"
+                    )))
+                }
+            };
+            if p.researched_techs.contains(&tech_id) {
+                return CommandResult::err(GameError::Custom(format!(
+                    "already researched: {tech_id}"
+                )));
+            }
+            if !tech.requires.iter().all(|req| p.researched_techs.contains(req)) {
+                return CommandResult::err(GameError::Custom(format!(
+                    "prerequisites not met for: {tech_id}"
+                )));
+            }
+        }
+
+        // Set researching
+        {
+            let mut world = self.world.borrow_mut();
+            if let Some(p) = world.players.get_mut(player.0 as usize) {
+                p.researching = Some(tech_id.clone());
+            }
+        }
+
+        CommandResult::ok(Event::ResearchSet {
+            player,
+            tech_id,
+        })
     }
 
     /// Fire a simple hook with key-value pairs as the context table.

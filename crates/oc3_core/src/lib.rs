@@ -8,6 +8,7 @@ pub mod mapgen;
 pub mod pathfinding;
 pub mod protocol;
 pub mod scripting;
+pub mod tech;
 pub mod tile;
 pub mod turn;
 pub mod types;

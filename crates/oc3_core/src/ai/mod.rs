@@ -233,6 +233,21 @@ impl Agent for SimpleAgent {
         let my_player = view.player;
         let wrap = Self::wrap_width(view);
 
+        // 0. Set research if needed: pick cheapest available tech
+        for cmd in available {
+            if let AvailableCommand::SetResearch { options } = cmd {
+                if !options.is_empty() {
+                    let cheapest = options
+                        .iter()
+                        .min_by_key(|o| o.cost)
+                        .unwrap();
+                    return Command::SetResearch {
+                        tech_id: cheapest.id.clone(),
+                    };
+                }
+            }
+        }
+
         // 1. Found cities: if we have a settler and no city within 4 tiles, found one
         for cmd in available {
             if let AvailableCommand::UnitAction {
@@ -603,6 +618,9 @@ mod tests {
                 Command::SkipUnit { unit_id } => available.iter().any(
                     |c| matches!(c, AvailableCommand::Skip { unit_id: uid } if *uid == *unit_id),
                 ),
+                Command::SetResearch { .. } => available
+                    .iter()
+                    .any(|c| matches!(c, AvailableCommand::SetResearch { .. })),
             };
             assert!(
                 is_valid,
@@ -747,13 +765,13 @@ mod tests {
         let available = engine.available_commands(PlayerId(0));
         let cmd = agent.decide(&view, &available);
 
-        // Should move the settler, not found a city (too close)
+        // Should set research, move the settler, or set production (but not found a city — too close)
         assert!(
             matches!(
                 cmd,
-                Command::MoveUnit { .. } | Command::SetProduction { .. }
+                Command::MoveUnit { .. } | Command::SetProduction { .. } | Command::SetResearch { .. }
             ),
-            "AI should move settler or set production when city is nearby, got: {:?}",
+            "AI should set research, move settler, or set production when city is nearby, got: {:?}",
             cmd
         );
     }
@@ -773,6 +791,19 @@ mod tests {
         );
 
         let mut agent = SimpleAgent::new(ChaCha8Rng::seed_from_u64(42));
+
+        // AI will first set research (required before EndTurn), then set production
+        let view = engine.player_view(PlayerId(0));
+        let available = engine.available_commands(PlayerId(0));
+        let cmd = agent.decide(&view, &available);
+        assert!(
+            matches!(cmd, Command::SetResearch { .. }),
+            "AI should set research first, got: {:?}",
+            cmd
+        );
+        engine.submit_command(PlayerId(0), cmd);
+
+        // Now the AI should set production
         let view = engine.player_view(PlayerId(0));
         let available = engine.available_commands(PlayerId(0));
         let cmd = agent.decide(&view, &available);

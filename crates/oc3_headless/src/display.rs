@@ -345,6 +345,12 @@ pub fn format_event(event: &Event) -> String {
                 at.x, at.y
             )
         }
+        Event::ResearchSet { player, tech_id } => {
+            format!("Player {} set research to {tech_id}", player.0)
+        }
+        Event::TechResearched { player, tech_id } => {
+            format!("Player {} researched {tech_id}", player.0)
+        }
         Event::GameOver { winner } => {
             format!("*** GAME OVER — Player {} wins! ***", winner.0)
         }
@@ -401,6 +407,7 @@ mod tests {
                 max_movement: 1,
                 fortified: false,
                 skipped: false,
+                current_action: None,
             },
             UnitSnapshot {
                 id: GenId {
@@ -417,6 +424,7 @@ mod tests {
                 max_movement: 1,
                 fortified: true,
                 skipped: false,
+                current_action: None,
             },
         ];
 
@@ -426,6 +434,9 @@ mod tests {
             gold: 0,
             science: 0,
             culture: 0,
+            researching: None,
+            researched_techs: Vec::new(),
+            science_per_turn: 0,
             map_width: 5,
             map_height: 5,
             wrap_x: false,

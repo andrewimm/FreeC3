@@ -57,6 +57,9 @@ pub enum Command {
         unit_id: UnitId,
         action_id: String,
     },
+    SetResearch {
+        tech_id: String,
+    },
     EndTurn,
 }
 
@@ -169,6 +172,14 @@ pub enum Event {
         turns_remaining: i32,
         at: TileCoord,
     },
+    ResearchSet {
+        player: PlayerId,
+        tech_id: String,
+    },
+    TechResearched {
+        player: PlayerId,
+        tech_id: String,
+    },
     GameOver {
         winner: PlayerId,
     },
@@ -270,7 +281,18 @@ pub enum AvailableCommand {
         city_id: CityId,
         options: Vec<ProductionOption>,
     },
+    SetResearch {
+        options: Vec<TechOption>,
+    },
     EndTurn,
+}
+
+/// A technology available for research, as presented in available commands.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TechOption {
+    pub id: String,
+    pub name: String,
+    pub cost: i32,
 }
 
 /// An item that can be produced by a city, as presented in available commands.
@@ -337,6 +359,9 @@ pub struct PlayerView {
     pub gold: i32,
     pub science: i32,
     pub culture: i32,
+    pub researching: Option<String>,
+    pub researched_techs: Vec<String>,
+    pub science_per_turn: i32,
     pub map_width: u32,
     pub map_height: u32,
     pub wrap_x: bool,
@@ -468,6 +493,9 @@ mod tests {
                 },
                 action_id: "found_city".to_string(),
             },
+            Command::SetResearch {
+                tech_id: "bronze_working".to_string(),
+            },
             Command::EndTurn,
         ];
         for cmd in commands {
@@ -584,6 +612,14 @@ mod tests {
             },
             Event::PlayerEliminated {
                 player: PlayerId(1),
+            },
+            Event::ResearchSet {
+                player: PlayerId(0),
+                tech_id: "bronze_working".to_string(),
+            },
+            Event::TechResearched {
+                player: PlayerId(0),
+                tech_id: "bronze_working".to_string(),
             },
             Event::GameOver {
                 winner: PlayerId(0),

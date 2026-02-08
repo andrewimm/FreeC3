@@ -6,6 +6,7 @@ use crate::action::ActionRegistry;
 use crate::city::CityStore;
 use crate::id::{CityId, UnitId};
 use crate::protocol::{CitySnapshot, Event, PlayerView, TileSnapshot, UnitSnapshot};
+use crate::tech::TechRegistry;
 use crate::tile::{Terrain, TileStore, Visibility};
 use crate::types::PlayerId;
 use crate::unit::UnitStore;
@@ -30,6 +31,8 @@ pub struct Player {
     pub gold: i32,
     pub science: i32,
     pub culture: i32,
+    pub researching: Option<String>,
+    pub researched_techs: Vec<String>,
 }
 
 /// All game state in one struct.
@@ -40,6 +43,7 @@ pub struct World {
     pub cities: CityStore,
     pub unit_types: UnitTypeRegistry,
     pub action_registry: ActionRegistry,
+    pub tech_registry: TechRegistry,
     pub players: Vec<Player>,
     pub turn: u32,
     pub current_player: PlayerId,
@@ -192,11 +196,27 @@ impl World {
             }
         }
 
-        let (gold, science, culture) = self
+        let (gold, science, culture, researching, researched_techs) = self
             .players
             .get(player.0 as usize)
-            .map(|p| (p.gold, p.science, p.culture))
-            .unwrap_or((0, 0, 0));
+            .map(|p| {
+                (
+                    p.gold,
+                    p.science,
+                    p.culture,
+                    p.researching.clone(),
+                    p.researched_techs.clone(),
+                )
+            })
+            .unwrap_or((0, 0, 0, None, Vec::new()));
+
+        // Calculate science per turn from owned city commerce
+        let mut science_per_turn = 0i32;
+        for (_, idx) in self.cities.iter_alive() {
+            if self.cities.owner[idx] == player {
+                science_per_turn += self.cities.commerce_per_turn[idx];
+            }
+        }
 
         PlayerView {
             player,
@@ -204,6 +224,9 @@ impl World {
             gold,
             science,
             culture,
+            researching,
+            researched_techs,
+            science_per_turn,
             map_width: self.tiles.width,
             map_height: self.tiles.height,
             wrap_x: self.tiles.wrap_x,
@@ -231,6 +254,8 @@ impl World {
                 gold: 0,
                 science: 0,
                 culture: 0,
+                researching: None,
+                researched_techs: Vec::new(),
             })
             .collect();
 
@@ -240,6 +265,7 @@ impl World {
             cities: CityStore::new(),
             unit_types: UnitTypeRegistry::new(),
             action_registry: ActionRegistry::new(),
+            tech_registry: TechRegistry::new(),
             players,
             turn: 1,
             current_player: PlayerId(0),
@@ -262,6 +288,8 @@ impl World {
                 gold: 0,
                 science: 0,
                 culture: 0,
+                researching: None,
+                researched_techs: Vec::new(),
             })
             .collect();
 
@@ -277,6 +305,7 @@ impl World {
             cities: CityStore::new(),
             unit_types: UnitTypeRegistry::new(),
             action_registry: ActionRegistry::new(),
+            tech_registry: TechRegistry::new(),
             players,
             turn: 1,
             current_player: PlayerId(0),

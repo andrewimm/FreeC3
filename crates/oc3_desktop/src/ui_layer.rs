@@ -1,6 +1,6 @@
 use oc3_core::city::ProductionItem;
 use oc3_core::id::CityId;
-use oc3_core::protocol::ProductionOption;
+use oc3_core::protocol::{ProductionOption, TechOption};
 use winit::keyboard::KeyCode;
 
 /// Screen-space rectangle.
@@ -335,6 +335,10 @@ pub enum LayerEvent {
         city_id: CityId,
         item: ProductionItem,
     },
+    /// A technology was selected for research.
+    TechSelected {
+        tech_id: String,
+    },
 }
 
 /// A UI layer that sits on top of the game screen.
@@ -345,13 +349,18 @@ pub enum UILayer {
         /// Parallel to menu.items — the actual production options.
         options: Vec<ProductionOption>,
     },
+    TechPopup {
+        menu: PopupMenu,
+        /// Parallel to menu.items — the available tech options.
+        options: Vec<TechOption>,
+    },
 }
 
 impl UILayer {
     /// Get the bounding rectangle for this layer.
     pub fn bounds(&self) -> Rect {
         match self {
-            UILayer::ProductionPopup { menu, .. } => menu.bounds,
+            UILayer::ProductionPopup { menu, .. } | UILayer::TechPopup { menu, .. } => menu.bounds,
         }
     }
 
@@ -372,7 +381,20 @@ impl UILayer {
                     }
                     return Some(LayerEvent::Consumed);
                 }
-                // Click was inside bounds area but not on an item
+                if menu.bounds.contains(screen_x, screen_y) {
+                    return Some(LayerEvent::Consumed);
+                }
+                None
+            }
+            UILayer::TechPopup { menu, options } => {
+                if let Some(idx) = menu.hit_test(screen_x, screen_y) {
+                    if idx < options.len() && menu.items[idx].enabled {
+                        return Some(LayerEvent::TechSelected {
+                            tech_id: options[idx].id.clone(),
+                        });
+                    }
+                    return Some(LayerEvent::Consumed);
+                }
                 if menu.bounds.contains(screen_x, screen_y) {
                     return Some(LayerEvent::Consumed);
                 }
@@ -411,13 +433,35 @@ impl UILayer {
                 }
                 _ => Some(LayerEvent::Consumed),
             },
+            UILayer::TechPopup { menu, options } => match key {
+                KeyCode::Escape => Some(LayerEvent::Close),
+                KeyCode::ArrowUp => {
+                    menu.select_prev();
+                    Some(LayerEvent::Consumed)
+                }
+                KeyCode::ArrowDown => {
+                    menu.select_next();
+                    Some(LayerEvent::Consumed)
+                }
+                KeyCode::Enter | KeyCode::NumpadEnter => {
+                    let idx = menu.selected_index;
+                    if idx < options.len() && menu.items[idx].enabled {
+                        Some(LayerEvent::TechSelected {
+                            tech_id: options[idx].id.clone(),
+                        })
+                    } else {
+                        Some(LayerEvent::Consumed)
+                    }
+                }
+                _ => Some(LayerEvent::Consumed),
+            },
         }
     }
 
     /// Update hover state from cursor position.
     pub fn handle_cursor_move(&mut self, screen_x: f32, screen_y: f32) {
         match self {
-            UILayer::ProductionPopup { menu, .. } => {
+            UILayer::ProductionPopup { menu, .. } | UILayer::TechPopup { menu, .. } => {
                 menu.update_hover(screen_x, screen_y);
             }
         }
@@ -426,7 +470,7 @@ impl UILayer {
     /// Handle scroll wheel input.
     pub fn handle_scroll(&mut self, delta: f32) {
         match self {
-            UILayer::ProductionPopup { menu, .. } => {
+            UILayer::ProductionPopup { menu, .. } | UILayer::TechPopup { menu, .. } => {
                 menu.scroll(delta);
             }
         }
@@ -435,7 +479,9 @@ impl UILayer {
     /// Build visual elements for this layer.
     pub fn visuals(&self) -> LayerVisuals {
         match self {
-            UILayer::ProductionPopup { menu, .. } => menu.visuals(),
+            UILayer::ProductionPopup { menu, .. } | UILayer::TechPopup { menu, .. } => {
+                menu.visuals()
+            }
         }
     }
 }

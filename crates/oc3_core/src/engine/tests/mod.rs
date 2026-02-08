@@ -2,6 +2,7 @@ mod city_tests;
 mod combat_tests;
 mod core_tests;
 mod movement_zoc_tests;
+mod tech_tests;
 mod worker_tests;
 
 use super::*;
@@ -53,7 +54,8 @@ fn spawn_settler(engine: &Engine, owner: PlayerId, pos: TileCoord) -> GenId {
     world.units.spawn(sid, owner, pos, &template)
 }
 
-/// Helper: founds a city and returns the city_id
+/// Helper: founds a city and returns the city_id.
+/// Also sets research for the player if not already set (required for EndTurn).
 fn found_city(
     engine: &mut Engine,
     player: PlayerId,
@@ -74,14 +76,30 @@ fn found_city(
         result.errors
     );
     // Extract city_id from event
-    result
+    let city_id = result
         .events
         .iter()
         .find_map(|e| match e {
             Event::CityFounded { city_id, .. } => Some(*city_id),
             _ => None,
         })
-        .expect("CityFounded event missing")
+        .expect("CityFounded event missing");
+
+    // Auto-set research if player doesn't have research set yet
+    // (required for EndTurn to succeed when player has cities)
+    {
+        let world = engine.world.borrow();
+        let needs_research = world
+            .players
+            .get(player.0 as usize)
+            .is_some_and(|p| p.researching.is_none());
+        drop(world);
+        if needs_research {
+            set_research(engine, player);
+        }
+    }
+
+    city_id
 }
 
 /// Sets production to warrior for a city. Used by tests that need
@@ -105,6 +123,25 @@ fn set_production_warrior(engine: &mut Engine, player: PlayerId, city_id: crate:
         "set production should succeed: {:?}",
         result.errors
     );
+}
+
+/// Sets research to the first available tech. Used by tests that need
+/// EndTurn to succeed (which now requires research to be set if techs are available).
+fn set_research(engine: &mut Engine, player: PlayerId) {
+    let techs = engine.available_techs(player);
+    if let Some(tech) = techs.first() {
+        let result = engine.submit_command(
+            player,
+            Command::SetResearch {
+                tech_id: tech.id.clone(),
+            },
+        );
+        assert!(
+            result.is_ok(),
+            "set research should succeed: {:?}",
+            result.errors
+        );
+    }
 }
 
 fn test_config_no_wrap() -> GameConfig {

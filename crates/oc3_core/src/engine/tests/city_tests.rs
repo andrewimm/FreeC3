@@ -1345,6 +1345,7 @@ fn test_city_defense_bonus_in_combat() {
         })
         .unwrap();
     set_production_warrior(&mut engine, PlayerId(1), p1_city_id);
+    set_research(&mut engine, PlayerId(1));
 
     // Place a defender in the city for P1
     let defender = spawn_warrior(&engine, PlayerId(1), TileCoord { x: 5, y: 5 });
@@ -1406,6 +1407,7 @@ fn test_city_capture_on_defeating_last_defender() {
         })
         .unwrap();
     set_production_warrior(&mut engine, PlayerId(1), p1_city_id);
+    set_research(&mut engine, PlayerId(1));
 
     // Place a weak defender in the city (1 HP)
     let defender = spawn_warrior(&engine, PlayerId(1), TileCoord { x: 5, y: 5 });
@@ -1505,6 +1507,7 @@ fn test_city_capture_reduces_population() {
         })
         .unwrap();
     set_production_warrior(&mut engine, PlayerId(1), p1_city_id);
+    set_research(&mut engine, PlayerId(1));
 
     // Set population to 3
     let city_id = {

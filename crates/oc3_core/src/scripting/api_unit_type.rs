@@ -183,6 +183,7 @@ mod tests {
         engine.lua.set_app_data(world);
         register(&engine.lua).unwrap();
         crate::scripting::api_action::register(&engine.lua).unwrap();
+        crate::scripting::api_tech::register(&engine.lua).unwrap();
         engine
     }
 
