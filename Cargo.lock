@@ -1508,12 +1508,17 @@ dependencies = [
  "glyphon",
  "log",
  "oc3_core",
+ "oc3_pcx",
  "pollster",
  "rand",
  "rand_chacha",
  "wgpu",
  "winit",
 ]
+
+[[package]]
+name = "oc3_flic"
+version = "0.1.0"
 
 [[package]]
 name = "oc3_headless"
@@ -1525,6 +1530,10 @@ dependencies = [
  "rand_chacha",
  "serde_json",
 ]
+
+[[package]]
+name = "oc3_pcx"
+version = "0.1.0"
 
 [[package]]
 name = "once_cell"

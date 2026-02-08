@@ -5,7 +5,7 @@ use crate::types::{ImprovementId, PlayerId, ResourceId, TileCoord};
 
 /// Terrain types for map tiles.
 #[repr(u8)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Terrain {
     Grassland,
     Plains,

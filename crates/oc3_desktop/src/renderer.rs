@@ -1,3 +1,4 @@
+use std::path::Path;
 use std::sync::Arc;
 
 use wgpu::util::DeviceExt;
@@ -5,6 +6,7 @@ use winit::window::Window;
 
 use crate::camera::CameraUniform;
 use crate::instances::{CityInstance, TileInstance, UIRectInstance, UnitInstance};
+use crate::terrain_atlas::TerrainAtlas;
 
 pub struct Renderer {
     pub surface: wgpu::Surface<'static>,
@@ -20,6 +22,9 @@ pub struct Renderer {
     // Minimap camera (separate uniform for minimap viewport)
     pub minimap_camera_buffer: wgpu::Buffer,
     pub minimap_camera_bind_group: wgpu::BindGroup,
+
+    // Terrain texture atlas
+    pub terrain_atlas: TerrainAtlas,
 
     // Pipelines
     pub tile_pipeline: wgpu::RenderPipeline,
@@ -43,7 +48,7 @@ pub struct Renderer {
 }
 
 impl Renderer {
-    pub fn new(window: Arc<Window>) -> Self {
+    pub fn new(window: Arc<Window>, resource_dir: Option<&Path>) -> Self {
         let size = window.inner_size();
 
         let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor {
@@ -143,15 +148,18 @@ impl Renderer {
             label: Some("minimap_camera_bind_group"),
         });
 
-        // Create pipelines
-        let tile_pipeline = Self::create_pipeline(
+        // Terrain texture atlas
+        let terrain_atlas = match resource_dir {
+            Some(dir) => TerrainAtlas::from_resource_dir(&device, &queue, dir),
+            None => TerrainAtlas::fallback(&device, &queue),
+        };
+
+        // Create pipelines — tile pipeline uses two bind group layouts (camera + atlas)
+        let tile_pipeline = Self::create_tile_pipeline(
             &device,
             &camera_bind_group_layout,
+            &terrain_atlas.bind_group_layout,
             surface_format,
-            "tile",
-            include_str!("shaders/tile.wgsl"),
-            TileInstance::desc(),
-            false,
         );
         let unit_pipeline = Self::create_pipeline(
             &device,
@@ -184,6 +192,7 @@ impl Renderer {
             camera_bind_group,
             minimap_camera_buffer,
             minimap_camera_bind_group,
+            terrain_atlas,
             tile_pipeline,
             unit_pipeline,
             city_pipeline,
@@ -199,6 +208,54 @@ impl Renderer {
             ui_rect_buffer: None,
             ui_rect_count: 0,
         }
+    }
+
+    /// Create the tile pipeline with camera (group 0) and terrain atlas (group 1) layouts.
+    fn create_tile_pipeline(
+        device: &wgpu::Device,
+        camera_layout: &wgpu::BindGroupLayout,
+        atlas_layout: &wgpu::BindGroupLayout,
+        format: wgpu::TextureFormat,
+    ) -> wgpu::RenderPipeline {
+        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("tile"),
+            source: wgpu::ShaderSource::Wgsl(include_str!("shaders/tile.wgsl").into()),
+        });
+
+        let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("tile"),
+            bind_group_layouts: &[camera_layout, atlas_layout],
+            ..Default::default()
+        });
+
+        device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("tile"),
+            layout: Some(&layout),
+            vertex: wgpu::VertexState {
+                module: &shader,
+                entry_point: Some("vs_main"),
+                buffers: &[TileInstance::desc()],
+                compilation_options: Default::default(),
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &shader,
+                entry_point: Some("fs_main"),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format,
+                    blend: None,
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+                compilation_options: Default::default(),
+            }),
+            primitive: wgpu::PrimitiveState {
+                topology: wgpu::PrimitiveTopology::TriangleList,
+                ..Default::default()
+            },
+            depth_stencil: None,
+            multisample: wgpu::MultisampleState::default(),
+            multiview_mask: None,
+            cache: None,
+        })
     }
 
     fn create_pipeline(
@@ -445,6 +502,7 @@ impl Renderer {
             if let Some(ref buf) = self.tile_buffer {
                 render_pass.set_pipeline(&self.tile_pipeline);
                 render_pass.set_bind_group(0, &self.camera_bind_group, &[]);
+                render_pass.set_bind_group(1, &self.terrain_atlas.bind_group, &[]);
                 render_pass.set_vertex_buffer(0, buf.slice(..));
                 render_pass.draw(0..6, 0..self.tile_count);
             }
@@ -470,6 +528,7 @@ impl Renderer {
                 render_pass.set_viewport(rect[0], rect[1], rect[2], rect[3], 0.0, 1.0);
                 render_pass.set_pipeline(&self.tile_pipeline);
                 render_pass.set_bind_group(0, &self.minimap_camera_bind_group, &[]);
+                render_pass.set_bind_group(1, &self.terrain_atlas.bind_group, &[]);
                 render_pass.set_vertex_buffer(0, buf.slice(..));
                 render_pass.draw(0..6, 0..self.minimap_tile_count);
                 // Reset viewport

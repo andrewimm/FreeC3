@@ -1,5 +1,6 @@
 // Tile instanced rendering shader — isometric diamond tiles
 // Renders terrain tiles with fog of war, ownership tint, and grid lines
+// Supports optional texture atlas sampling via atlas_rect
 
 struct CameraUniform {
     center: vec2<f32>,
@@ -14,12 +15,16 @@ struct CameraUniform {
 @group(0) @binding(0)
 var<uniform> camera: CameraUniform;
 
+@group(1) @binding(0) var terrain_texture: texture_2d<f32>;
+@group(1) @binding(1) var terrain_sampler: sampler;
+
 struct TileInstance {
     @location(0) position: vec2<f32>,
     @location(1) color: vec3<f32>,
     @location(2) visibility: f32,      // 0=hidden, 1=revealed, 2=visible
     @location(3) border_color: vec3<f32>,
     @location(4) border_mask: f32,     // 4-bit bitmask: N=1, E=2, S=4, W=8
+    @location(5) atlas_rect: vec4<f32>, // [u, v, w, h] in atlas UV space; all-zero = color-only
 };
 
 struct VertexOutput {
@@ -29,6 +34,7 @@ struct VertexOutput {
     @location(2) local_uv: vec2<f32>,
     @location(3) border_color: vec3<f32>,
     @location(4) border_mask: f32,
+    @location(5) atlas_rect: vec4<f32>,
 };
 
 // Diamond vertices relative to iso center (width=2, height=1 in iso space)
@@ -81,6 +87,7 @@ fn vs_main(
     out.local_uv = DIAMOND_UVS[vertex_index];
     out.border_color = instance.border_color;
     out.border_mask = instance.border_mask;
+    out.atlas_rect = instance.atlas_rect;
     return out;
 }
 
@@ -91,7 +98,19 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
         return vec4<f32>(0.05, 0.05, 0.05, 1.0);
     }
 
-    var color = in.color;
+    // Determine base color: sample texture if atlas_rect is set, otherwise use instance color
+    var color: vec3<f32>;
+    if in.atlas_rect.z > 0.0 {
+        let atlas_uv = in.atlas_rect.xy + in.local_uv * in.atlas_rect.zw;
+        let texel = textureSample(terrain_texture, terrain_sampler, atlas_uv);
+        if texel.a > 0.5 {
+            color = texel.rgb;
+        } else {
+            color = in.color;
+        }
+    } else {
+        color = in.color;
+    }
 
     // Revealed tiles: dim to 40% brightness
     if in.visibility < 1.5 {

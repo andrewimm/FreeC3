@@ -755,7 +755,10 @@ mod tests {
             assert!(
                 covered || union_covered,
                 "wrap_offsets {:?} don't cover viewport [{}, {}] at center_x={}",
-                offsets, vp_min, vp_max, center_x
+                offsets,
+                vp_min,
+                vp_max,
+                center_x
             );
         }
     }

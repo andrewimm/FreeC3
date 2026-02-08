@@ -3,5 +3,7 @@ members = [
     "crates/oc3_core",
     "crates/oc3_headless",
     "crates/oc3_desktop",
+    "crates/oc3_pcx",
+    "crates/oc3_flic",
 ]
 resolver = "2"

@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -31,6 +32,7 @@ mod instances;
 mod menu;
 mod renderer;
 mod screen;
+mod terrain_atlas;
 mod ui_layer;
 
 use animation::AnimationState;
@@ -107,13 +109,15 @@ impl GameState {
 struct DesktopApp {
     render_state: Option<RenderState>,
     game_state: Option<GameState>,
+    resource_dir: Option<PathBuf>,
 }
 
 impl DesktopApp {
-    fn new() -> Self {
+    fn new(resource_dir: Option<PathBuf>) -> Self {
         DesktopApp {
             render_state: None,
             game_state: None,
+            resource_dir,
         }
     }
 
@@ -258,6 +262,7 @@ fn build_tile_instances(
     view: &PlayerView,
     flash_tiles: &[(oc3_core::types::TileCoord, f32)],
     overlays: &TileOverlays,
+    terrain_atlas: &terrain_atlas::TerrainAtlas,
 ) -> Vec<TileInstance> {
     let mut instances = Vec::with_capacity(view.visible_tiles.len());
 
@@ -332,6 +337,7 @@ fn build_tile_instances(
             visibility,
             border_color,
             border_mask: border_mask as f32,
+            atlas_rect: terrain_atlas.get_rect(tile.terrain),
         });
     }
 
@@ -504,7 +510,7 @@ impl ApplicationHandler for DesktopApp {
 
         let window = Arc::new(event_loop.create_window(window_attrs).unwrap());
 
-        let gpu_renderer = Renderer::new(window.clone());
+        let gpu_renderer = Renderer::new(window.clone(), self.resource_dir.as_deref());
 
         let font_system = FontSystem::new();
         let swash_cache = SwashCache::new();
@@ -1968,9 +1974,9 @@ impl DesktopApp {
     }
 
     fn render_overworld(&mut self) {
-        let game = match &mut self.game_state {
-            Some(g) => g,
-            None => return,
+        let (game, rs) = match (&mut self.game_state, &mut self.render_state) {
+            (Some(g), Some(r)) => (g, r),
+            _ => return,
         };
 
         if game.cached_view.is_none() {
@@ -2005,7 +2011,7 @@ impl DesktopApp {
         };
 
         let tile_instances = apply_wrap_tile(
-            &build_tile_instances(view, &flash_tiles, &overlays),
+            &build_tile_instances(view, &flash_tiles, &overlays, &rs.renderer.terrain_atlas),
             &wrap_offsets,
         );
         let unit_instances =
@@ -2089,8 +2095,7 @@ impl DesktopApp {
                 let cy = c.position.y as f32 + 0.5;
                 wrap_offsets.iter().map(move |off| {
                     let lx = cx + off;
-                    let display_y =
-                        camera::adjust_y_for_wrap(lx, cy, map_height_f, view.wrap_y);
+                    let display_y = camera::adjust_y_for_wrap(lx, cy, map_height_f, view.wrap_y);
                     let (ix, iy) = logical_to_iso(lx, display_y);
                     (ix, iy, c.name.as_str(), c.population)
                 })
@@ -2098,11 +2103,6 @@ impl DesktopApp {
             .collect();
 
         let (layer_rects, layer_texts) = build_layer_visuals(&game.ui_layers);
-
-        let rs = match &mut self.render_state {
-            Some(rs) => rs,
-            None => return,
-        };
 
         rs.renderer.update_camera(&camera_uniform);
 
@@ -2360,9 +2360,9 @@ impl DesktopApp {
 
     fn render_overworld_and_menu(&mut self, selected_index: usize) {
         // First render the overworld as background
-        let game = match &mut self.game_state {
-            Some(g) => g,
-            None => return,
+        let (game, rs) = match (&mut self.game_state, &mut self.render_state) {
+            (Some(g), Some(r)) => (g, r),
+            _ => return,
         };
 
         if game.cached_view.is_none() {
@@ -2379,8 +2379,10 @@ impl DesktopApp {
             path_tiles: Vec::new(),
         };
 
-        let tile_instances =
-            apply_wrap_tile(&build_tile_instances(view, &[], &overlays), &wrap_offsets);
+        let tile_instances = apply_wrap_tile(
+            &build_tile_instances(view, &[], &overlays, &rs.renderer.terrain_atlas),
+            &wrap_offsets,
+        );
         let unit_instances =
             apply_wrap_unit(&build_unit_instances(view, &game.animations), &wrap_offsets);
         let city_instances = apply_wrap_city(&build_city_instances(view), &wrap_offsets);
@@ -2391,11 +2393,6 @@ impl DesktopApp {
         let fps = game.current_fps;
         let map_width_f = view.map_width as f32;
         let map_height_f = view.map_height as f32;
-
-        let rs = match &mut self.render_state {
-            Some(rs) => rs,
-            None => return,
-        };
 
         rs.renderer.update_camera(&camera_uniform);
 
@@ -2660,6 +2657,7 @@ impl DesktopApp {
                 visibility: 2.0,
                 border_color: [0.0; 3],
                 border_mask: 0.0,
+                atlas_rect: [0.0; 4],
             });
         }
 
@@ -3054,6 +3052,7 @@ fn build_minimap_tiles(view: &PlayerView) -> Vec<TileInstance> {
             visibility: 2.0, // always fully visible on minimap (fog applied via color above)
             border_color: [0.0; 3],
             border_mask: 0.0,
+            atlas_rect: [0.0; 4],
         });
     }
 
@@ -3091,9 +3090,33 @@ fn main() {
     env_logger::init();
     log::info!("OpenC3 Desktop Viewer starting...");
 
+    // Parse --resource-dir from CLI args, fallback to RESOURCE_DIR env var
+    let resource_dir = {
+        let args: Vec<String> = std::env::args().collect();
+        let mut dir: Option<PathBuf> = None;
+        let mut i = 1;
+        while i < args.len() {
+            if args[i] == "--resource-dir" && i + 1 < args.len() {
+                dir = Some(PathBuf::from(&args[i + 1]));
+                i += 2;
+            } else {
+                i += 1;
+            }
+        }
+        if dir.is_none() {
+            if let Ok(val) = std::env::var("RESOURCE_DIR") {
+                dir = Some(PathBuf::from(val));
+            }
+        }
+        dir
+    };
+    if let Some(ref dir) = resource_dir {
+        log::info!("Resource directory: {}", dir.display());
+    }
+
     let event_loop = EventLoop::new().unwrap();
     event_loop.set_control_flow(winit::event_loop::ControlFlow::Poll);
 
-    let mut app = DesktopApp::new();
+    let mut app = DesktopApp::new(resource_dir);
     event_loop.run_app(&mut app).unwrap();
 }
