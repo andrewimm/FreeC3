@@ -54,6 +54,9 @@ pub enum Command {
         city_id: CityId,
         item: crate::city::ProductionItem,
     },
+    SkipUnit {
+        unit_id: UnitId,
+    },
     EndTurn,
 }
 
@@ -71,6 +74,9 @@ pub enum Event {
         reason: String,
     },
     UnitFortified {
+        unit_id: UnitId,
+    },
+    UnitSkipped {
         unit_id: UnitId,
     },
     TurnStarted {
@@ -240,6 +246,9 @@ pub enum AvailableCommand {
     Fortify {
         unit_id: UnitId,
     },
+    Skip {
+        unit_id: UnitId,
+    },
     FoundCity {
         unit_id: UnitId,
     },
@@ -282,6 +291,7 @@ pub struct UnitSnapshot {
     pub movement: i32,
     pub max_movement: i32,
     pub fortified: bool,
+    pub skipped: bool,
 }
 
 /// Snapshot of a city as seen by a player.
@@ -434,6 +444,12 @@ mod tests {
                 },
                 name: "Rome".to_string(),
             },
+            Command::SkipUnit {
+                unit_id: GenId {
+                    index: 0,
+                    generation: 0,
+                },
+            },
             Command::EndTurn,
         ];
         for cmd in commands {
@@ -464,6 +480,7 @@ mod tests {
                 reason: "mountain".to_string(),
             },
             Event::UnitFortified { unit_id: id0 },
+            Event::UnitSkipped { unit_id: id0 },
             Event::TurnStarted {
                 player: PlayerId(0),
                 turn: 1,

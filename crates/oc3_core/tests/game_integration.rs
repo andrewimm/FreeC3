@@ -86,7 +86,13 @@ fn test_programmatic_game() {
         other => panic!("expected TurnStarted, got {:?}", other),
     }
 
-    // ── Player 1: EndTurn — wraps to new turn ──
+    // ── Player 1: skip warrior, then EndTurn — wraps to new turn ──
+    engine.submit_command(
+        PlayerId(1),
+        Command::SkipUnit {
+            unit_id: p1_warrior,
+        },
+    );
     let result = engine.submit_command(PlayerId(1), Command::EndTurn);
     assert!(result.is_ok());
     match &result.events[0] {
@@ -150,8 +156,8 @@ fn test_programmatic_game() {
     }
 
     // ── Verify event log ──
-    // Commands logged: move(1,0), move_fail(2,0), endturn, endturn, move(2,0)
-    assert_eq!(engine.event_log.len(), 5);
+    // Commands logged: move(1,0), move_fail(2,0), endturn, skip, endturn, move(2,0)
+    assert_eq!(engine.event_log.len(), 6);
 }
 
 /// Integration test: full AI game with pathfinding (Task 7.13).

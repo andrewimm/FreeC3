@@ -801,11 +801,14 @@ impl DesktopApp {
                 .unwrap_or(false);
 
             if !unit_still_moveable {
-                // Find next moveable unit
-                let next = view
-                    .known_units
-                    .iter()
-                    .find(|u| u.owner == game.viewing_player && u.movement > 0 && u.id != uid);
+                // Find next moveable unit (excluding fortified and skipped)
+                let next = view.known_units.iter().find(|u| {
+                    u.owner == game.viewing_player
+                        && u.movement > 0
+                        && !u.fortified
+                        && !u.skipped
+                        && u.id != uid
+                });
                 if let Some(next_unit) = next {
                     game.input.selected_unit = Some(next_unit.id);
                     game.camera.center_on(next_unit.position);
@@ -825,8 +828,17 @@ impl DesktopApp {
                 }
             }
             KeyCode::Space => {
-                if let Some(game) = &mut self.game_state {
-                    game.paused = !game.paused;
+                let is_auto_play = self
+                    .game_state
+                    .as_ref()
+                    .map(|g| g.auto_play)
+                    .unwrap_or(false);
+                if is_auto_play {
+                    if let Some(game) = &mut self.game_state {
+                        game.paused = !game.paused;
+                    }
+                } else {
+                    self.handle_skip();
                 }
             }
             KeyCode::Enter | KeyCode::NumpadEnter => {
@@ -889,8 +901,9 @@ impl DesktopApp {
         game.cached_view = None;
         game.input.selected_unit = None;
 
-        // Select next moveable unit
+        // Auto-set production for the new city so EndTurn becomes available
         if result.errors.is_empty() {
+            Self::auto_set_production(game);
             Self::select_first_moveable_unit(game);
         }
     }
@@ -915,12 +928,53 @@ impl DesktopApp {
             .submit_command(game.viewing_player, Command::FortifyUnit { unit_id });
         game.cached_view = None;
 
-        // Select next moveable unit
+        // Select next moveable unit (excluding fortified and skipped)
         let view = game.engine.player_view(game.viewing_player);
-        let next = view
-            .known_units
-            .iter()
-            .find(|u| u.owner == game.viewing_player && u.movement > 0 && u.id != unit_id);
+        let next = view.known_units.iter().find(|u| {
+            u.owner == game.viewing_player
+                && u.movement > 0
+                && !u.fortified
+                && !u.skipped
+                && u.id != unit_id
+        });
+        if let Some(next_unit) = next {
+            game.input.selected_unit = Some(next_unit.id);
+            game.camera.center_on(next_unit.position);
+        } else {
+            game.input.selected_unit = None;
+        }
+        game.cached_view = Some(view);
+    }
+
+    fn handle_skip(&mut self) {
+        let game = match &mut self.game_state {
+            Some(g) => g,
+            None => return,
+        };
+        if game.auto_play || game.game_over {
+            return;
+        }
+        let unit_id = match game.input.selected_unit {
+            Some(uid) => uid,
+            None => return,
+        };
+        if game.engine.current_player() != game.viewing_player {
+            return;
+        }
+
+        game.engine
+            .submit_command(game.viewing_player, Command::SkipUnit { unit_id });
+        game.cached_view = None;
+
+        // Select next moveable unit (excluding skipped)
+        let view = game.engine.player_view(game.viewing_player);
+        let next = view.known_units.iter().find(|u| {
+            u.owner == game.viewing_player
+                && u.movement > 0
+                && !u.fortified
+                && !u.skipped
+                && u.id != unit_id
+        });
         if let Some(next_unit) = next {
             game.input.selected_unit = Some(next_unit.id);
             game.camera.center_on(next_unit.position);
@@ -1067,13 +1121,13 @@ impl DesktopApp {
         }
     }
 
-    /// Select the first unit belonging to the human player that still has movement.
+    /// Select the first unit belonging to the human player that still has movement
+    /// and hasn't been fortified or skipped.
     fn select_first_moveable_unit(game: &mut GameState) {
         let view = game.engine.player_view(game.viewing_player);
-        let next = view
-            .known_units
-            .iter()
-            .find(|u| u.owner == game.viewing_player && u.movement > 0);
+        let next = view.known_units.iter().find(|u| {
+            u.owner == game.viewing_player && u.movement > 0 && !u.fortified && !u.skipped
+        });
         if let Some(unit) = next {
             game.input.selected_unit = Some(unit.id);
             game.camera.center_on(unit.position);
@@ -1221,6 +1275,18 @@ impl DesktopApp {
         });
         let auto_play = game.auto_play;
 
+        // Check if EndTurn would be available (for HUD hint)
+        let can_end_turn = if auto_play {
+            false
+        } else {
+            let has_unhandled = view
+                .known_units
+                .iter()
+                .any(|u| u.owner == viewing_player && u.movement > 0 && !u.fortified && !u.skipped);
+            let has_idle_city = view.own_cities.iter().any(|c| c.producing.is_none());
+            !has_unhandled && !has_idle_city
+        };
+
         // Collect city info for text overlay (duplicated at wrap offsets)
         let city_info: Vec<(f32, f32, i32)> = view
             .own_cities
@@ -1289,8 +1355,9 @@ impl DesktopApp {
                 turn, viewing_player.0, gold
             )
         } else {
+            let end_hint = if can_end_turn { " Enter=End" } else { "" };
             format!(
-                "Turn {} | Gold: {} | LClick=Select RClick=Move/Attack Enter=End F=City X=Fortify",
+                "Turn {} | Gold: {} | LClick=Select RClick=Move/Attack{end_hint} Space=Skip F=City X=Fortify",
                 turn, gold
             )
         };

@@ -483,6 +483,13 @@ impl Agent for SimpleAgent {
             }
         }
 
+        // Skip any remaining units that haven't been handled yet
+        for cmd in available {
+            if let AvailableCommand::Skip { unit_id } = cmd {
+                return Command::SkipUnit { unit_id: *unit_id };
+            }
+        }
+
         // Nothing else to do
         Command::EndTurn
     }
@@ -564,6 +571,9 @@ mod tests {
                 ),
                 Command::SetProduction { city_id, .. } => available.iter().any(
                     |c| matches!(c, AvailableCommand::SetProduction { city_id: cid, .. } if *cid == *city_id),
+                ),
+                Command::SkipUnit { unit_id } => available.iter().any(
+                    |c| matches!(c, AvailableCommand::Skip { unit_id: uid } if *uid == *unit_id),
                 ),
             };
             assert!(

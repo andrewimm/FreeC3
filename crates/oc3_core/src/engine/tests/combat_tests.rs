@@ -811,6 +811,13 @@ fn test_turn_limit_ends_game() {
     let mut game_over = false;
     for _ in 0..10 {
         let player = engine.current_player();
+        // Skip all unhandled units before ending turn
+        let available = engine.available_commands(player);
+        for cmd in &available {
+            if let AvailableCommand::Skip { unit_id } = cmd {
+                engine.submit_command(player, Command::SkipUnit { unit_id: *unit_id });
+            }
+        }
         let result = engine.submit_command(player, Command::EndTurn);
         if result
             .events

@@ -8,4 +8,6 @@ register_hook("on_turn_start_unit", function(ctx)
     Unit.set(uid, "movement", max_move)
     -- Reset has_moved flag
     Unit.set(uid, "has_moved", false)
+    -- Reset skipped flag
+    Unit.set(uid, "skipped", false)
 end, 100)

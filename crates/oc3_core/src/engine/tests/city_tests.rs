@@ -1345,6 +1345,8 @@ fn test_city_defense_bonus_in_combat() {
     // Place attacker adjacent for P0
     let attacker = spawn_warrior(&engine, PlayerId(0), TileCoord { x: 4, y: 5 });
 
+    // Skip defender so P1 can end turn
+    engine.submit_command(PlayerId(1), Command::SkipUnit { unit_id: defender });
     // End P1's turn so P0 can attack
     engine.submit_command(PlayerId(1), Command::EndTurn);
 
@@ -1417,6 +1419,8 @@ fn test_city_capture_on_defeating_last_defender() {
         }
     }
 
+    // Skip defender so P1 can end turn
+    engine.submit_command(PlayerId(1), Command::SkipUnit { unit_id: defender });
     // End P1's turn
     engine.submit_command(PlayerId(1), Command::EndTurn);
 
@@ -1519,6 +1523,8 @@ fn test_city_capture_reduces_population() {
     // Place strong attacker
     let attacker = spawn_warrior(&engine, PlayerId(0), TileCoord { x: 4, y: 5 });
 
+    // Skip defender so P1 can end turn
+    engine.submit_command(PlayerId(1), Command::SkipUnit { unit_id: defender });
     engine.submit_command(PlayerId(1), Command::EndTurn);
 
     {

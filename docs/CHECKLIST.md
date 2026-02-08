@@ -2749,9 +2749,7 @@ Testing pathfinding thoroughly is critical. These tests use hand-crafted maps wi
 
 ## Notes for Future Phases
 
-After Phase 8A, the next priorities are:
-- **Phase 9**: Basic user input handling and UI
-- **Phase 10**: Allow user to move units via UI, showing the path and remaining movement
+After Phase 8B, the next priorities are:
 - **Phase 11**: Allow rest of available actions in UI (found city, fortify, skip turn, etc.)
 - **Phase 12**: Render cities, borders
 - **Phase 13**: City screen (production queue, show worked tiles, etc.)

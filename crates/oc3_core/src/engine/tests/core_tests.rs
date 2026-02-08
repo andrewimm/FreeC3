@@ -803,9 +803,16 @@ fn test_deterministic_replay_produces_identical_state() {
     engine.submit_command(PlayerId(1), Command::FortifyUnit { unit_id: uid1 });
     engine.submit_command(PlayerId(1), Command::EndTurn);
 
-    // Turn 3-5: just end turns
+    // Turn 3-5: skip units then end turns
     for _ in 0..6 {
         let player = engine.current_player();
+        // Skip all unhandled units for this player
+        let available = engine.available_commands(player);
+        for cmd in &available {
+            if let AvailableCommand::Skip { unit_id } = cmd {
+                engine.submit_command(player, Command::SkipUnit { unit_id: *unit_id });
+            }
+        }
         engine.submit_command(player, Command::EndTurn);
     }
 
@@ -838,7 +845,8 @@ fn test_deterministic_replay_produces_identical_state() {
 fn test_game_log_serialization_roundtrip() {
     let config = test_config();
     let mut engine = Engine::new_game(&config).unwrap();
-    spawn_warrior(&engine, PlayerId(0), TileCoord { x: 5, y: 5 });
+    let uid = spawn_warrior(&engine, PlayerId(0), TileCoord { x: 5, y: 5 });
+    engine.submit_command(PlayerId(0), Command::SkipUnit { unit_id: uid });
     engine.submit_command(PlayerId(0), Command::EndTurn);
     engine.submit_command(PlayerId(1), Command::EndTurn);
 
@@ -847,7 +855,166 @@ fn test_game_log_serialization_roundtrip() {
     let back: GameLog = serde_json::from_str(&json).unwrap();
 
     assert_eq!(back.seed, config.world.seed);
-    assert_eq!(back.commands.len(), 2);
+    assert_eq!(back.commands.len(), 3);
+}
+
+// ── Skip / EndTurn enforcement tests ─────────────────────────────
+
+#[test]
+fn test_skip_unit_sets_skipped_flag() {
+    let mut engine = Engine::new_game(&test_config()).unwrap();
+    let uid = spawn_warrior(&engine, PlayerId(0), TileCoord { x: 5, y: 5 });
+
+    let result = engine.submit_command(PlayerId(0), Command::SkipUnit { unit_id: uid });
+    assert!(result.is_ok());
+
+    match &result.events[0] {
+        Event::UnitSkipped { unit_id } => assert_eq!(*unit_id, uid),
+        other => panic!("expected UnitSkipped, got {:?}", other),
+    }
+
+    let world = engine.world.borrow();
+    let idx = world.units.get(uid).unwrap();
+    assert!(world.units.skipped[idx]);
+}
+
+#[test]
+fn test_skip_enemy_unit_rejected() {
+    let mut engine = Engine::new_game(&test_config()).unwrap();
+    let uid = spawn_warrior(&engine, PlayerId(1), TileCoord { x: 5, y: 5 });
+
+    let result = engine.submit_command(PlayerId(0), Command::SkipUnit { unit_id: uid });
+    assert!(!result.is_ok());
+    assert_eq!(result.errors[0], GameError::InvalidUnit);
+}
+
+#[test]
+fn test_skipped_unit_excluded_from_available_commands() {
+    let mut engine = Engine::new_game(&test_config()).unwrap();
+    let uid = spawn_warrior(&engine, PlayerId(0), TileCoord { x: 5, y: 5 });
+
+    // Before skip: unit should appear in available commands
+    let available = engine.available_commands(PlayerId(0));
+    assert!(
+        available
+            .iter()
+            .any(|c| matches!(c, AvailableCommand::Move { unit_id, .. } if *unit_id == uid)),
+        "unit should have Move available before skip"
+    );
+
+    // Skip the unit
+    engine.submit_command(PlayerId(0), Command::SkipUnit { unit_id: uid });
+
+    // After skip: unit should NOT appear in available commands
+    let available = engine.available_commands(PlayerId(0));
+    assert!(
+        !available
+            .iter()
+            .any(|c| matches!(c, AvailableCommand::Move { unit_id, .. } if *unit_id == uid)),
+        "skipped unit should not have Move available"
+    );
+    assert!(
+        !available
+            .iter()
+            .any(|c| matches!(c, AvailableCommand::Fortify { unit_id } if *unit_id == uid)),
+        "skipped unit should not have Fortify available"
+    );
+    assert!(
+        !available
+            .iter()
+            .any(|c| matches!(c, AvailableCommand::Skip { unit_id } if *unit_id == uid)),
+        "skipped unit should not have Skip available"
+    );
+}
+
+#[test]
+fn test_end_turn_blocked_with_unhandled_units() {
+    let engine = Engine::new_game(&test_config()).unwrap();
+    let _uid = spawn_warrior(&engine, PlayerId(0), TileCoord { x: 5, y: 5 });
+
+    // Unit has movement > 0, is not fortified, not skipped
+    let available = engine.available_commands(PlayerId(0));
+    assert!(
+        !available
+            .iter()
+            .any(|c| matches!(c, AvailableCommand::EndTurn)),
+        "EndTurn should not be available when unit has unhandled movement"
+    );
+}
+
+#[test]
+fn test_end_turn_available_after_all_units_handled() {
+    let mut engine = Engine::new_game(&test_config()).unwrap();
+    let uid_skip = spawn_warrior(&engine, PlayerId(0), TileCoord { x: 3, y: 3 });
+    let uid_fortify = spawn_warrior(&engine, PlayerId(0), TileCoord { x: 5, y: 5 });
+    let uid_move = spawn_warrior(&engine, PlayerId(0), TileCoord { x: 7, y: 7 });
+
+    // Skip one
+    engine.submit_command(PlayerId(0), Command::SkipUnit { unit_id: uid_skip });
+    // Fortify one
+    engine.submit_command(
+        PlayerId(0),
+        Command::FortifyUnit {
+            unit_id: uid_fortify,
+        },
+    );
+    // Move one (exhaust movement)
+    engine.submit_command(
+        PlayerId(0),
+        Command::MoveUnit {
+            unit_id: uid_move,
+            destination: TileCoord { x: 7, y: 8 },
+        },
+    );
+
+    let available = engine.available_commands(PlayerId(0));
+    assert!(
+        available
+            .iter()
+            .any(|c| matches!(c, AvailableCommand::EndTurn)),
+        "EndTurn should be available when all units are handled"
+    );
+}
+
+#[test]
+fn test_skipped_resets_on_turn_start() {
+    let mut engine = Engine::new_game(&test_config()).unwrap();
+    let uid = spawn_warrior(&engine, PlayerId(0), TileCoord { x: 5, y: 5 });
+    // Also give player 1 a unit so they have something
+    spawn_warrior(&engine, PlayerId(1), TileCoord { x: 8, y: 8 });
+
+    // Skip the unit
+    engine.submit_command(PlayerId(0), Command::SkipUnit { unit_id: uid });
+
+    {
+        let world = engine.world.borrow();
+        let idx = world.units.get(uid).unwrap();
+        assert!(world.units.skipped[idx], "unit should be skipped");
+    }
+
+    // End turn for P0 (all units handled now)
+    engine.submit_command(PlayerId(0), Command::EndTurn);
+    // P1 skips their unit and ends turn
+    {
+        let available = engine.available_commands(PlayerId(1));
+        for cmd in &available {
+            if let AvailableCommand::Skip { unit_id } = cmd {
+                engine.submit_command(PlayerId(1), Command::SkipUnit { unit_id: *unit_id });
+                break;
+            }
+        }
+    }
+    engine.submit_command(PlayerId(1), Command::EndTurn);
+
+    // Now it's P0's turn again — skipped should be reset
+    {
+        let world = engine.world.borrow();
+        let idx = world.units.get(uid).unwrap();
+        assert!(
+            !world.units.skipped[idx],
+            "skipped should be reset after turn cycle"
+        );
+    }
 }
 
 // ── Combat tests ─────────────────────────────────────────────────

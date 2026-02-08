@@ -261,6 +261,10 @@ impl Engine {
                     continue;
                 }
 
+                if world.units.skipped[idx] {
+                    continue;
+                }
+
                 let pos = world.units.position[idx];
 
                 // Move destinations: adjacent passable tiles (category-aware)
@@ -325,6 +329,9 @@ impl Engine {
                     commands.push(AvailableCommand::Fortify { unit_id: uid });
                 }
 
+                // Skip: always available for units with movement
+                commands.push(AvailableCommand::Skip { unit_id: uid });
+
                 // FoundCity candidate: if unit has found_city trait
                 let type_id = world.units.unit_type[idx];
                 if let Some(ut) = world.unit_types.get(type_id) {
@@ -366,6 +373,14 @@ impl Engine {
                 cost: 0,
             };
 
+            // Check if any unit has movement remaining and hasn't been dealt with
+            let has_unhandled_unit = world.units.iter_alive().any(|(_, idx)| {
+                world.units.owner[idx] == player
+                    && world.units.movement[idx] > 0
+                    && !world.units.fortified[idx]
+                    && !world.units.skipped[idx]
+            });
+
             let mut has_idle_city = false;
             for (cid, idx) in world.cities.iter_alive() {
                 if world.cities.owner[idx] == player {
@@ -386,7 +401,8 @@ impl Engine {
             }
 
             // EndTurn is only available when all cities have production set
-            if !has_idle_city {
+            // and all units have been handled (moved, fortified, or skipped)
+            if !has_idle_city && !has_unhandled_unit {
                 commands.push(AvailableCommand::EndTurn);
             }
         }
@@ -424,6 +440,7 @@ impl Engine {
                 self.handle_attack_unit(player, attacker, defender)
             }
             Command::FortifyUnit { unit_id } => self.handle_fortify_unit(player, unit_id),
+            Command::SkipUnit { unit_id } => self.handle_skip_unit(player, unit_id),
             Command::FoundCity { settler_id, name } => {
                 self.handle_found_city(player, settler_id, name)
             }
@@ -434,15 +451,29 @@ impl Engine {
     }
 
     fn handle_end_turn(&mut self, player: PlayerId) -> CommandResult {
-        // Validate all cities have production set
         {
             let world = self.world.borrow();
+
+            // Validate all cities have production set
             for (_, idx) in world.cities.iter_alive() {
                 if world.cities.owner[idx] == player && world.cities.producing[idx].is_none() {
                     return CommandResult::err(GameError::Custom(
                         "all cities must have production set".to_string(),
                     ));
                 }
+            }
+
+            // Validate all units have been handled (moved, fortified, or skipped)
+            let has_unhandled = world.units.iter_alive().any(|(_, idx)| {
+                world.units.owner[idx] == player
+                    && world.units.movement[idx] > 0
+                    && !world.units.fortified[idx]
+                    && !world.units.skipped[idx]
+            });
+            if has_unhandled {
+                return CommandResult::err(GameError::Custom(
+                    "all units must be moved, fortified, or skipped".to_string(),
+                ));
             }
         }
 
@@ -574,6 +605,27 @@ impl Engine {
         self.fire_hook_simple("on_unit_fortified", &[("unit_id", unit_id_to_lua(unit_id))]);
 
         CommandResult::ok(Event::UnitFortified { unit_id })
+    }
+
+    fn handle_skip_unit(&mut self, player: PlayerId, unit_id: crate::id::UnitId) -> CommandResult {
+        use crate::scripting::api_unit::unit_id_to_lua;
+
+        {
+            let mut world = self.world.borrow_mut();
+            let idx = match world.units.get(unit_id) {
+                Some(i) => i,
+                None => return CommandResult::err(GameError::InvalidUnit),
+            };
+            if world.units.owner[idx] != player {
+                return CommandResult::err(GameError::InvalidUnit);
+            }
+            world.units.skipped[idx] = true;
+        }
+
+        // Fire on_unit_skipped hook
+        self.fire_hook_simple("on_unit_skipped", &[("unit_id", unit_id_to_lua(unit_id))]);
+
+        CommandResult::ok(Event::UnitSkipped { unit_id })
     }
 
     /// Fire a simple hook with key-value pairs as the context table.

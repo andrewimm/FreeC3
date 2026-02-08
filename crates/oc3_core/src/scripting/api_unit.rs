@@ -50,6 +50,7 @@ pub fn register(lua: &Lua) -> LuaResult<()> {
                 "max_hp" => Value::Integer(world.units.max_hp[idx] as i64),
                 "fortified" => Value::Boolean(world.units.fortified[idx]),
                 "has_moved" => Value::Boolean(world.units.has_moved[idx]),
+                "skipped" => Value::Boolean(world.units.skipped[idx]),
                 _ => {
                     // Fallback to dynamic columns
                     match world.units.dynamic.get(&attr, idx) {
@@ -113,6 +114,12 @@ pub fn register(lua: &Lua) -> LuaResult<()> {
                 "has_moved" => {
                     if let Value::Boolean(v) = value {
                         world.units.has_moved[idx] = v;
+                        return Ok(true);
+                    }
+                }
+                "skipped" => {
+                    if let Value::Boolean(v) = value {
+                        world.units.skipped[idx] = v;
                         return Ok(true);
                     }
                 }

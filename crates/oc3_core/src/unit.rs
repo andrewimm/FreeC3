@@ -43,6 +43,7 @@ pub struct UnitStore {
     // Status
     pub fortified: Vec<bool>,
     pub has_moved: Vec<bool>,
+    pub skipped: Vec<bool>,
 
     // Mod-defined attributes
     pub dynamic: DynamicColumns,
@@ -65,6 +66,7 @@ impl UnitStore {
             max_hp: Vec::new(),
             fortified: Vec::new(),
             has_moved: Vec::new(),
+            skipped: Vec::new(),
             dynamic: DynamicColumns::new(),
         }
     }
@@ -96,6 +98,7 @@ impl UnitStore {
             self.max_hp[i] = template.max_hp;
             self.fortified[i] = false;
             self.has_moved[i] = false;
+            self.skipped[i] = false;
             i
         } else {
             let i = self.generation.len();
@@ -110,6 +113,7 @@ impl UnitStore {
             self.max_hp.push(template.max_hp);
             self.fortified.push(false);
             self.has_moved.push(false);
+            self.skipped.push(false);
             self.dynamic.grow(i + 1);
             i
         };

@@ -321,6 +321,9 @@ pub fn format_event(event: &Event) -> String {
                 unit_id.index, unit_id.generation, at.x, at.y, reason
             )
         }
+        Event::UnitSkipped { unit_id } => {
+            format!("Unit {}/{} skipped", unit_id.index, unit_id.generation)
+        }
         Event::PlayerEliminated { player } => {
             format!("*** Player {} eliminated ***", player.0)
         }
@@ -379,6 +382,7 @@ mod tests {
                 movement: 1,
                 max_movement: 1,
                 fortified: false,
+                skipped: false,
             },
             UnitSnapshot {
                 id: GenId {
@@ -394,6 +398,7 @@ mod tests {
                 movement: 0,
                 max_movement: 1,
                 fortified: true,
+                skipped: false,
             },
         ];
 
