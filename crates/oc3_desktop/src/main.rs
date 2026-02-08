@@ -1714,6 +1714,29 @@ impl DesktopApp {
         let map_width_f = view.map_width as f32;
         let map_height_f = view.map_height as f32;
 
+        // Build action hints for selected unit from available commands
+        let mut action_hints = String::new();
+        if let Some(uid) = game.input.selected_unit {
+            if !game.auto_play && !game.game_over {
+                let available = game.engine.available_commands(viewing_player);
+                for cmd in &available {
+                    if let oc3_core::protocol::AvailableCommand::UnitAction {
+                        unit_id,
+                        name,
+                        hotkey,
+                        ..
+                    } = cmd
+                    {
+                        if *unit_id == uid {
+                            if let Some(key) = hotkey {
+                                action_hints.push_str(&format!(" {}={}", key.to_uppercase(), name));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
         let selected_unit_info: Option<String> = game.input.selected_unit.and_then(|uid| {
             view.known_units.iter().find(|u| u.id == uid).map(|u| {
                 format!(
@@ -1809,7 +1832,7 @@ impl DesktopApp {
         } else {
             let end_hint = if can_end_turn { " Enter=End" } else { "" };
             format!(
-                "Turn {} | Gold: {} | LClick=Select RClick=Move/Attack{end_hint} Space=Skip F=City X=Fortify",
+                "Turn {} | Gold: {} | LClick=Select RClick=Move/Attack{end_hint} Space=Skip X=Fortify{action_hints}",
                 turn, gold
             )
         };
