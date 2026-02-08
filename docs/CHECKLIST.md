@@ -1505,7 +1505,7 @@ This is a living document. Each task has a checkbox, a short description, accept
 - Zone of control (ZoC) is computed by the engine but the rules (which units project ZoC, which units are affected) are defined in Lua.
 
 ### 7.1 — Movement cost cache
-- [ ] **Create `civ3_core/src/pathfinding.rs`**
+- [ ] **Create `oc3_core/src/pathfinding.rs`**
   - `MovementCostCache` struct:
     - `costs: HashMap<(UnitTypeId, TileCoord), f32>` — cached cost to enter a tile for a given unit type
     - `impassable` represented as `f32::INFINITY` or a sentinel value (e.g., `-1.0` mapped to infinity)
@@ -1964,10 +1964,463 @@ Testing pathfinding thoroughly is critical. These tests use hand-crafted maps wi
 - [x] `cargo clippy --workspace -- -D warnings` clean
 - [x] Movement integer-thirds convention is documented
 
+---
+
+# Phase 8A: Desktop Rendering
+
+**Phase goal:** A desktop window renders the game map as colored tiles on a cartesian grid, units as colored shapes, cities as markers, and fog of war as dimming/hiding. Camera supports pan and zoom. No input handling yet — this phase is render-only. The game runs with AI players and you watch it play out.
+
+**Visual style:** No sprites, no textures, no isometric projection. Flat top-down cartesian grid. Each tile is a colored rectangle. Units are colored circles or diamonds. Cities are colored squares with a letter. This is a programmer-art debug view — functional, not pretty.
+
+---
+
+### 8A.1 — Desktop crate setup
+- [x] **Add rendering dependencies to `oc3_desktop/Cargo.toml`**
+  - `oc3_core` (workspace dependency)
+  - `wgpu = "24"` (or latest stable)
+  - `winit = "0.30"` (or latest stable — watch for API churn between versions)
+  - `bytemuck = { version = "1", features = ["derive"] }` (for vertex data)
+  - `pollster = "0.4"` (for blocking on async wgpu init)
+  - `env_logger = "0.11"` (for wgpu debug output)
+  - Do NOT add `egui` yet — that's for a later phase. Keep the dependency list minimal.
+  - AC: `cargo check -p oc3_desktop` succeeds with all dependencies resolving.
+  - Commit: ___
+
+- [x] **Verify `oc3_core` has no new platform dependencies**
+  - This phase adds rendering deps ONLY to `oc3_desktop`. Double-check `oc3_core/Cargo.toml` is untouched.
+  - AC: `oc3_core` dependency list is unchanged from Phase 7.
+  - Commit: ___ (same as above)
+
+### 8A.2 — Window and wgpu initialization
+- [x] **Create window with winit event loop**
+  - `oc3_desktop/src/main.rs`:
+    - Create a `winit::event_loop::EventLoop`
+    - Create a `winit::window::Window` with title "OpenCiv3", initial size 1280×800
+    - Run the event loop, handling `CloseRequested` to exit
+  - AC: Running `cargo run -p oc3_desktop` opens a window that can be closed.
+  - Commit: ___
+
+- [x] **Initialize wgpu device and surface**
+  - Create `wgpu::Instance`, `Surface`, `Adapter`, `Device`, `Queue`
+  - Configure the surface with the window's size and a preferred format (e.g., `Bgra8UnormSrgb`)
+  - Handle window resize: reconfigure surface on `WindowEvent::Resized`
+  - AC: Window opens with a cleared background color (e.g., dark gray). No crashes on resize.
+  - Commit: ___
+
+- [x] **Implement basic render loop**
+  - On `RedrawRequested`:
+    1. Get current surface texture
+    2. Create a `CommandEncoder`
+    3. Begin a render pass with a clear color
+    4. Submit the command buffer
+    5. Present the surface texture
+  - Request redraw continuously (call `window.request_redraw()` in `AboutToWait` or equivalent)
+  - AC: Window shows a solid color, redraws continuously (verify via changing clear color over time or fps counter in title bar).
+  - Commit: ___
+
+### 8A.3 — Camera system
+- [x] **Create `oc3_desktop/src/camera.rs`**
+  - `Camera` struct:
+    - `center: (f32, f32)` — world position the camera is centered on (in tile coordinates)
+    - `zoom: f32` — pixels per tile (e.g., 40.0 means each tile is 40×40 pixels on screen)
+    - `viewport_width: f32`, `viewport_height: f32` — window size in pixels
+  - `Camera::new(viewport_width, viewport_height) -> Self` — centers on (0,0), default zoom
+  - AC: Struct compiles.
+  - Commit: ___
+
+- [x] **Implement camera projection**
+  - `Camera::world_to_screen(world_x, world_y) -> (f32, f32)` — converts tile coords to pixel coords
+  - `Camera::screen_to_world(screen_x, screen_y) -> (f32, f32)` — converts pixel coords to tile coords (needed for Phase 8B input, but implement now for testing)
+  - `Camera::visible_tile_range() -> (x_min, x_max, y_min, y_max)` — which tiles are on screen (for culling)
+  - The projection is simple orthographic: `screen_x = (world_x - center.x) * zoom + viewport_width / 2`
+  - AC: A tile at `center` maps to the center of the screen. `screen_to_world` is the inverse of `world_to_screen`.
+  - Commit: ___
+
+- [x] **Test camera projection**
+  - Test: `world_to_screen` and `screen_to_world` are inverses for multiple points
+  - Test: `visible_tile_range` returns correct range for a given zoom level and viewport
+  - Test: at zoom=40, viewport 1280×800, approximately 32×20 tiles are visible
+  - Test: changing center shifts all projected positions
+  - AC: All pass. Tests are in `oc3_desktop/src/camera.rs` (unit tests) or a test file.
+  - Commit: ___
+
+- [x] **Implement camera pan**
+  - `Camera::pan(dx, dy)` — shifts center by `(dx, dy)` in world units
+  - Called from keyboard input (arrow keys or WASD — wire in 8B) or mouse drag (wire in 8B)
+  - For now: implement the method, test it directly. Input wiring comes in Phase 8B.
+  - AC: Panning changes center. Visible tile range shifts accordingly.
+  - Commit: ___
+
+- [x] **Implement camera zoom**
+  - `Camera::zoom_by(factor, focus_screen_x, focus_screen_y)`:
+    - Multiply `zoom` by `factor` (e.g., 1.1 for zoom in, 0.9 for zoom out)
+    - Adjust `center` so the tile under the focus point stays in the same screen position (zoom toward cursor)
+    - Clamp zoom to `[8.0, 120.0]` (prevent tiny tiles or absurdly huge tiles)
+  - AC: Zooming in increases tile size on screen. The tile under the focus point doesn't drift.
+  - Commit: ___
+
+- [x] **Generate camera uniform buffer**
+  - `Camera::to_uniform() -> CameraUniform` — produces a struct suitable for a wgpu uniform buffer
+  - `CameraUniform`: a 4×4 orthographic projection matrix, or a simpler `[offset_x, offset_y, scale_x, scale_y]` vec4 that the shader uses
+  - Create a wgpu buffer, upload the uniform each frame
+  - AC: Uniform buffer is created and updated on redraw.
+  - Commit: ___
+
+### 8A.4 — Tile rendering
+- [x] **Define tile vertex and instance data**
+  - Approach: instanced rendering. One quad (2 triangles, 4 vertices) drawn once per visible tile.
+  - `TileInstance` struct (per tile, sent as instance buffer):
+    ```rust
+    #[repr(C)]
+    #[derive(Copy, Clone, bytemuck::Pod, bytemuck::Zeroable)]
+    struct TileInstance {
+        position: [f32; 2],  // world position (tile x, tile y)
+        color: [f32; 4],     // RGBA based on terrain type
+    }
+    ```
+  - Vertex buffer: a unit quad `[(0,0), (1,0), (1,1), (0,1)]` with index buffer `[0,1,2, 0,2,3]`
+  - AC: Structs compile, are `Pod`-safe.
+  - Commit: ___
+
+- [x] **Define terrain-to-color mapping**
+  - Create a function `terrain_color(terrain: Terrain) -> [f32; 4]`:
+    - Grassland: green `[0.35, 0.65, 0.25, 1.0]`
+    - Plains: tan `[0.76, 0.70, 0.50, 1.0]`
+    - Desert: sandy yellow `[0.90, 0.82, 0.55, 1.0]`
+    - Tundra: light gray `[0.78, 0.78, 0.80, 1.0]`
+    - Ocean: dark blue `[0.15, 0.25, 0.55, 1.0]`
+    - Coast: light blue `[0.30, 0.50, 0.75, 1.0]`
+    - Mountain: dark gray `[0.40, 0.40, 0.42, 1.0]`
+    - Hill: brown-green `[0.55, 0.55, 0.30, 1.0]`
+    - Forest: dark green `[0.20, 0.45, 0.15, 1.0]`
+    - Jungle: very dark green `[0.15, 0.40, 0.10, 1.0]`
+  - These are temporary programmer-art colors. They just need to be visually distinguishable.
+  - AC: Function returns distinct colors for each terrain type.
+  - Commit: ___
+
+- [x] **Write tile render shader**
+  - `oc3_desktop/src/shaders/tile.wgsl`:
+    - Vertex shader: takes quad vertex + instance data (position, color), applies camera transform, outputs clip-space position and color
+    - Fragment shader: outputs the instance color
+    - The camera transform: `clip_pos = (vertex_world_pos - camera_center) * camera_scale`
+    - Add thin grid lines: darken pixels near tile edges (when `fract(world_pos) < 0.02`, mix with black). This gives a visible grid without a separate line pass.
+  - AC: Shader compiles (test by loading the shader module in wgpu).
+  - Commit: ___
+
+- [x] **Build tile render pipeline**
+  - Create `wgpu::RenderPipeline` with:
+    - Vertex stage: tile.wgsl vertex entry
+    - Fragment stage: tile.wgsl fragment entry
+    - Vertex buffer layout: quad vertices (slot 0) + tile instances (slot 1, step mode Instance)
+    - Bind group: camera uniform
+    - Primitive topology: triangle list
+  - AC: Pipeline created without errors.
+  - Commit: ___
+
+- [x] **Render the tile map**
+  - Each frame:
+    1. Compute visible tile range from camera
+    2. Build instance buffer: for each visible tile, push a `TileInstance` with position and terrain color
+    3. Upload instance buffer to GPU
+    4. Draw: bind pipeline, bind camera uniform, bind vertex/index/instance buffers, draw indexed instanced
+  - AC: Running the desktop app with a generated map shows colored tiles filling the screen. Different terrain types have different colors. Grid lines visible.
+  - Commit: ___
+
+- [x] **Test: visual verification of tile rendering**
+  - Load a 40×25 map generated from Phase 5's map generator
+  - Verify (visually, by running the app) that:
+    - Tiles fill the viewport
+    - Ocean is blue, grass is green, mountains are gray, etc.
+    - Grid lines are visible between tiles
+    - No visual artifacts, no flickering, no gaps between tiles
+  - AC: Looks correct on screen. Screenshot saved to `docs/screenshots/phase8a_tiles.png` for reference.
+  - Commit: ___
+
+### 8A.5 — Road rendering
+- [x] **Add road overlay to tiles**
+  - Tiles with `road_level > 0` get a road indicator. Simple approach: render a small brown cross or dot in the center of road tiles.
+  - Options:
+    - **Option A (simpler)**: Modify tile color slightly (add a brown tint to road tiles). Distinguishable but subtle.
+    - **Option B (better)**: Render road tiles as normal, then draw a second instanced pass of small brown quads centered on road tiles.
+  - Choose Option A for now. Road tiles get a brown-shifted color: `color = mix(terrain_color, brown, 0.3)`
+  - AC: Road tiles are visually distinguishable from non-road tiles of the same terrain.
+  - Commit: ___
+
+### 8A.6 — Unit rendering
+- [x] **Define unit instance data**
+  - `UnitInstance` struct:
+    ```rust
+    #[repr(C)]
+    #[derive(Copy, Clone, bytemuck::Pod, bytemuck::Zeroable)]
+    struct UnitInstance {
+        position: [f32; 2],  // tile center
+        color: [f32; 4],     // player color
+        shape: u32,          // 0 = circle (military), 1 = diamond (civilian)
+        _pad: u32,           // alignment
+    }
+    ```
+  - AC: Struct compiles, is Pod-safe.
+  - Commit: ___
+
+- [x] **Define player color palette**
+  - `player_color(player_id: PlayerId) -> [f32; 4]`:
+    - Player 0: red `[0.85, 0.20, 0.20, 1.0]`
+    - Player 1: blue `[0.20, 0.35, 0.85, 1.0]`
+    - Player 2: yellow `[0.85, 0.80, 0.15, 1.0]`
+    - Player 3: green `[0.15, 0.70, 0.20, 1.0]`
+    - Players 4–7: purple, orange, cyan, pink
+  - AC: Each player has a distinct, visible color.
+  - Commit: ___
+
+- [x] **Write unit render shader**
+  - `oc3_desktop/src/shaders/unit.wgsl`:
+    - Vertex shader: positions a small quad (e.g., 0.6 × 0.6 tile units) centered on the tile, applies camera transform
+    - Fragment shader: for shape=circle, discard pixels outside a radius (SDF circle). For shape=diamond, use SDF diamond (rotated square). Fill with player color. Add a thin black outline (1-2 pixel border via SDF).
+  - AC: Shader compiles.
+  - Commit: ___
+
+- [x] **Build unit render pipeline**
+  - Same pattern as tile pipeline: instanced drawing with unit instances
+  - Rendered AFTER tiles (units on top)
+  - Enable alpha blending for the SDF edges
+  - AC: Pipeline created without errors.
+  - Commit: ___
+
+- [x] **Render units from PlayerView**
+  - Each frame:
+    1. Get `PlayerView` for the viewing player
+    2. For each unit in `known_units`: create a `UnitInstance` at the unit's tile position
+    3. Color by owner. Shape by category (civilian = diamond, military = circle).
+    4. Upload and draw.
+  - AC: Units appear as colored shapes on their tiles. Different players have different colors.
+  - Commit: ___
+
+- [x] **Handle unit stacking (multiple units on one tile)**
+  - If multiple units occupy the same tile, offset them slightly so they're all visible:
+    - First unit: centered
+    - Second unit: offset right by 0.15 tile units
+    - Third unit: offset left by 0.15
+    - (Or arrange in a small cluster)
+  - AC: Two units on the same tile are both visible, not perfectly overlapping.
+  - Commit: ___
+
+### 8A.7 — City rendering
+- [x] **Define city instance data**
+  - `CityInstance` struct:
+    ```rust
+    #[repr(C)]
+    #[derive(Copy, Clone, bytemuck::Pod, bytemuck::Zeroable)]
+    struct CityInstance {
+        position: [f32; 2],
+        color: [f32; 4],     // player color
+        population: f32,     // for scaling or display
+        _pad: f32,
+    }
+    ```
+  - AC: Struct compiles.
+  - Commit: ___
+
+- [x] **Write city render shader**
+  - `oc3_desktop/src/shaders/city.wgsl`:
+    - Render cities as filled squares (0.7 × 0.7 tile units) with player color
+    - Black border (2-3 pixel outline via SDF)
+    - Optionally: a small inner square of white or contrasting color to distinguish from units
+  - AC: Shader compiles.
+  - Commit: ___
+
+- [x] **Build city render pipeline and draw cities**
+  - Same instanced pattern as tiles and units
+  - Rendered AFTER tiles but BEFORE units (units appear on top of cities)
+  - Source: `PlayerView.own_cities` + `PlayerView.known_cities`
+  - AC: Cities appear as colored squares on the map. Distinct from unit shapes.
+  - Commit: ___
+
+### 8A.8 — Fog of war rendering
+- [x] **Add visibility data to tile instances**
+  - Modify `TileInstance` to include visibility status:
+    ```rust
+    struct TileInstance {
+        position: [f32; 2],
+        color: [f32; 4],
+        visibility: u32,  // 0=unseen, 1=revealed, 2=visible
+        _pad: u32,
+    }
+    ```
+  - Shader behavior:
+    - `Unseen` (0): tile rendered as solid black (or not rendered at all — skip instance)
+    - `Revealed` (1): tile rendered with terrain color at ~40% brightness (dark, desaturated)
+    - `Visible` (2): tile rendered at full brightness
+  - AC: Fog of war is visible. Unexplored areas are black. Previously seen areas are dim.
+  - Commit: ___
+
+- [x] **Hide units and cities in fog**
+  - Units on `Revealed` or `Unseen` tiles are NOT rendered (they're not in the `PlayerView` anyway, but double-check)
+  - Cities on `Revealed` tiles: render at reduced brightness (player knows the city exists but can't see current state)
+  - Cities on `Unseen` tiles: don't render
+  - AC: Fog correctly hides enemy units. Revealed cities are dimmed.
+  - Commit: ___
+
+- [x] **Test: visual verification of fog of war**
+  - Start a game with 2 AI players. View from player 0's perspective.
+  - Verify:
+    - Area around player 0's starting units is fully visible (bright)
+    - Previously explored areas (where units moved away from) are dim
+    - Unexplored areas are black
+    - Enemy units are only visible when in player 0's visible tiles
+    - Cities in fog are dim
+  - AC: Fog looks correct. Screenshot saved.
+  - Commit: ___
+
+### 8A.9 — Tile ownership borders
+- [x] **Render cultural borders**
+  - Tiles owned by a player should show a subtle border tint or edge highlight in the player's color
+  - Simple approach: for each tile with an `owner`, blend a faint version of the player's color into the tile color (e.g., `final_color = mix(terrain_color, player_color, 0.15)`)
+  - This makes territory visible without being overwhelming
+  - AC: Owned territory has a visible tint matching the owning player's color. Unowned territory is neutral.
+  - Commit: ___
+
+- [x] **Render border edges**
+  - Where an owned tile is adjacent to a tile owned by a different player (or unowned), draw a thicker colored line on the border edge
+  - Approach: in the tile shader, check if the current pixel is near a tile edge where ownership changes. If so, draw a 2-3 pixel line in the owner's color.
+  - This requires passing neighbor ownership data to the shader. Options:
+    - **Option A**: Encode a 4-bit bitmask in the instance data: which edges (N/E/S/W) are border edges. Shader draws lines on those edges.
+    - **Option B**: Skip edge rendering for now, rely only on the territory tint from above.
+  - Implement Option A if straightforward. Fall back to Option B if it's taking too long. Mark the choice.
+  - AC: Borders between territories are visually clear.
+  - Commit: ___
+
+### 8A.10 — HUD overlay (text rendering)
+- [x] **Add a text rendering solution**
+  - Options:
+    - `wgpu_text` / `glyphon` — lightweight glyph rasterizer for wgpu
+    - Bitmap font atlas — bake a simple monospace font into a texture, render as quads
+    - `cosmic-text` + custom pipeline
+  - Recommendation: use `glyphon` (maintained, wgpu-native). Add as dependency.
+  - AC: Can render text on screen at arbitrary positions.
+  - Commit: ___
+
+- [x] **Render turn counter and current player**
+  - Top-left corner: "Turn {N} — Player {name}" in white text, ~20px
+  - Rendered on top of everything (last draw call, or a separate overlay pass)
+  - AC: Turn number and player name visible in the window.
+  - Commit: ___
+
+- [x] **Render tile population on cities**
+  - For each visible city, render the population number centered on the city marker
+  - White text with black outline/shadow for readability on any background
+  - AC: City population numbers visible on the map.
+  - Commit: ___
+
+- [x] **Render unit HP indicator**
+  - For each visible unit, render a small HP bar below the unit shape
+  - Simple: a colored rectangle (green = full, yellow = mid, red = low) with width proportional to `hp / max_hp`
+  - AC: Unit health is visible. Damaged units show partial HP bars.
+  - Commit: ___
+
+### 8A.11 — Auto-play AI game viewer
+- [x] **Wire the engine into the desktop app**
+  - `DesktopApp` struct holds:
+    - `engine: Engine`
+    - `camera: Camera`
+    - `viewing_player: PlayerId` (which player's perspective to render)
+    - `auto_play: bool` (true = AI plays all players, we just watch)
+    - `turn_timer: f32` (seconds between AI turns for watchability)
+  - On startup:
+    - Create engine with a game config (e.g., 40×25 map, 2 players)
+    - Load base mod
+    - Spawn starting units for each player
+  - AC: Desktop app creates a game and holds it.
+  - Commit: ___
+
+- [x] **Implement auto-play loop**
+  - When `auto_play` is true:
+    - Accumulate frame delta time
+    - Every `turn_timer` seconds (e.g., 0.5s):
+      - AI decides commands for the current player
+      - Submit commands to engine
+      - Collect events
+    - Every frame: get `PlayerView`, rebuild instance buffers, render
+  - AC: Running the desktop app shows AI playing a game. Units move, cities are founded, combat happens. Map updates in real time.
+  - Commit: ___
+
+- [x] **Implement event animation (basic)**
+  - When a `UnitMoved` event is received, don't snap the unit to the new position. Instead:
+    - Store the unit's visual position separately from its logical position
+    - Lerp the visual position from old to new over ~0.2 seconds
+  - This makes movement visible and watchable
+  - `AnimationState` struct: tracks in-progress animations (unit lerps, combat flashes)
+  - AC: Units slide smoothly between tiles instead of teleporting.
+  - Commit: ___
+
+- [x] **Combat flash animation**
+  - When `CombatStarted` event fires: flash the combat tile (briefly tint it red/white for ~0.3 seconds)
+  - When `UnitDestroyed` event fires: briefly flash the tile where the unit died
+  - Simple approach: maintain a `Vec<(TileCoord, f32)>` of active flashes with remaining duration. Blend flash color into tile during rendering.
+  - AC: Combat is visually noticeable — tiles flash during fights.
+  - Commit: ___
+
+### 8A.12 — Render loop structure
+- [x] **Organize rendering into clear passes**
+  - Render order each frame:
+    1. Clear to background color (dark gray or black)
+    2. Tile pass: instanced tiles with terrain color, fog, ownership tint
+    3. City pass: instanced city markers
+    4. Unit pass: instanced unit shapes with HP bars
+    5. Animation overlays: combat flashes, movement lerps
+    6. HUD pass: text overlay (turn counter, city populations)
+  - Each pass has its own pipeline and instance buffer.
+  - AC: All visual elements render in correct order. No z-fighting. Units on top of cities on top of tiles.
+  - Commit: ___
+
+- [x] **Handle window resize gracefully**
+  - On resize: reconfigure wgpu surface, update `Camera::viewport_width/height`, recalculate visible tile range
+  - AC: Resizing the window doesn't crash. Map remains centered and correctly proportioned.
+  - Commit: ___
+
+### 8A.13 — Visual regression and smoke tests
+- [x] **Verify all rendering with a diverse map**
+  - Generate a map with all terrain types, rivers, roads, 2–4 players, multiple cities and units
+  - Run the desktop app in auto-play mode for 30 seconds
+  - Visually verify:
+    - All terrain types distinguishable
+    - Units visible with player colors and HP bars
+    - Cities visible with population numbers
+    - Fog of war working (black/dim/bright)
+    - Territory borders visible
+    - Movement animation smooth
+    - Combat flashes visible
+    - No crashes, no artifacts, no GPU errors in log
+  - AC: Everything looks correct. Final screenshot saved to `docs/screenshots/phase8a_final.png`.
+  - Commit: ___
+
+- [x] **Performance check**
+  - Run with an 80×50 map, 4 players, AI auto-play
+  - Monitor frame rate (print to window title or log)
+  - Target: 60 FPS sustained. If below 30 FPS, note as `[PERF]` and log the bottleneck (CPU instance buffer build? GPU draw calls? Text rendering?)
+  - AC: Frame rate logged. Acceptable for development.
+  - Commit: ___
+
+### Phase 8A Exit Criteria
+- [x] Desktop app opens a window and renders the game map
+- [x] All terrain types rendered as distinct colored tiles with grid lines
+- [x] Units rendered as colored shapes (circles/diamonds) with player colors
+- [x] Cities rendered as colored squares with population numbers
+- [x] Fog of war: unseen=black, revealed=dim, visible=bright
+- [x] Territory ownership shown via tile tinting
+- [x] Camera projection works correctly (tiles at expected positions)
+- [x] Camera pan and zoom methods implemented (input wiring in 8B)
+- [x] Unit movement animation (smooth lerp between tiles)
+- [x] Combat flash animation
+- [x] HUD shows turn counter and player name
+- [x] AI auto-play mode works — you can watch a full game play out
+- [x] Window resize handled gracefully
+- [x] 60 FPS on 80×50 map (or performance noted)
+- [x] All Phase 0–7 tests still pass (rendering added no regressions to core)
+- [x] `cargo clippy --workspace -- -D warnings` clean
+
 ## Notes for Future Phases
 
-After Phase 7, the next priorities are:
-- **Phase 8**: Desktop rendering with wgpu (just tiles and units)
+After Phase 8A, the next priorities are:
 - **Phase 9**: Basic user input handling and UI
 - **Phase 10**: Allow user to move units via UI, showing the path and remaining movement
 - **Phase 11**: Allow rest of available actions in UI (found city, fortify, skip turn, etc.)
@@ -1975,7 +2428,7 @@ After Phase 7, the next priorities are:
 - **Phase 13**: City screen (production queue, show worked tiles, etc.)
 - **Phase 14**: Tech tree and research
 
-These phases will be planned in the same checklist format once Phases 0–7 are complete and lessons are incorporated.
+These phases will be planned in the same checklist format once Phases 0–8 are complete and lessons are incorporated.
 
 ---
 
