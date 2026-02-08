@@ -43,7 +43,7 @@ use renderer::Renderer;
 use screen::UIScreen;
 use ui_layer::{build_layer_visuals, LayerEvent, PopupMenu, PopupMenuItem, RectElement, UILayer};
 
-const MAP_WIDTH: u32 = 50;
+const MAP_WIDTH: u32 = 64;
 const MAP_HEIGHT: u32 = 32;
 const NUM_PLAYERS: u8 = 3;
 const MAX_TURNS: u32 = 100;
@@ -2080,15 +2080,19 @@ impl DesktopApp {
             !has_unhandled && !has_idle_city && !needs_research
         };
 
-        let city_info: Vec<(f32, f32, i32)> = view
+        let city_info: Vec<(f32, f32, &str, i32)> = view
             .own_cities
             .iter()
             .chain(view.known_cities.iter())
             .flat_map(|c| {
+                let cx = c.position.x as f32 + 0.5;
+                let cy = c.position.y as f32 + 0.5;
                 wrap_offsets.iter().map(move |off| {
-                    let (ix, iy) =
-                        logical_to_iso(c.position.x as f32 + off + 0.5, c.position.y as f32 + 0.5);
-                    (ix, iy, c.population)
+                    let lx = cx + off;
+                    let display_y =
+                        camera::adjust_y_for_wrap(lx, cy, map_height_f, view.wrap_y);
+                    let (ix, iy) = logical_to_iso(lx, display_y);
+                    (ix, iy, c.name.as_str(), c.population)
                 })
             })
             .collect();
@@ -2222,36 +2226,38 @@ impl DesktopApp {
                 },
             ];
 
-            let mut city_buffers: Vec<(TextBuffer, f32, f32)> = Vec::new();
-            for &(cx, cy, pop) in &city_info {
+            let mut city_buffers: Vec<(TextBuffer, f32, f32, f32)> = Vec::new();
+            for &(cx, cy, name, pop) in &city_info {
                 let screen_x = (cx - camera_center_x) * camera_zoom + width_f / 2.0;
                 let screen_y = (cy - camera_center_y) * camera_zoom + height_f / 2.0;
 
-                if screen_x < -50.0
-                    || screen_x > width_f + 50.0
+                if screen_x < -100.0
+                    || screen_x > width_f + 100.0
                     || screen_y < -50.0
                     || screen_y > height_f + 50.0
                 {
                     continue;
                 }
 
+                let label = format!("{} ({})", name, pop);
+                let label_width = label.len() as f32 * 8.0 + 16.0;
                 let mut buf = TextBuffer::new(&mut ts.font_system, Metrics::new(14.0, 16.0));
-                buf.set_size(&mut ts.font_system, Some(60.0), Some(20.0));
+                buf.set_size(&mut ts.font_system, Some(label_width), Some(20.0));
                 buf.set_text(
                     &mut ts.font_system,
-                    &format!("{}", pop),
+                    &label,
                     &Attrs::new().family(Family::Monospace),
                     Shaping::Basic,
                     None,
                 );
                 buf.shape_until_scroll(&mut ts.font_system, false);
-                city_buffers.push((buf, screen_x, screen_y));
+                city_buffers.push((buf, screen_x, screen_y, label_width));
             }
 
-            for (buf, sx, sy) in &city_buffers {
+            for (buf, sx, sy, lw) in &city_buffers {
                 all_text_areas.push(TextArea {
                     buffer: buf,
-                    left: sx - 10.0,
+                    left: sx - lw / 2.0,
                     top: sy - 8.0,
                     scale: 1.0,
                     bounds: TextBounds {

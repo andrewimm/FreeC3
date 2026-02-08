@@ -14,6 +14,12 @@ use crate::unit::UnitStore;
 use crate::unit_type::UnitTypeRegistry;
 
 /// Configuration for creating a new game world.
+///
+/// **Dimension constraint**: When both `wrap_x` and `wrap_y` are true (torus topology),
+/// `width` must be a multiple of `height`. The isometric display maps tiles to vertical
+/// bands based on their diagonal `(x + y) % height`. If `width % height != 0`, tiles
+/// that are logically adjacent across the x-boundary land on different diagonal bands,
+/// creating a visible vertical gap at the seam that cannot be fixed in the renderer.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct WorldConfig {
     pub width: u32,
@@ -375,7 +381,17 @@ impl World {
     }
 
     /// Creates a new world with flat grassland from the given configuration.
+    ///
+    /// # Panics
+    ///
+    /// Panics if both `wrap_x` and `wrap_y` are true and `width % height != 0`.
     pub fn new(config: &WorldConfig) -> Self {
+        assert!(
+            !(config.wrap_x && config.wrap_y) || config.width % config.height == 0,
+            "Torus maps (wrap_x + wrap_y) require width ({}) to be a multiple of height ({})",
+            config.width,
+            config.height,
+        );
         let players: Vec<Player> = (0..config.num_players)
             .map(|i| Player {
                 id: PlayerId(i),

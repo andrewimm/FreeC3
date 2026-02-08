@@ -632,18 +632,58 @@ mod tests {
 
     #[test]
     fn test_screen_to_tile_wrap_y() {
-        let mut cam = Camera::new(50.0, 32.0, 1280.0, 720.0, true, true);
+        let mut cam = Camera::new(64.0, 32.0, 1280.0, 720.0, true, true);
         // Zoom in enough that viewport (iso half-height = 3) fits within
         // the wrap_y iso extent (0..16), allowing tiles to be centered.
         cam.zoom = 120.0;
         // Center on tile (25, 16) — iso_y ≈ 5
         cam.center_on(TileCoord { x: 25, y: 16 });
-        let tile = cam.screen_to_tile(640.0, 360.0, 50, 32);
+        let tile = cam.screen_to_tile(640.0, 360.0, 64, 32);
         assert_eq!(tile, Some(TileCoord { x: 25, y: 16 }));
 
         // Center on tile near y=0 — iso_y ≈ 13
         cam.center_on(TileCoord { x: 25, y: 0 });
-        let tile2 = cam.screen_to_tile(640.0, 360.0, 50, 32);
+        let tile2 = cam.screen_to_tile(640.0, 360.0, 64, 32);
         assert_eq!(tile2, Some(TileCoord { x: 25, y: 0 }));
+    }
+
+    #[test]
+    fn test_screen_to_tile_wrap_xy_cross_boundary() {
+        // With wrap_x + wrap_y and W%H==0, clicking on a wrap copy of a tile
+        // must return the correct original tile coordinates.
+        let mut cam = Camera::new(64.0, 32.0, 1280.0, 720.0, true, true);
+        cam.zoom = 120.0;
+
+        // Test tiles in the middle iso_y range (avoid poles where the camera
+        // constraint clamps center_y away from the tile).
+        for &(tx, ty) in &[(25, 16), (10, 6), (40, 10), (0, 15), (63, 16)] {
+            cam.center_on(TileCoord { x: tx, y: ty });
+            let tile = cam.screen_to_tile(640.0, 360.0, 64, 32);
+            assert_eq!(
+                tile,
+                Some(TileCoord { x: tx, y: ty }),
+                "screen center should map to tile ({}, {})",
+                tx,
+                ty
+            );
+        }
+    }
+
+    #[test]
+    fn test_center_on_wrap_xy_uses_closest_period() {
+        let mut cam = Camera::new(64.0, 32.0, 1280.0, 720.0, true, true);
+        cam.zoom = 40.0;
+        // Position camera near tile (62, 16)
+        cam.center_on(TileCoord { x: 62, y: 16 });
+        let cx_before = cam.center_x;
+        // Center on tile (2, 16) — should pick the closest wrap copy
+        cam.center_on(TileCoord { x: 2, y: 16 });
+        // Camera should have moved to a nearby wrap copy, not jumped far
+        let delta = (cam.center_x - cx_before).abs();
+        assert!(
+            delta < 2.0 * 64.0,
+            "camera should pick closest wrap copy, delta {} too large",
+            delta
+        );
     }
 }
