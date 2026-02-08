@@ -230,28 +230,43 @@ impl Camera {
             return vec![0.0];
         }
 
-        let iso_half_w = self.viewport_width / (2.0 * self.zoom);
-        let iso_half_h = self.viewport_height / (2.0 * self.zoom);
-        let corners = [
-            iso_to_logical(self.center_x - iso_half_w, self.center_y - iso_half_h),
-            iso_to_logical(self.center_x + iso_half_w, self.center_y - iso_half_h),
-            iso_to_logical(self.center_x - iso_half_w, self.center_y + iso_half_h),
-            iso_to_logical(self.center_x + iso_half_w, self.center_y + iso_half_h),
-        ];
-        let mut min_lx = f32::MAX;
-        let mut max_lx = f32::MIN;
-        for &(lx, _) in &corners {
-            min_lx = min_lx.min(lx);
-            max_lx = max_lx.max(lx);
-        }
-        // Add 1-tile margin to avoid popping at edges
-        min_lx -= 1.0;
-        max_lx += 1.0;
-
         let w = self.map_width;
-        let min_n = (min_lx / w).floor() as i32;
-        let max_n = (max_lx / w).floor() as i32;
-        (min_n..=max_n).map(|n| n as f32 * w).collect()
+        let iso_half_w = self.viewport_width / (2.0 * self.zoom);
+
+        if self.wrap_y {
+            // When wrap_y is active, the shader's y-adjustment means each logical
+            // offset of W shifts iso_x by 2*W (not W). We compute which offsets n
+            // produce iso coverage overlapping the viewport directly in iso space.
+            //
+            // Canonical tiles cover iso_x in [-(H-1), 2W-H]. Use conservative
+            // bounds [-H, 2W] so we never miss an offset.
+            let h = self.map_height;
+            let two_w = 2.0 * w;
+            let n_min = ((self.center_x - iso_half_w - two_w) / two_w).floor() as i32;
+            let n_max = ((self.center_x + iso_half_w + h) / two_w).ceil() as i32;
+            (n_min..=n_max).map(|n| n as f32 * w).collect()
+        } else {
+            let iso_half_h = self.viewport_height / (2.0 * self.zoom);
+            let corners = [
+                iso_to_logical(self.center_x - iso_half_w, self.center_y - iso_half_h),
+                iso_to_logical(self.center_x + iso_half_w, self.center_y - iso_half_h),
+                iso_to_logical(self.center_x - iso_half_w, self.center_y + iso_half_h),
+                iso_to_logical(self.center_x + iso_half_w, self.center_y + iso_half_h),
+            ];
+            let mut min_lx = f32::MAX;
+            let mut max_lx = f32::MIN;
+            for &(lx, _) in &corners {
+                min_lx = min_lx.min(lx);
+                max_lx = max_lx.max(lx);
+            }
+            // Add 1-tile margin to avoid popping at edges
+            min_lx -= 1.0;
+            max_lx += 1.0;
+
+            let min_n = (min_lx / w).floor() as i32;
+            let max_n = (max_lx / w).floor() as i32;
+            (min_n..=max_n).map(|n| n as f32 * w).collect()
+        }
     }
 
     /// Returns the range of visible tiles as (min_x, min_y, max_x, max_y).
@@ -685,5 +700,63 @@ mod tests {
             "camera should pick closest wrap copy, delta {} too large",
             delta
         );
+    }
+
+    #[test]
+    fn test_wrap_offsets_wrap_y_covers_viewport() {
+        // When wrap_y is active, each logical offset of W shifts iso_x by 2*W.
+        // The wrap_offsets must always produce enough copies to cover the viewport.
+        let mut cam = Camera::new(64.0, 32.0, 1280.0, 720.0, true, true);
+        cam.zoom = 120.0;
+
+        // Test at various iso_x positions that previously caused black gaps.
+        // The canonical tiles cover iso_x in [-31, 96]. Each offset of W=64
+        // shifts iso_x by 128. Test positions near the boundary (iso_x ~ 96).
+        for center_x in [96.0, 100.0, 112.0, 128.0, 200.0, 224.0, -100.0, -200.0] {
+            cam.center_x = center_x;
+            cam.center_y = 8.0;
+            let offsets = cam.wrap_offsets();
+            let iso_half_w = cam.viewport_width / (2.0 * cam.zoom);
+            let vp_min = center_x - iso_half_w;
+            let vp_max = center_x + iso_half_w;
+
+            // Check that some offset's iso coverage includes the viewport center.
+            // Each offset n*W has iso coverage [-(H-1) + 2*n*W, (2W-H) + 2*n*W].
+            let h = cam.map_height;
+            let w = cam.map_width;
+            let covered = offsets.iter().any(|&off| {
+                let n = (off / w).round() as i32;
+                let iso_min = -(h - 1.0) + 2.0 * n as f32 * w;
+                let iso_max = (2.0 * w - h) + 2.0 * n as f32 * w;
+                iso_min <= vp_min && iso_max >= vp_max
+            });
+            // At minimum, the viewport must be fully covered by the union of offsets
+            let union_covered = {
+                let mut ranges: Vec<(f32, f32)> = offsets
+                    .iter()
+                    .map(|&off| {
+                        let n = (off / w).round() as i32;
+                        let iso_min = -(h - 1.0) + 2.0 * n as f32 * w;
+                        let iso_max = (2.0 * w - h) + 2.0 * n as f32 * w;
+                        (iso_min, iso_max)
+                    })
+                    .collect();
+                ranges.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap());
+                // Check that merged ranges cover [vp_min, vp_max]
+                let mut cover_up_to = vp_min;
+                for (lo, hi) in &ranges {
+                    if *lo <= cover_up_to + 1.0 {
+                        // +1.0 accounts for diamond vertex extent
+                        cover_up_to = cover_up_to.max(*hi);
+                    }
+                }
+                cover_up_to >= vp_max
+            };
+            assert!(
+                covered || union_covered,
+                "wrap_offsets {:?} don't cover viewport [{}, {}] at center_x={}",
+                offsets, vp_min, vp_max, center_x
+            );
+        }
     }
 }

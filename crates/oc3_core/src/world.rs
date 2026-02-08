@@ -387,7 +387,7 @@ impl World {
     /// Panics if both `wrap_x` and `wrap_y` are true and `width % height != 0`.
     pub fn new(config: &WorldConfig) -> Self {
         assert!(
-            !(config.wrap_x && config.wrap_y) || config.width % config.height == 0,
+            !(config.wrap_x && config.wrap_y) || config.width.is_multiple_of(config.height),
             "Torus maps (wrap_x + wrap_y) require width ({}) to be a multiple of height ({})",
             config.width,
             config.height,
