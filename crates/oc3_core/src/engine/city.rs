@@ -16,6 +16,7 @@ impl Engine {
         let width = tiles.width as i64;
         let height = tiles.height as i64;
         let wrap_x = tiles.wrap_x;
+        let wrap_y = tiles.wrap_y;
 
         for dy in -2i64..=2 {
             for dx in -2i64..=2 {
@@ -24,9 +25,14 @@ impl Engine {
                     continue;
                 }
                 let ny = center.y as i64 + dy;
-                if ny < 0 || ny >= height {
-                    continue;
-                }
+                let actual_y = if wrap_y {
+                    ny.rem_euclid(height) as u32
+                } else {
+                    if ny < 0 || ny >= height {
+                        continue;
+                    }
+                    ny as u32
+                };
                 let nx = center.x as i64 + dx;
                 let actual_x = if wrap_x {
                     nx.rem_euclid(width) as u32
@@ -38,7 +44,7 @@ impl Engine {
                 };
                 result.push(crate::types::TileCoord {
                     x: actual_x,
-                    y: ny as u32,
+                    y: actual_y,
                 });
             }
         }
@@ -56,6 +62,7 @@ impl Engine {
         let width = tiles.width as i64;
         let height = tiles.height as i64;
         let wrap_x = tiles.wrap_x;
+        let wrap_y = tiles.wrap_y;
 
         // Border tiles are those at max(|dx|,|dy|) == 2 within the fat cross
         let offsets: [(i64, i64); 12] = [
@@ -75,9 +82,14 @@ impl Engine {
 
         for (dx, dy) in offsets {
             let ny = center.y as i64 + dy;
-            if ny < 0 || ny >= height {
-                continue;
-            }
+            let actual_y = if wrap_y {
+                ny.rem_euclid(height) as u32
+            } else {
+                if ny < 0 || ny >= height {
+                    continue;
+                }
+                ny as u32
+            };
             let nx = center.x as i64 + dx;
             let actual_x = if wrap_x {
                 nx.rem_euclid(width) as u32
@@ -89,7 +101,7 @@ impl Engine {
             };
             result.push(crate::types::TileCoord {
                 x: actual_x,
-                y: ny as u32,
+                y: actual_y,
             });
         }
         result
@@ -111,6 +123,7 @@ impl Engine {
                 crate::tile::Terrain::Hill => "hill",
                 crate::tile::Terrain::Forest => "forest",
                 crate::tile::Terrain::Jungle => "jungle",
+                crate::tile::Terrain::Ice => "ice",
             };
             (
                 terrain.to_string(),

@@ -119,6 +119,7 @@ impl Engine {
                 crate::tile::Terrain::Hill => "hill",
                 crate::tile::Terrain::Forest => "forest",
                 crate::tile::Terrain::Jungle => "jungle",
+                crate::tile::Terrain::Ice => "ice",
             };
             let in_city = world
                 .cities

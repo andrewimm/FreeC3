@@ -17,6 +17,7 @@ pub enum Terrain {
     Hill,
     Forest,
     Jungle,
+    Ice,
 }
 
 /// Per-player tile visibility level.
@@ -37,6 +38,7 @@ pub struct TileStore {
     pub width: u32,
     pub height: u32,
     pub wrap_x: bool,
+    pub wrap_y: bool,
     pub terrain: Vec<Terrain>,
     pub river_edges: Vec<u8>,
     pub resource: Vec<Option<ResourceId>>,
@@ -56,6 +58,7 @@ impl TileStore {
         width: u32,
         height: u32,
         wrap_x: bool,
+        wrap_y: bool,
         default_terrain: Terrain,
         num_players: u8,
     ) -> Self {
@@ -65,6 +68,7 @@ impl TileStore {
             width,
             height,
             wrap_x,
+            wrap_y,
             terrain: vec![default_terrain; len],
             river_edges: vec![0; len],
             resource: vec![None; len],
@@ -82,6 +86,7 @@ impl TileStore {
     #[inline]
     pub fn idx(&self, x: u32, y: u32) -> usize {
         let x = if self.wrap_x { x % self.width } else { x };
+        let y = if self.wrap_y { y % self.height } else { y };
         (y * self.width + x) as usize
     }
 
@@ -99,7 +104,7 @@ impl TileStore {
     /// When `wrap_x` is true, any x value is in bounds (it wraps).
     pub fn in_bounds(&self, x: u32, y: u32) -> bool {
         let x_ok = self.wrap_x || x < self.width;
-        let y_ok = y < self.height;
+        let y_ok = self.wrap_y || y < self.height;
         x_ok && y_ok
     }
 
@@ -112,25 +117,27 @@ impl TileStore {
                     continue;
                 }
                 let ny = y as i64 + dy;
-                if ny < 0 || ny >= self.height as i64 {
-                    continue;
-                }
+                let actual_y = if self.wrap_y {
+                    ny.rem_euclid(self.height as i64) as u32
+                } else {
+                    if ny < 0 || ny >= self.height as i64 {
+                        continue;
+                    }
+                    ny as u32
+                };
                 let nx = x as i64 + dx;
-                if self.wrap_x {
-                    let nx = nx.rem_euclid(self.width as i64) as u32;
-                    result.push(TileCoord {
-                        x: nx,
-                        y: ny as u32,
-                    });
+                let actual_x = if self.wrap_x {
+                    nx.rem_euclid(self.width as i64) as u32
                 } else {
                     if nx < 0 || nx >= self.width as i64 {
                         continue;
                     }
-                    result.push(TileCoord {
-                        x: nx as u32,
-                        y: ny as u32,
-                    });
-                }
+                    nx as u32
+                };
+                result.push(TileCoord {
+                    x: actual_x,
+                    y: actual_y,
+                });
             }
         }
         result
@@ -161,7 +168,7 @@ mod tests {
 
     #[test]
     fn test_idx_and_coords_are_inverses() {
-        let store = TileStore::new(10, 10, false, Terrain::Grassland, 2);
+        let store = TileStore::new(10, 10, false, false, Terrain::Grassland, 2);
         for y in 0..10 {
             for x in 0..10 {
                 let idx = store.idx(x, y);
@@ -173,14 +180,14 @@ mod tests {
 
     #[test]
     fn test_idx_wraps_x() {
-        let store = TileStore::new(10, 10, true, Terrain::Grassland, 1);
+        let store = TileStore::new(10, 10, true, false, Terrain::Grassland, 1);
         assert_eq!(store.idx(10, 0), store.idx(0, 0));
         assert_eq!(store.idx(15, 3), store.idx(5, 3));
     }
 
     #[test]
     fn test_in_bounds() {
-        let store = TileStore::new(10, 10, false, Terrain::Grassland, 1);
+        let store = TileStore::new(10, 10, false, false, Terrain::Grassland, 1);
         assert!(store.in_bounds(0, 0));
         assert!(store.in_bounds(9, 9));
         assert!(!store.in_bounds(10, 0));
@@ -189,14 +196,14 @@ mod tests {
 
     #[test]
     fn test_in_bounds_wrap_x() {
-        let store = TileStore::new(10, 10, true, Terrain::Grassland, 1);
+        let store = TileStore::new(10, 10, true, false, Terrain::Grassland, 1);
         assert!(store.in_bounds(100, 0)); // x wraps, so always in bounds
         assert!(!store.in_bounds(0, 10)); // y never wraps
     }
 
     #[test]
     fn test_neighbors_corner_no_wrap() {
-        let store = TileStore::new(10, 10, false, Terrain::Grassland, 1);
+        let store = TileStore::new(10, 10, false, false, Terrain::Grassland, 1);
         let n = store.neighbors(0, 0);
         assert_eq!(n.len(), 3);
         assert!(n.contains(&TileCoord { x: 1, y: 0 }));
@@ -206,21 +213,21 @@ mod tests {
 
     #[test]
     fn test_neighbors_edge_no_wrap() {
-        let store = TileStore::new(10, 10, false, Terrain::Grassland, 1);
+        let store = TileStore::new(10, 10, false, false, Terrain::Grassland, 1);
         let n = store.neighbors(5, 0);
         assert_eq!(n.len(), 5); // top edge, not corner
     }
 
     #[test]
     fn test_neighbors_center() {
-        let store = TileStore::new(10, 10, false, Terrain::Grassland, 1);
+        let store = TileStore::new(10, 10, false, false, Terrain::Grassland, 1);
         let n = store.neighbors(5, 5);
         assert_eq!(n.len(), 8);
     }
 
     #[test]
     fn test_neighbors_wrap_x() {
-        let store = TileStore::new(10, 10, true, Terrain::Grassland, 1);
+        let store = TileStore::new(10, 10, true, false, Terrain::Grassland, 1);
         let n = store.neighbors(0, 5);
         assert_eq!(n.len(), 8);
         // Left neighbors should wrap to x=9
@@ -231,7 +238,7 @@ mod tests {
 
     #[test]
     fn test_new_creates_correct_sizes() {
-        let store = TileStore::new(5, 8, false, Terrain::Ocean, 3);
+        let store = TileStore::new(5, 8, false, false, Terrain::Ocean, 3);
         assert_eq!(store.terrain.len(), 40);
         assert_eq!(store.visibility.len(), 120); // 40 tiles * 3 players
         assert!(store.terrain.iter().all(|t| *t == Terrain::Ocean));
@@ -241,7 +248,7 @@ mod tests {
 
     #[test]
     fn test_default_visibility_is_unseen() {
-        let store = TileStore::new(10, 10, false, Terrain::Grassland, 2);
+        let store = TileStore::new(10, 10, false, false, Terrain::Grassland, 2);
         for p in 0..2 {
             for y in 0..10 {
                 for x in 0..10 {
@@ -253,7 +260,7 @@ mod tests {
 
     #[test]
     fn test_visibility_per_player_isolation() {
-        let mut store = TileStore::new(10, 10, false, Terrain::Grassland, 2);
+        let mut store = TileStore::new(10, 10, false, false, Terrain::Grassland, 2);
         store.set_visibility(PlayerId(0), 3, 3, Visibility::Visible);
         assert_eq!(store.get_visibility(PlayerId(0), 3, 3), Visibility::Visible);
         assert_eq!(store.get_visibility(PlayerId(1), 3, 3), Visibility::Unseen);
@@ -261,7 +268,7 @@ mod tests {
 
     #[test]
     fn test_visibility_roundtrip_serialization() {
-        let mut store = TileStore::new(4, 4, false, Terrain::Grassland, 2);
+        let mut store = TileStore::new(4, 4, false, false, Terrain::Grassland, 2);
         store.set_visibility(PlayerId(0), 1, 1, Visibility::Visible);
         store.set_visibility(PlayerId(1), 2, 2, Visibility::Revealed);
 
@@ -271,5 +278,25 @@ mod tests {
         assert_eq!(back.get_visibility(PlayerId(0), 1, 1), Visibility::Visible);
         assert_eq!(back.get_visibility(PlayerId(1), 2, 2), Visibility::Revealed);
         assert_eq!(back.get_visibility(PlayerId(0), 0, 0), Visibility::Unseen);
+    }
+
+    // --- wrap_y tests ---
+
+    #[test]
+    fn test_idx_wraps_y() {
+        let store = TileStore::new(10, 10, false, true, Terrain::Grassland, 1);
+        assert_eq!(store.idx(5, 10), store.idx(5, 0));
+        assert_eq!(store.idx(3, 15), store.idx(3, 5));
+    }
+
+    #[test]
+    fn test_neighbors_wrap_y() {
+        let store = TileStore::new(10, 10, false, true, Terrain::Grassland, 1);
+        let n = store.neighbors(5, 0);
+        assert_eq!(n.len(), 8);
+        // Top neighbors should wrap to y=9
+        assert!(n.contains(&TileCoord { x: 4, y: 9 }));
+        assert!(n.contains(&TileCoord { x: 5, y: 9 }));
+        assert!(n.contains(&TileCoord { x: 6, y: 9 }));
     }
 }

@@ -370,6 +370,7 @@ pub struct PlayerView {
     pub map_width: u32,
     pub map_height: u32,
     pub wrap_x: bool,
+    pub wrap_y: bool,
     pub visible_tiles: Vec<TileSnapshot>,
     pub known_units: Vec<UnitSnapshot>,
     pub own_cities: Vec<CitySnapshot>,

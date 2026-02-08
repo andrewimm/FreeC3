@@ -41,6 +41,7 @@ fn terrain_char(terrain: Terrain) -> char {
         Terrain::Hill => 'H',
         Terrain::Forest => 'F',
         Terrain::Jungle => 'J',
+        Terrain::Ice => '#',
     }
 }
 
@@ -446,6 +447,7 @@ mod tests {
             map_width: 5,
             map_height: 5,
             wrap_x: false,
+            wrap_y: false,
             visible_tiles: tiles,
             known_units: units,
             own_cities: Vec::new(),

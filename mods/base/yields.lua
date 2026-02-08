@@ -11,6 +11,7 @@ TILE_YIELDS = {
     coast     = {food = 1, shields = 0, commerce = 2},
     ocean     = {food = 1, shields = 0, commerce = 2},
     mountain  = {food = 0, shields = 1, commerce = 0},
+    ice       = {food = 0, shields = 0, commerce = 0},
 }
 
 -- on_calculate_tile_yield: returns {food, shields, commerce} for a tile

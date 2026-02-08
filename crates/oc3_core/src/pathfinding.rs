@@ -82,13 +82,23 @@ pub struct PathResult {
 }
 
 /// Chebyshev distance between two tiles, accounting for map wrapping.
-/// Returns the minimum distance considering wrap_x if `map_width > 0` and wrapping is enabled.
-pub fn chebyshev_heuristic(a: TileCoord, b: TileCoord, map_width: u32, wrap_x: bool) -> i32 {
+/// Returns the minimum distance considering wrap_x/wrap_y if enabled.
+pub fn chebyshev_heuristic(
+    a: TileCoord,
+    b: TileCoord,
+    map_width: u32,
+    wrap_x: bool,
+    map_height: u32,
+    wrap_y: bool,
+) -> i32 {
     let mut dx = (a.x as i64 - b.x as i64).unsigned_abs() as i32;
     if wrap_x && map_width > 0 {
         dx = dx.min(map_width as i32 - dx);
     }
-    let dy = (a.y as i64 - b.y as i64).unsigned_abs() as i32;
+    let mut dy = (a.y as i64 - b.y as i64).unsigned_abs() as i32;
+    if wrap_y && map_height > 0 {
+        dy = dy.min(map_height as i32 - dy);
+    }
     dx.max(dy)
 }
 
@@ -314,7 +324,7 @@ mod tests {
             .collect();
         let height = lines.len() as u32;
         let width = lines[0].len() as u32;
-        let mut store = TileStore::new(width, height, wrap_x, Terrain::Grassland, 2);
+        let mut store = TileStore::new(width, height, wrap_x, false, Terrain::Grassland, 2);
 
         for (y, line) in lines.iter().enumerate() {
             for (x, ch) in line.chars().enumerate() {
@@ -330,6 +340,7 @@ mod tests {
                     'P' => store.terrain[idx] = Terrain::Plains,
                     'D' => store.terrain[idx] = Terrain::Desert,
                     'T' => store.terrain[idx] = Terrain::Tundra,
+                    'I' => store.terrain[idx] = Terrain::Ice,
                     'R' => {
                         store.terrain[idx] = Terrain::Grassland;
                         store.road_level[idx] = 1;
@@ -350,7 +361,7 @@ mod tests {
                 return 1;
             }
             match tiles.terrain[idx] {
-                Terrain::Mountain | Terrain::Ocean => IMPASSABLE,
+                Terrain::Mountain | Terrain::Ocean | Terrain::Ice => IMPASSABLE,
                 Terrain::Hill | Terrain::Forest | Terrain::Jungle => 2,
                 _ => 1,
             }
@@ -361,8 +372,13 @@ mod tests {
         move |coord: TileCoord| tiles.neighbors(coord.x, coord.y)
     }
 
-    fn make_heuristic(map_width: u32, wrap_x: bool) -> impl Fn(TileCoord, TileCoord) -> i32 {
-        move |a, b| chebyshev_heuristic(a, b, map_width, wrap_x)
+    fn make_heuristic(
+        map_width: u32,
+        wrap_x: bool,
+        map_height: u32,
+        wrap_y: bool,
+    ) -> impl Fn(TileCoord, TileCoord) -> i32 {
+        move |a, b| chebyshev_heuristic(a, b, map_width, wrap_x, map_height, wrap_y)
     }
 
     // ── A* Pathfinding tests ───────────────────────────────────────
@@ -376,7 +392,7 @@ mod tests {
             start,
             simple_cost_fn(&tiles),
             make_neighbors_fn(&tiles),
-            make_heuristic(tiles.width, tiles.wrap_x),
+            make_heuristic(tiles.width, tiles.wrap_x, tiles.height, tiles.wrap_y),
         );
         let path = result.unwrap();
         assert_eq!(path.tiles, vec![start]);
@@ -394,7 +410,7 @@ mod tests {
             goal,
             simple_cost_fn(&tiles),
             make_neighbors_fn(&tiles),
-            make_heuristic(tiles.width, tiles.wrap_x),
+            make_heuristic(tiles.width, tiles.wrap_x, tiles.height, tiles.wrap_y),
         );
         let path = result.unwrap();
         assert_eq!(path.tiles.len(), 10); // start + 9 steps
@@ -421,7 +437,7 @@ mod tests {
             goal,
             simple_cost_fn(&tiles),
             make_neighbors_fn(&tiles),
-            make_heuristic(tiles.width, tiles.wrap_x),
+            make_heuristic(tiles.width, tiles.wrap_x, tiles.height, tiles.wrap_y),
         );
         let path = result.unwrap();
         // Path must not pass through any mountain tile (column 2, rows 0-3)
@@ -450,7 +466,7 @@ mod tests {
             goal,
             simple_cost_fn(&tiles),
             make_neighbors_fn(&tiles),
-            make_heuristic(tiles.width, tiles.wrap_x),
+            make_heuristic(tiles.width, tiles.wrap_x, tiles.height, tiles.wrap_y),
         );
         assert!(result.is_none());
     }
@@ -473,7 +489,7 @@ mod tests {
             goal,
             simple_cost_fn(&tiles),
             make_neighbors_fn(&tiles),
-            make_heuristic(tiles.width, tiles.wrap_x),
+            make_heuristic(tiles.width, tiles.wrap_x, tiles.height, tiles.wrap_y),
         );
         let path = result.unwrap();
         // Diagonal: 4 steps (0,0)->(1,1)->(2,2)->(3,3)->(4,4)
@@ -501,7 +517,7 @@ mod tests {
                 return 1; // 1/3 of grassland in integer-thirds, but here just 1
             }
             match tiles.terrain[idx] {
-                Terrain::Mountain | Terrain::Ocean => IMPASSABLE,
+                Terrain::Mountain | Terrain::Ocean | Terrain::Ice => IMPASSABLE,
                 _ => 3, // Make non-road grassland cost 3
             }
         };
@@ -510,7 +526,7 @@ mod tests {
             goal,
             cost_fn,
             make_neighbors_fn(&tiles),
-            make_heuristic(tiles.width, tiles.wrap_x),
+            make_heuristic(tiles.width, tiles.wrap_x, tiles.height, tiles.wrap_y),
         );
         let path = result.unwrap();
         // Via road: down(3) + road road road(3) + up(3) = 9
@@ -541,7 +557,7 @@ mod tests {
             goal,
             simple_cost_fn(&tiles),
             make_neighbors_fn(&tiles),
-            make_heuristic(tiles.width, tiles.wrap_x),
+            make_heuristic(tiles.width, tiles.wrap_x, tiles.height, tiles.wrap_y),
         );
         let path = result.unwrap();
         // Wrapping left: (1,2) -> (0,2) -> (19,2) = 2 cost
@@ -560,7 +576,7 @@ mod tests {
             goal,
             simple_cost_fn(&tiles),
             make_neighbors_fn(&tiles),
-            make_heuristic(tiles.width, tiles.wrap_x),
+            make_heuristic(tiles.width, tiles.wrap_x, tiles.height, tiles.wrap_y),
         );
         let path = result.unwrap();
         // Cost: 1 + 2 + 1 + 1 = 5 (enter tile 1=grass, tile 2=hill, tile 3=grass, tile 4=grass)
@@ -577,7 +593,7 @@ mod tests {
             goal,
             simple_cost_fn(&tiles),
             make_neighbors_fn(&tiles),
-            make_heuristic(tiles.width, tiles.wrap_x),
+            make_heuristic(tiles.width, tiles.wrap_x, tiles.height, tiles.wrap_y),
         );
         assert!(result.is_none());
     }
@@ -587,16 +603,16 @@ mod tests {
         let a = TileCoord { x: 1, y: 2 };
         let b = TileCoord { x: 19, y: 2 };
         // Without wrapping: dx=18, dy=0 → 18
-        assert_eq!(chebyshev_heuristic(a, b, 20, false), 18);
+        assert_eq!(chebyshev_heuristic(a, b, 20, false, 20, false), 18);
         // With wrapping: dx=min(18, 20-18)=2, dy=0 → 2
-        assert_eq!(chebyshev_heuristic(a, b, 20, true), 2);
+        assert_eq!(chebyshev_heuristic(a, b, 20, true, 20, false), 2);
     }
 
     #[test]
     fn test_heuristic_diagonal() {
         let a = TileCoord { x: 0, y: 0 };
         let b = TileCoord { x: 3, y: 4 };
-        assert_eq!(chebyshev_heuristic(a, b, 10, false), 4);
+        assert_eq!(chebyshev_heuristic(a, b, 10, false, 10, false), 4);
     }
 
     // ── Performance benchmarks (Task 7.12) ────────────────────────
@@ -611,7 +627,7 @@ mod tests {
         let mut rng = ChaCha8Rng::seed_from_u64(12345);
         let width = 80u32;
         let height = 80u32;
-        let mut tiles = TileStore::new(width, height, true, Terrain::Grassland, 2);
+        let mut tiles = TileStore::new(width, height, true, false, Terrain::Grassland, 2);
 
         // Scatter terrain: ~15% mountain, ~20% hill, ~15% forest, rest grassland
         for y in 0..height {
@@ -649,7 +665,7 @@ mod tests {
 
         let cost_fn = simple_cost_fn(&tiles);
         let neighbors_fn = make_neighbors_fn(&tiles);
-        let heuristic_fn = make_heuristic(width, true);
+        let heuristic_fn = make_heuristic(width, true, height, false);
 
         let start_time = std::time::Instant::now();
         let mut paths_found = 0u32;
@@ -689,7 +705,7 @@ mod tests {
         let mut rng = ChaCha8Rng::seed_from_u64(99999);
         let width = 100u32;
         let height = 100u32;
-        let mut tiles = TileStore::new(width, height, false, Terrain::Grassland, 2);
+        let mut tiles = TileStore::new(width, height, false, false, Terrain::Grassland, 2);
 
         for y in 0..height {
             for x in 0..width {
@@ -717,7 +733,7 @@ mod tests {
             goal,
             simple_cost_fn(&tiles),
             make_neighbors_fn(&tiles),
-            make_heuristic(width, false),
+            make_heuristic(width, false, height, false),
         );
         let elapsed = t.elapsed();
 
@@ -739,7 +755,7 @@ mod tests {
     #[test]
     fn test_stress_all_mountains_except_start_goal() {
         // 10x10 map entirely mountains except start and goal — returns None
-        let mut tiles = TileStore::new(10, 10, false, Terrain::Mountain, 2);
+        let mut tiles = TileStore::new(10, 10, false, false, Terrain::Mountain, 2);
         let si = tiles.idx(0, 0);
         let gi = tiles.idx(9, 9);
         tiles.terrain[si] = Terrain::Grassland;
@@ -750,8 +766,52 @@ mod tests {
             TileCoord { x: 9, y: 9 },
             simple_cost_fn(&tiles),
             make_neighbors_fn(&tiles),
-            make_heuristic(10, false),
+            make_heuristic(10, false, 10, false),
         );
         assert!(result.is_none(), "no path through all-mountain map");
+    }
+
+    // ── wrap_y tests ───────────────────────────────────────────────
+
+    #[test]
+    fn test_heuristic_wrapping_y() {
+        let a = TileCoord { x: 2, y: 1 };
+        let b = TileCoord { x: 2, y: 19 };
+        // Without y-wrapping: dy=18 → 18
+        assert_eq!(chebyshev_heuristic(a, b, 20, false, 20, false), 18);
+        // With y-wrapping: dy=min(18, 20-18)=2 → 2
+        assert_eq!(chebyshev_heuristic(a, b, 20, false, 20, true), 2);
+    }
+
+    #[test]
+    fn test_path_wrapping_y_shortest() {
+        // 5x20 map with wrap_y. Path from (2,1) to (2,19) should wrap through y boundary.
+        let mut rows = Vec::new();
+        for _ in 0..20 {
+            rows.push(".....");
+        }
+        let grid = rows.join("\n");
+        let lines: Vec<&str> = grid
+            .lines()
+            .map(|l| l.trim())
+            .filter(|l| !l.is_empty())
+            .collect();
+        let height = lines.len() as u32;
+        let width = lines[0].len() as u32;
+        let tiles = TileStore::new(width, height, false, true, Terrain::Grassland, 2);
+
+        let start = TileCoord { x: 2, y: 1 };
+        let goal = TileCoord { x: 2, y: 19 };
+        let result = find_path(
+            start,
+            goal,
+            simple_cost_fn(&tiles),
+            make_neighbors_fn(&tiles),
+            make_heuristic(width, false, height, true),
+        );
+        let path = result.unwrap();
+        // Wrapping: (2,1) -> (2,0) -> (2,19) = 2 steps, cost 2
+        assert_eq!(path.total_cost, 2);
+        assert_eq!(path.tiles.len(), 3);
     }
 }

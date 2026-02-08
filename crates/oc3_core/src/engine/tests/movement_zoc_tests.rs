@@ -200,6 +200,7 @@ fn test_multitile_fog_reveals_during_movement() {
             width: 20,
             height: 20,
             wrap_x: false,
+            wrap_y: false,
             num_players: 2,
             seed: 42,
         },

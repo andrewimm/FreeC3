@@ -97,6 +97,7 @@ mod tests {
             width: 10,
             height: 10,
             wrap_x: true,
+            wrap_y: false,
             num_players: 2,
             seed: 42,
         });
@@ -232,6 +233,7 @@ mod tests {
             width: 10,
             height: 10,
             wrap_x: true,
+            wrap_y: false,
             num_players: 2,
             seed: 42,
         });

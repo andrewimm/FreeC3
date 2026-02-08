@@ -74,13 +74,19 @@ impl Engine {
         let width = world.tiles.width as i64;
         let height = world.tiles.height as i64;
         let wrap_x = world.tiles.wrap_x;
+        let wrap_y = world.tiles.wrap_y;
 
         for dy in -range as i64..=range as i64 {
             for dx in -range as i64..=range as i64 {
                 let ny = center.y as i64 + dy;
-                if ny < 0 || ny >= height {
-                    continue;
-                }
+                let actual_y = if wrap_y {
+                    ny.rem_euclid(height) as u32
+                } else {
+                    if ny < 0 || ny >= height {
+                        continue;
+                    }
+                    ny as u32
+                };
                 let nx = center.x as i64 + dx;
                 let actual_x = if wrap_x {
                     nx.rem_euclid(width) as u32
@@ -93,7 +99,7 @@ impl Engine {
                 world.tiles.set_visibility(
                     player,
                     actual_x,
-                    ny as u32,
+                    actual_y,
                     crate::tile::Visibility::Visible,
                 );
             }

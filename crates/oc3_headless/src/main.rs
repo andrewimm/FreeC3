@@ -69,6 +69,7 @@ fn make_config(cli: &Cli) -> GameConfig {
             width: cli.width,
             height: cli.height,
             wrap_x: true,
+            wrap_y: true,
             num_players: cli.players,
             seed: cli.seed,
         },

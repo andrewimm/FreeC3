@@ -19,6 +19,7 @@ fn terrain_to_str(t: Terrain) -> &'static str {
         Terrain::Hill => "hill",
         Terrain::Forest => "forest",
         Terrain::Jungle => "jungle",
+        Terrain::Ice => "ice",
     }
 }
 
@@ -34,6 +35,7 @@ fn str_to_terrain(s: &str) -> Option<Terrain> {
         "hill" => Some(Terrain::Hill),
         "forest" => Some(Terrain::Forest),
         "jungle" => Some(Terrain::Jungle),
+        "ice" => Some(Terrain::Ice),
         _ => None,
     }
 }
@@ -185,6 +187,7 @@ mod tests {
             width: 10,
             height: 10,
             wrap_x: false,
+            wrap_y: false,
             num_players: 2,
             seed: 42,
         });

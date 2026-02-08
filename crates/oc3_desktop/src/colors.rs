@@ -14,6 +14,7 @@ pub fn terrain_color(terrain: Terrain) -> [f32; 3] {
         Terrain::Jungle => [0.10, 0.40, 0.10],
         Terrain::Coast => [0.35, 0.55, 0.80],
         Terrain::Ocean => [0.15, 0.30, 0.60],
+        Terrain::Ice => [0.85, 0.90, 0.95],
     }
 }
 

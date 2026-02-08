@@ -9,6 +9,13 @@ register_hook("on_calculate_movement_cost", function(ctx)
     local road_level = ctx.road_level or 0
     local category = ctx.unit_category or "melee"
 
+    -- Ice is impassable for all unit types
+    if terrain == "ice" then
+        ctx.cost = -1
+        ctx.blocked = true
+        return ctx
+    end
+
     -- Naval units: can only move on ocean/coast
     if category == "naval" then
         if terrain == "ocean" or terrain == "coast" then
@@ -39,7 +46,6 @@ register_hook("on_calculate_movement_cost", function(ctx)
         return ctx
     end
 
-    -- Impassable terrain for land units
     if terrain == "mountain" then
         ctx.cost = -1
         ctx.blocked = true

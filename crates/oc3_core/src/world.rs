@@ -19,6 +19,8 @@ pub struct WorldConfig {
     pub width: u32,
     pub height: u32,
     pub wrap_x: bool,
+    #[serde(default)]
+    pub wrap_y: bool,
     pub num_players: u8,
     pub seed: u64,
 }
@@ -239,6 +241,7 @@ impl World {
             map_width: self.tiles.width,
             map_height: self.tiles.height,
             wrap_x: self.tiles.wrap_x,
+            wrap_y: self.tiles.wrap_y,
             visible_tiles,
             known_units,
             own_cities,
@@ -252,6 +255,7 @@ impl World {
             config.width,
             config.height,
             config.wrap_x,
+            config.wrap_y,
             config.num_players,
             config.seed,
         );
@@ -308,6 +312,7 @@ impl World {
                 config.width,
                 config.height,
                 config.wrap_x,
+                config.wrap_y,
                 Terrain::Grassland,
                 config.num_players,
             ),
@@ -339,6 +344,7 @@ mod tests {
             width: 10,
             height: 10,
             wrap_x: true,
+            wrap_y: false,
             num_players: 2,
             seed: 42,
         }

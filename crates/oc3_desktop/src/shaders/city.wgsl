@@ -7,8 +7,8 @@ struct CameraUniform {
     aspect: f32,
     viewport_w: f32,
     viewport_h: f32,
-    _pad0: f32,
-    _pad1: f32,
+    map_height: f32,
+    wrap_y: f32,     // 0.0 = false, 1.0 = true
 };
 
 @group(0) @binding(0)
@@ -42,9 +42,15 @@ fn vs_main(
 ) -> VertexOutput {
     let local = QUAD_VERTICES[vertex_index];
 
+    // Apply y-axis wrapping adjustment if active
+    var adj_y = instance.position.y;
+    if (camera.wrap_y > 0.5) {
+        adj_y = instance.position.y - camera.map_height * floor((instance.position.x + instance.position.y) / camera.map_height);
+    }
+
     // Compute iso center of tile
     let city_size = 0.7;
-    let tile_pos = instance.position + vec2<f32>(0.5, 0.5);
+    let tile_pos = vec2<f32>(instance.position.x, adj_y) + vec2<f32>(0.5, 0.5);
     let iso_center = vec2<f32>(
         tile_pos.x - tile_pos.y,
         (tile_pos.x + tile_pos.y) * 0.5

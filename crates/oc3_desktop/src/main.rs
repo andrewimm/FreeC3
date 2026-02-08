@@ -110,6 +110,7 @@ impl DesktopApp {
                 width: MAP_WIDTH,
                 height: MAP_HEIGHT,
                 wrap_x: true,
+                wrap_y: true,
                 num_players: NUM_PLAYERS,
                 seed: SEED,
             },
@@ -132,6 +133,7 @@ impl DesktopApp {
             1280.0,
             720.0,
             config.world.wrap_x,
+            config.world.wrap_y,
         );
 
         // Check environment for play mode: AUTOPLAY=1 for spectator, default is human play.
@@ -301,7 +303,13 @@ fn build_tile_instances(
             Visibility::Visible => 2.0,
         };
 
-        let border_mask = compute_border_mask(tile, &view.visible_tiles, view.map_width);
+        let border_mask = compute_border_mask(
+            tile,
+            &view.visible_tiles,
+            view.map_width,
+            view.map_height,
+            view.wrap_y,
+        );
         let border_color = tile.owner.map(player_color).unwrap_or([0.0; 3]);
 
         instances.push(TileInstance {
@@ -369,15 +377,23 @@ fn build_city_instances(view: &PlayerView) -> Vec<CityInstance> {
     view.own_cities
         .iter()
         .chain(view.known_cities.iter())
-        .map(|city| CityInstance {
-            position: [city.position.x as f32, city.position.y as f32],
-            color: player_color(city.owner),
-            population: city.population as f32,
+        .map(|city| {
+            CityInstance {
+                position: [city.position.x as f32, city.position.y as f32],
+                color: player_color(city.owner),
+                population: city.population as f32,
+            }
         })
         .collect()
 }
 
-fn compute_border_mask(tile: &TileSnapshot, all_tiles: &[TileSnapshot], map_width: u32) -> u32 {
+fn compute_border_mask(
+    tile: &TileSnapshot,
+    all_tiles: &[TileSnapshot],
+    map_width: u32,
+    map_height: u32,
+    wrap_y: bool,
+) -> u32 {
     let owner = match tile.owner {
         Some(o) => o,
         None => return 0,
@@ -386,10 +402,14 @@ fn compute_border_mask(tile: &TileSnapshot, all_tiles: &[TileSnapshot], map_widt
     let find_owner = |dx: i32, dy: i32| -> Option<PlayerId> {
         let nx = (tile.coord.x as i32 + dx).rem_euclid(map_width as i32) as u32;
         let ny = tile.coord.y as i32 + dy;
-        if ny < 0 {
-            return None;
-        }
-        let ny = ny as u32;
+        let ny = if wrap_y {
+            ny.rem_euclid(map_height as i32) as u32
+        } else {
+            if ny < 0 || ny >= map_height as i32 {
+                return None;
+            }
+            ny as u32
+        };
         all_tiles
             .iter()
             .find(|t| t.coord.x == nx && t.coord.y == ny)
@@ -1068,7 +1088,14 @@ impl DesktopApp {
             .iter()
             .find(|u| u.position == target && u.owner != game.viewing_player);
 
-        let adjacent = is_adjacent(unit_pos, target, view.map_width, view.wrap_x);
+        let adjacent = is_adjacent(
+            unit_pos,
+            target,
+            view.map_width,
+            view.wrap_x,
+            view.map_height,
+            view.wrap_y,
+        );
 
         let cmd = if let Some(enemy) = enemy_on_target {
             if adjacent {
@@ -2021,17 +2048,16 @@ impl DesktopApp {
         let minimap_tile_instances = build_minimap_tiles(view);
         rs.renderer.upload_minimap_tiles(&minimap_tile_instances);
 
-        let (iso_map_cx, iso_map_cy) = logical_to_iso(map_width_f / 2.0, map_height_f / 2.0);
-        let iso_map_w = map_width_f + map_height_f;
-        let iso_map_h = (map_width_f + map_height_f) / 2.0;
+        let (iso_map_cx, iso_map_cy, iso_map_w, iso_map_h) =
+            minimap_iso_extent(map_width_f, map_height_f, view.wrap_y);
         let minimap_camera = CameraUniform {
             center: [iso_map_cx, iso_map_cy],
             zoom: (minimap_w / iso_map_w).min(minimap_h / iso_map_h),
             aspect: minimap_w / minimap_h,
             viewport_w: minimap_w,
             viewport_h: minimap_h,
-            _pad0: 0.0,
-            _pad1: 0.0,
+            map_height: map_height_f,
+            wrap_y: if view.wrap_y { 1.0 } else { 0.0 },
         };
         rs.renderer.update_minimap_camera(&minimap_camera);
 
@@ -2310,17 +2336,16 @@ impl DesktopApp {
         let minimap_tile_instances = build_minimap_tiles(view);
         rs.renderer.upload_minimap_tiles(&minimap_tile_instances);
 
-        let (iso_map_cx, iso_map_cy) = logical_to_iso(map_width_f / 2.0, map_height_f / 2.0);
-        let iso_map_w = map_width_f + map_height_f;
-        let iso_map_h = (map_width_f + map_height_f) / 2.0;
+        let (iso_map_cx, iso_map_cy, iso_map_w, iso_map_h) =
+            minimap_iso_extent(map_width_f, map_height_f, view.wrap_y);
         let minimap_camera = CameraUniform {
             center: [iso_map_cx, iso_map_cy],
             zoom: (minimap_w / iso_map_w).min(minimap_h / iso_map_h),
             aspect: minimap_w / minimap_h,
             viewport_w: minimap_w,
             viewport_h: minimap_h,
-            _pad0: 0.0,
-            _pad1: 0.0,
+            map_height: map_height_f,
+            wrap_y: if view.wrap_y { 1.0 } else { 0.0 },
         };
         rs.renderer.update_minimap_camera(&minimap_camera);
 
@@ -2555,6 +2580,15 @@ impl DesktopApp {
 
         let (layer_rects, layer_texts) = build_layer_visuals(&game.ui_layers);
 
+        // Extract camera params before borrowing render_state
+        let cam_map_height = game.camera.map_height;
+        let cam_wrap_y = game.camera.wrap_y;
+        let city_lx = city_pos.x as f32 + 0.5;
+        let city_ly = city_pos.y as f32 + 0.5;
+        let city_display_ly =
+            camera::adjust_y_for_wrap(city_lx, city_ly, cam_map_height, cam_wrap_y);
+        let (city_iso_x, city_iso_y) = logical_to_iso(city_lx, city_display_ly);
+
         // City view camera: centered on city, zoomed to show ~7 tiles
         let rs = match &mut self.render_state {
             Some(rs) => rs,
@@ -2569,16 +2603,14 @@ impl DesktopApp {
 
         // Use minimap camera buffer for city view tiles (they never coexist)
         let city_zoom = half_h / 7.0; // ~7 iso units across the top half
-        let (city_iso_x, city_iso_y) =
-            logical_to_iso(city_pos.x as f32 + 0.5, city_pos.y as f32 + 0.5);
         let city_camera = CameraUniform {
             center: [city_iso_x, city_iso_y],
             zoom: city_zoom,
             aspect: width_f / half_h,
             viewport_w: width_f,
             viewport_h: half_h,
-            _pad0: 0.0,
-            _pad1: 0.0,
+            map_height: cam_map_height,
+            wrap_y: if cam_wrap_y { 1.0 } else { 0.0 },
         };
         rs.renderer.update_minimap_camera(&city_camera);
         rs.renderer.upload_minimap_tiles(&tile_instances);
@@ -2864,6 +2896,23 @@ fn rects_to_instances(
 }
 
 /// Build simplified tile instances for the minimap (no borders, no wrapping).
+/// Compute the iso center and extent for the minimap, accounting for wrap_y.
+fn minimap_iso_extent(map_width: f32, map_height: f32, wrap_y: bool) -> (f32, f32, f32, f32) {
+    if wrap_y {
+        // With wrap_y: iso_x ∈ [-H, 2W], iso_y ∈ [0, H/2]
+        let cx = (2.0 * map_width - map_height) / 2.0;
+        let cy = map_height / 4.0;
+        let w = 2.0 * map_width + map_height;
+        let h = map_height / 2.0;
+        (cx, cy, w, h)
+    } else {
+        let (cx, cy) = logical_to_iso(map_width / 2.0, map_height / 2.0);
+        let w = map_width + map_height;
+        let h = (map_width + map_height) / 2.0;
+        (cx, cy, w, h)
+    }
+}
+
 fn build_minimap_tiles(view: &PlayerView) -> Vec<TileInstance> {
     let mut instances = Vec::with_capacity(view.visible_tiles.len());
 
@@ -2926,9 +2975,21 @@ fn build_minimap_tiles(view: &PlayerView) -> Vec<TileInstance> {
     instances
 }
 
-/// Check if two tiles are adjacent (including diagonal), handling x-wrapping.
-fn is_adjacent(a: TileCoord, b: TileCoord, map_width: u32, wrap_x: bool) -> bool {
+/// Check if two tiles are adjacent (including diagonal), handling wrapping.
+fn is_adjacent(
+    a: TileCoord,
+    b: TileCoord,
+    map_width: u32,
+    wrap_x: bool,
+    map_height: u32,
+    wrap_y: bool,
+) -> bool {
     let dy = (a.y as i32 - b.y as i32).abs();
+    let dy = if wrap_y {
+        dy.min((map_height as i32) - dy)
+    } else {
+        dy
+    };
     if dy > 1 {
         return false;
     }

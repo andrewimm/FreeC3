@@ -325,14 +325,20 @@ impl Engine {
         from: crate::types::TileCoord,
         goal: crate::types::TileCoord,
     ) -> Option<pathfinding::PathResult> {
-        let (map_width, wrap_x, unit_category) = {
+        let (map_width, wrap_x, map_height, wrap_y, unit_category) = {
             let world = self.world.borrow();
             let cat = world
                 .unit_types
                 .get(unit_type_id)
                 .map(|ut| ut.category.clone())
                 .unwrap_or_default();
-            (world.tiles.width, world.tiles.wrap_x, cat)
+            (
+                world.tiles.width,
+                world.tiles.wrap_x,
+                world.tiles.height,
+                world.tiles.wrap_y,
+                cat,
+            )
         };
 
         // We'll use a RefCell-based approach: temporarily take ownership of the
@@ -389,7 +395,7 @@ impl Engine {
         };
 
         let heuristic_fn = |a: crate::types::TileCoord, b: crate::types::TileCoord| -> i32 {
-            pathfinding::chebyshev_heuristic(a, b, map_width, wrap_x)
+            pathfinding::chebyshev_heuristic(a, b, map_width, wrap_x, map_height, wrap_y)
         };
 
         let result = pathfinding::find_path(from, goal, cost_fn, neighbors_fn, heuristic_fn);

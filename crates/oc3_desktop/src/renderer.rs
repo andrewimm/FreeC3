@@ -95,8 +95,8 @@ impl Renderer {
             aspect: 1.0,
             viewport_w: size.width as f32,
             viewport_h: size.height as f32,
-            _pad0: 0.0,
-            _pad1: 0.0,
+            map_height: 0.0,
+            wrap_y: 0.0,
         };
         let camera_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("camera_buffer"),

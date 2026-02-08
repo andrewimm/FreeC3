@@ -49,6 +49,7 @@ pub fn terrain_to_str(terrain: Terrain) -> &'static str {
         Terrain::Hill => "hill",
         Terrain::Forest => "forest",
         Terrain::Jungle => "jungle",
+        Terrain::Ice => "ice",
     }
 }
 
@@ -303,6 +304,7 @@ impl Engine {
                             crate::tile::Terrain::Ocean
                                 | crate::tile::Terrain::Coast
                                 | crate::tile::Terrain::Mountain
+                                | crate::tile::Terrain::Ice
                         )
                     };
                     if passable {
