@@ -337,6 +337,8 @@ pub enum LayerEvent {
     },
     /// A technology was selected for research.
     TechSelected { tech_id: String },
+    /// A debug command was entered.
+    DebugCommand { command: String },
 }
 
 /// A UI layer that sits on top of the game screen.
@@ -352,6 +354,12 @@ pub enum UILayer {
         /// Parallel to menu.items — the available tech options.
         options: Vec<TechOption>,
     },
+    DebugTerminal {
+        input_buffer: String,
+        output_lines: Vec<String>,
+        screen_w: f32,
+        screen_h: f32,
+    },
 }
 
 impl UILayer {
@@ -359,6 +367,14 @@ impl UILayer {
     pub fn bounds(&self) -> Rect {
         match self {
             UILayer::ProductionPopup { menu, .. } | UILayer::TechPopup { menu, .. } => menu.bounds,
+            UILayer::DebugTerminal {
+                screen_w, screen_h, ..
+            } => Rect {
+                x: 0.0,
+                y: 0.0,
+                w: *screen_w,
+                h: *screen_h,
+            },
         }
     }
 
@@ -398,6 +414,22 @@ impl UILayer {
                 }
                 None
             }
+            UILayer::DebugTerminal { .. } => Some(LayerEvent::Consumed),
+        }
+    }
+
+    /// Handle typed text input for the debug terminal.
+    pub fn handle_text(&mut self, text: &str) -> Option<LayerEvent> {
+        match self {
+            UILayer::DebugTerminal { input_buffer, .. } => {
+                for ch in text.chars() {
+                    if !ch.is_control() && ch != '`' {
+                        input_buffer.push(ch);
+                    }
+                }
+                Some(LayerEvent::Consumed)
+            }
+            _ => None,
         }
     }
 
@@ -453,6 +485,28 @@ impl UILayer {
                 }
                 _ => Some(LayerEvent::Consumed),
             },
+            UILayer::DebugTerminal {
+                input_buffer,
+                output_lines,
+                ..
+            } => match key {
+                KeyCode::Backquote => Some(LayerEvent::Close),
+                KeyCode::Escape => Some(LayerEvent::Close),
+                KeyCode::Backspace => {
+                    input_buffer.pop();
+                    Some(LayerEvent::Consumed)
+                }
+                KeyCode::Enter | KeyCode::NumpadEnter => {
+                    let cmd = input_buffer.trim().to_string();
+                    input_buffer.clear();
+                    if cmd.is_empty() {
+                        return Some(LayerEvent::Consumed);
+                    }
+                    output_lines.push(format!("> {cmd}"));
+                    Some(LayerEvent::DebugCommand { command: cmd })
+                }
+                _ => Some(LayerEvent::Consumed),
+            },
         }
     }
 
@@ -462,6 +516,7 @@ impl UILayer {
             UILayer::ProductionPopup { menu, .. } | UILayer::TechPopup { menu, .. } => {
                 menu.update_hover(screen_x, screen_y);
             }
+            UILayer::DebugTerminal { .. } => {}
         }
     }
 
@@ -471,6 +526,7 @@ impl UILayer {
             UILayer::ProductionPopup { menu, .. } | UILayer::TechPopup { menu, .. } => {
                 menu.scroll(delta);
             }
+            UILayer::DebugTerminal { .. } => {}
         }
     }
 
@@ -479,6 +535,59 @@ impl UILayer {
         match self {
             UILayer::ProductionPopup { menu, .. } | UILayer::TechPopup { menu, .. } => {
                 menu.visuals()
+            }
+            UILayer::DebugTerminal {
+                input_buffer,
+                output_lines,
+                screen_w,
+                screen_h,
+            } => {
+                let mut rects = Vec::new();
+                let mut texts = Vec::new();
+
+                // Semi-transparent black background covering the whole screen
+                rects.push(RectElement {
+                    rect: Rect {
+                        x: 0.0,
+                        y: 0.0,
+                        w: *screen_w,
+                        h: *screen_h,
+                    },
+                    color: [0.0, 0.0, 0.0, 0.8],
+                });
+
+                let font_size = 16.0;
+                let line_height = 22.0;
+                let margin = 16.0;
+
+                // Output lines (from bottom up, above the prompt)
+                let prompt_y = *screen_h - margin - line_height;
+                let max_lines = ((prompt_y - margin) / line_height) as usize;
+                let start = output_lines.len().saturating_sub(max_lines);
+                for (i, line) in output_lines[start..].iter().enumerate() {
+                    texts.push(TextElement {
+                        text: line.clone(),
+                        x: margin,
+                        y: margin + i as f32 * line_height,
+                        font_size,
+                        line_height,
+                        max_width: *screen_w - 2.0 * margin,
+                        color: [180, 180, 180],
+                    });
+                }
+
+                // Input prompt
+                texts.push(TextElement {
+                    text: format!("> {input_buffer}_"),
+                    x: margin,
+                    y: prompt_y,
+                    font_size,
+                    line_height,
+                    max_width: *screen_w - 2.0 * margin,
+                    color: [100, 255, 100],
+                });
+
+                LayerVisuals { rects, texts }
             }
         }
     }

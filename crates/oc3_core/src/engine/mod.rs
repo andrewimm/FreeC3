@@ -217,6 +217,12 @@ impl Engine {
         self.world.borrow().build_player_view(player)
     }
 
+    /// Builds a debug view with all tiles visible and all units shown.
+    /// Uses the given player for economy/research data but ignores fog of war.
+    pub fn debug_view(&self, player: PlayerId) -> PlayerView {
+        self.world.borrow().build_debug_view(player)
+    }
+
     /// Returns a reference to the shared world.
     pub fn world(&self) -> &Rc<RefCell<World>> {
         &self.world

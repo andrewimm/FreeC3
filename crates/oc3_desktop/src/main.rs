@@ -89,6 +89,19 @@ struct GameState {
     city_view_data: Option<CityViewData>,
     /// Stack of UI layers (popups, modals) rendered on top of the current screen.
     ui_layers: Vec<UILayer>,
+    /// Debug: when true, all tiles shown as fully visible (no fog of war).
+    debug_reveal: bool,
+}
+
+impl GameState {
+    /// Get a player view, using debug_view when reveal mode is on.
+    fn get_view(&self) -> PlayerView {
+        if self.debug_reveal {
+            self.engine.debug_view(self.viewing_player)
+        } else {
+            self.engine.player_view(self.viewing_player)
+        }
+    }
 }
 
 struct DesktopApp {
@@ -163,6 +176,7 @@ impl DesktopApp {
             exit_requested: false,
             city_view_data: None,
             ui_layers: Vec::new(),
+            debug_reveal: false,
         });
 
         // On game start in human mode, select first moveable unit and center camera
@@ -575,6 +589,16 @@ impl ApplicationHandler for DesktopApp {
                     if event.state.is_pressed() && !event.repeat {
                         self.handle_key(key);
                     }
+                    // Forward typed text to debug terminal
+                    if event.state.is_pressed() {
+                        if let Some(ref text) = event.text {
+                            if let Some(game) = &mut self.game_state {
+                                if let Some(top) = game.ui_layers.last_mut() {
+                                    top.handle_text(text);
+                                }
+                            }
+                        }
+                    }
                 }
             }
             WindowEvent::MouseInput { state, button, .. } => {
@@ -681,7 +705,7 @@ impl DesktopApp {
         // Get unit movement for reachability coloring
         let unit_movement = {
             if game.cached_view.is_none() {
-                game.cached_view = Some(game.engine.player_view(game.viewing_player));
+                game.cached_view = Some(game.get_view());
             }
             let view = game.cached_view.as_ref().unwrap();
             view.known_units
@@ -795,7 +819,7 @@ impl DesktopApp {
 
         // Refresh view if needed
         if game.cached_view.is_none() {
-            game.cached_view = Some(game.engine.player_view(game.viewing_player));
+            game.cached_view = Some(game.get_view());
         }
         let view = game.cached_view.as_ref().unwrap();
 
@@ -970,7 +994,7 @@ impl DesktopApp {
 
         // Get city data from the player view
         if game.cached_view.is_none() {
-            game.cached_view = Some(game.engine.player_view(player));
+            game.cached_view = Some(game.get_view());
         }
         let view = game.cached_view.as_ref().unwrap();
 
@@ -1075,7 +1099,7 @@ impl DesktopApp {
 
         // Determine if there's an adjacent enemy to attack
         if game.cached_view.is_none() {
-            game.cached_view = Some(game.engine.player_view(game.viewing_player));
+            game.cached_view = Some(game.get_view());
         }
         let view = game.cached_view.as_ref().unwrap();
 
@@ -1165,7 +1189,7 @@ impl DesktopApp {
 
         // Auto-cycle: if unit's movement is exhausted, select next moveable unit
         if let Some(uid) = game.input.selected_unit {
-            let view = game.engine.player_view(game.viewing_player);
+            let view = game.get_view();
             let unit_still_moveable = view
                 .known_units
                 .iter()
@@ -1209,6 +1233,21 @@ impl DesktopApp {
                 }
                 return;
             }
+        }
+
+        // Toggle debug terminal with backtick/tilde
+        if key == KeyCode::Backquote {
+            if let (Some(game), Some(rs)) = (&mut self.game_state, &self.render_state) {
+                let w = rs.renderer.config.width as f32;
+                let h = rs.renderer.config.height as f32;
+                game.ui_layers.push(UILayer::DebugTerminal {
+                    input_buffer: String::new(),
+                    output_lines: Vec::new(),
+                    screen_w: w,
+                    screen_h: h,
+                });
+            }
+            return;
         }
 
         let screen = match &self.game_state {
@@ -1444,7 +1483,7 @@ impl DesktopApp {
         game.cached_view = None;
 
         // Select next moveable unit (excluding fortified, skipped, and acting)
-        let view = game.engine.player_view(game.viewing_player);
+        let view = game.get_view();
         let next = view.known_units.iter().find(|u| {
             u.owner == game.viewing_player
                 && u.movement > 0
@@ -1483,7 +1522,7 @@ impl DesktopApp {
         game.cached_view = None;
 
         // Select next moveable unit (excluding skipped and acting)
-        let view = game.engine.player_view(game.viewing_player);
+        let view = game.get_view();
         let next = view.known_units.iter().find(|u| {
             u.owner == game.viewing_player
                 && u.movement > 0
@@ -1614,7 +1653,7 @@ impl DesktopApp {
 
             // Check if any owned city has no production set
             if game.cached_view.is_none() {
-                game.cached_view = Some(game.engine.player_view(game.viewing_player));
+                game.cached_view = Some(game.get_view());
             }
             let view = game.cached_view.as_ref().unwrap();
             view.own_cities
@@ -1635,9 +1674,10 @@ impl DesktopApp {
                 Some(g) => g,
                 None => return,
             };
-            let view = game
-                .cached_view
-                .get_or_insert_with(|| game.engine.player_view(game.viewing_player));
+            if game.cached_view.is_none() {
+                game.cached_view = Some(game.get_view());
+            }
+            let view = game.cached_view.as_ref().unwrap();
             view.researching.is_none() && !view.own_cities.is_empty()
         };
 
@@ -1698,7 +1738,11 @@ impl DesktopApp {
             let result = game.engine.submit_command(current, cmd);
 
             // Queue animations for events visible to the human player
-            let human_view = game.engine.player_view(human);
+            let human_view = if game.debug_reveal {
+                game.engine.debug_view(human)
+            } else {
+                game.engine.player_view(human)
+            };
             for event in &result.events {
                 match event {
                     Event::UnitMoved {
@@ -1771,7 +1815,7 @@ impl DesktopApp {
                     if *view_city_id == city_id {
                         // Refresh city view data
                         let player = game.viewing_player;
-                        let view = game.engine.player_view(player);
+                        let view = game.get_view();
                         if let Some(city) = view.own_cities.iter().find(|c| c.id == city_id) {
                             let tile_yields = game
                                 .engine
@@ -1804,13 +1848,35 @@ impl DesktopApp {
                 game.cached_view = None;
                 game.ui_layers.pop();
             }
+            LayerEvent::DebugCommand { command } => {
+                Self::process_debug_command(game, &command);
+            }
+        }
+    }
+
+    fn process_debug_command(game: &mut GameState, command: &str) {
+        let response = match command {
+            "reveal" => {
+                game.debug_reveal = !game.debug_reveal;
+                game.cached_view = None;
+                if game.debug_reveal {
+                    "Map revealed.".to_string()
+                } else {
+                    "Fog of war restored.".to_string()
+                }
+            }
+            "help" => "Commands: reveal, help".to_string(),
+            _ => format!("Unknown command: {command}"),
+        };
+        if let Some(UILayer::DebugTerminal { output_lines, .. }) = game.ui_layers.last_mut() {
+            output_lines.push(response);
         }
     }
 
     /// Select the first unit belonging to the human player that still has movement
     /// and hasn't been fortified, skipped, or assigned a destination.
     fn select_first_moveable_unit(game: &mut GameState) {
-        let view = game.engine.player_view(game.viewing_player);
+        let view = game.get_view();
         let next = view.known_units.iter().find(|u| {
             u.owner == game.viewing_player
                 && u.movement > 0
@@ -1908,7 +1974,7 @@ impl DesktopApp {
         };
 
         if game.cached_view.is_none() {
-            game.cached_view = Some(game.engine.player_view(game.viewing_player));
+            game.cached_view = Some(game.get_view());
         }
 
         let path_tiles = if !game.auto_play {
@@ -2294,7 +2360,7 @@ impl DesktopApp {
         };
 
         if game.cached_view.is_none() {
-            game.cached_view = Some(game.engine.player_view(game.viewing_player));
+            game.cached_view = Some(game.get_view());
         }
 
         let view = game.cached_view.as_ref().unwrap();

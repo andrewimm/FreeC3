@@ -256,6 +256,81 @@ impl World {
         }
     }
 
+    /// Builds a debug view with all tiles as Visible, all units shown, and all cities shown.
+    /// Uses the given player for economy/research data.
+    pub fn build_debug_view(&self, player: PlayerId) -> PlayerView {
+        let mut view = self.build_player_view(player);
+
+        // Include all tiles as Visible
+        let total = (self.tiles.width * self.tiles.height) as usize;
+        let mut all_tiles = Vec::with_capacity(total);
+        for i in 0..total {
+            let coord = self.tiles.coords(i);
+            all_tiles.push(TileSnapshot {
+                coord,
+                terrain: self.tiles.terrain[i],
+                improvement: self.tiles.improvement[i],
+                road_level: self.tiles.road_level[i],
+                owner: self.tiles.owner[i],
+                visibility: Visibility::Visible,
+            });
+        }
+        view.visible_tiles = all_tiles;
+
+        // Include all units
+        let mut all_units = Vec::new();
+        for (uid, idx) in self.units.iter_alive() {
+            let type_id = self.units.unit_type[idx];
+            let ut_ref = self.unit_types.get(type_id);
+            let type_name = ut_ref.map(|ut| ut.name.clone()).unwrap_or_default();
+            let category = ut_ref.map(|ut| ut.category.clone()).unwrap_or_default();
+            all_units.push(UnitSnapshot {
+                id: uid,
+                unit_type_name: type_name,
+                category,
+                owner: self.units.owner[idx],
+                position: self.units.position[idx],
+                hp: self.units.hp[idx],
+                max_hp: self.units.max_hp[idx],
+                movement: self.units.movement[idx],
+                max_movement: self.units.max_movement[idx],
+                fortified: self.units.fortified[idx],
+                skipped: self.units.skipped[idx],
+                current_action: self.units.current_action[idx].clone(),
+                destination: self.units.destination[idx],
+            });
+        }
+        view.known_units = all_units;
+
+        // Include all non-owned cities
+        let mut known_cities = Vec::new();
+        for (cid, idx) in self.cities.iter_alive() {
+            let city_owner = self.cities.owner[idx];
+            if city_owner != player {
+                known_cities.push(CitySnapshot {
+                    id: cid,
+                    name: self.cities.name[idx].clone(),
+                    owner: city_owner,
+                    position: self.cities.position[idx],
+                    population: self.cities.population[idx],
+                    food_stockpile: None,
+                    food_per_turn: None,
+                    shield_stockpile: None,
+                    shields_per_turn: None,
+                    commerce_per_turn: None,
+                    producing: None,
+                    worked_tiles: None,
+                    production_cost: None,
+                    food_growth_threshold: None,
+                    buildings: None,
+                });
+            }
+        }
+        view.known_cities = known_cities;
+
+        view
+    }
+
     /// Creates a new world with noise-based terrain from the given configuration.
     pub fn new_with_terrain(config: &WorldConfig) -> Self {
         let tiles = crate::mapgen::generate_map(
