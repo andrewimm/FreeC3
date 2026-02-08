@@ -64,6 +64,23 @@ pub fn register(lua: &Lua) -> LuaResult<()> {
         })?,
     )?;
 
+    // Tech.has_researched(player_id, tech_id) -> bool
+    tech_table.set(
+        "has_researched",
+        lua.create_function(|lua, (player_id, tech_id): (i64, String)| {
+            let world = lua
+                .app_data_ref::<Rc<RefCell<World>>>()
+                .ok_or_else(|| mlua::Error::external("world not initialized"))?
+                .clone();
+            let world = world.borrow();
+            let has = world
+                .players
+                .get(player_id as usize)
+                .is_some_and(|p| p.researched_techs.contains(&tech_id));
+            Ok(has)
+        })?,
+    )?;
+
     lua.globals().set("Tech", tech_table)?;
     Ok(())
 }

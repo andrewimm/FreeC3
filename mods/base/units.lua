@@ -11,6 +11,23 @@ UnitType.define({
 })
 
 UnitType.define({
+    name = "spearman",
+    attack = 1,
+    defense = 2,
+    movement = 1,
+    max_hp = 3,
+    cost = 20,
+    category = "melee",
+    can_produce = function(ctx)
+        if not Tech.has_researched(ctx.player_id, "bronze_working") then
+            ctx.blocked = true
+            ctx.reason = "requires Bronze Working"
+        end
+        return ctx
+    end,
+})
+
+UnitType.define({
     name = "swordsman",
     attack = 3,
     defense = 2,
