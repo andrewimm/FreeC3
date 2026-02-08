@@ -8,8 +8,8 @@ use crate::types::{PlayerId, TileCoord, UnitTypeId};
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub enum ProductionItem {
     Unit { unit_type_id: UnitTypeId },
+    Building { building_id: String },
     Wealth,
-    // Future: Building { building_id: BuildingId }, Wonder { wonder_id: WonderId }
 }
 
 /// Structure-of-Arrays storage for all cities in the game.
@@ -51,6 +51,9 @@ pub struct CityStore {
     // Worked tiles per city
     pub worked_tiles: Vec<Vec<TileCoord>>,
 
+    // Buildings constructed in each city
+    pub buildings: Vec<Vec<String>>,
+
     // Mod-defined attributes
     pub dynamic: DynamicColumns,
 }
@@ -75,6 +78,7 @@ impl CityStore {
             producing: Vec::new(),
             production_cost: Vec::new(),
             worked_tiles: Vec::new(),
+            buildings: Vec::new(),
             dynamic: DynamicColumns::new(),
         }
     }
@@ -101,6 +105,7 @@ impl CityStore {
             self.producing[i] = None;
             self.production_cost[i] = 0;
             self.worked_tiles[i] = Vec::new();
+            self.buildings[i] = Vec::new();
             i
         } else {
             let i = self.generation.len();
@@ -118,6 +123,7 @@ impl CityStore {
             self.producing.push(None);
             self.production_cost.push(0);
             self.worked_tiles.push(Vec::new());
+            self.buildings.push(Vec::new());
             self.dynamic.grow(i + 1);
             i
         };

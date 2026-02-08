@@ -7,6 +7,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use oc3_core::scripting::api_action;
+use oc3_core::scripting::api_building;
 use oc3_core::scripting::api_city;
 use oc3_core::scripting::api_engine;
 use oc3_core::scripting::api_tech;
@@ -38,6 +39,7 @@ fn full_setup() -> (ScriptEngine, Rc<RefCell<World>>) {
     api_engine::register(&engine.lua).unwrap();
     api_action::register(&engine.lua).unwrap();
     api_tech::register(&engine.lua).unwrap();
+    api_building::register(&engine.lua).unwrap();
     api_city::register(&engine.lua).unwrap();
 
     // Load the base mod

@@ -184,6 +184,7 @@ mod tests {
         register(&engine.lua).unwrap();
         crate::scripting::api_action::register(&engine.lua).unwrap();
         crate::scripting::api_tech::register(&engine.lua).unwrap();
+        crate::scripting::api_building::register(&engine.lua).unwrap();
         engine
     }
 

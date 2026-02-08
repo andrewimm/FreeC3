@@ -57,10 +57,20 @@ pub fn register(lua: &Lua) -> LuaResult<()> {
                             None => Value::Nil,
                         }
                     }
+                    Some(crate::city::ProductionItem::Building { building_id }) => {
+                        Value::String(lua.create_string(building_id)?)
+                    }
                     Some(crate::city::ProductionItem::Wealth) => {
                         Value::String(lua.create_string("wealth")?)
                     }
                     None => Value::Nil,
+                },
+                "buildings" => {
+                    let result = lua.create_table()?;
+                    for (i, bid) in world.cities.buildings[idx].iter().enumerate() {
+                        result.set((i + 1) as i64, bid.as_str())?;
+                    }
+                    Value::Table(result)
                 },
                 _ => Value::Nil,
             };
@@ -243,6 +253,46 @@ pub fn register(lua: &Lua) -> LuaResult<()> {
                 i += 1;
             }
             Ok(result)
+        })?,
+    )?;
+
+    // City.has_building(city_id_int, building_id) -> bool
+    city_table.set(
+        "has_building",
+        lua.create_function(|lua, (cid_int, building_id): (i64, String)| {
+            let world = lua
+                .app_data_ref::<Rc<RefCell<World>>>()
+                .ok_or_else(|| mlua::Error::external("world not initialized"))?
+                .clone();
+            let world = world.borrow();
+            let cid = lua_to_city_id(cid_int);
+            let idx = match world.cities.get(cid) {
+                Some(i) => i,
+                None => return Ok(false),
+            };
+            Ok(world.cities.buildings[idx].contains(&building_id))
+        })?,
+    )?;
+
+    // City.add_building(city_id_int, building_id) -> bool
+    city_table.set(
+        "add_building",
+        lua.create_function(|lua, (cid_int, building_id): (i64, String)| {
+            let world = lua
+                .app_data_ref::<Rc<RefCell<World>>>()
+                .ok_or_else(|| mlua::Error::external("world not initialized"))?
+                .clone();
+            let mut world = world.borrow_mut();
+            let cid = lua_to_city_id(cid_int);
+            let idx = match world.cities.get(cid) {
+                Some(i) => i,
+                None => return Ok(false),
+            };
+            if world.cities.buildings[idx].contains(&building_id) {
+                return Ok(false);
+            }
+            world.cities.buildings[idx].push(building_id);
+            Ok(true)
         })?,
     )?;
 

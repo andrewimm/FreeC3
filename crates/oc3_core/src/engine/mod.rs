@@ -90,6 +90,7 @@ impl Engine {
         crate::scripting::api_city::register(&scripts.lua)?;
         crate::scripting::api_action::register(&scripts.lua)?;
         crate::scripting::api_tech::register(&scripts.lua)?;
+        crate::scripting::api_building::register(&scripts.lua)?;
 
         // Load mods
         for mod_path in &config.mod_paths {
@@ -518,17 +519,24 @@ impl Engine {
 
         let mut events = Vec::new();
 
-        // Accumulate commerce → gold and science for the ending player
+        // Accumulate commerce → gold and science for the ending player,
+        // then deduct building maintenance
         {
             let mut world = self.world.borrow_mut();
             let mut total_commerce = 0i32;
+            let mut total_maintenance = 0i32;
             for (_, idx) in world.cities.iter_alive() {
                 if world.cities.owner[idx] == player {
                     total_commerce += world.cities.commerce_per_turn[idx];
+                    for bid in &world.cities.buildings[idx] {
+                        if let Some(def) = world.building_registry.get(bid) {
+                            total_maintenance += def.maintenance;
+                        }
+                    }
                 }
             }
             if let Some(p) = world.players.get_mut(player.0 as usize) {
-                p.gold += total_commerce;
+                p.gold += total_commerce - total_maintenance;
                 if p.researching.is_some() {
                     p.science += total_commerce;
                 }

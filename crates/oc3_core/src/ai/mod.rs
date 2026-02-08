@@ -310,10 +310,23 @@ impl Agent for SimpleAgent {
                         "warrior"
                     };
 
-                    // Find the matching option, fall back to first non-wealth option
+                    // Find the matching option, fall back to cheapest building,
+                    // then first non-wealth option
                     let chosen = options
                         .iter()
                         .find(|o| o.name == target_name)
+                        .or_else(|| {
+                            // Pick cheapest available building if no preferred unit
+                            options
+                                .iter()
+                                .filter(|o| {
+                                    matches!(
+                                        o.item,
+                                        crate::city::ProductionItem::Building { .. }
+                                    )
+                                })
+                                .min_by_key(|o| o.cost)
+                        })
                         .or_else(|| options.iter().find(|o| o.name != "wealth"));
 
                     if let Some(option) = chosen {
@@ -821,6 +834,7 @@ mod tests {
                     let ut = world.unit_types.get(*unit_type_id).unwrap();
                     assert_eq!(ut.name, "warrior", "Should produce warrior with 0 military");
                 }
+                ProductionItem::Building { .. } => {} // buildings are valid too
                 ProductionItem::Wealth => panic!("AI should not produce wealth"),
             }
         }

@@ -180,6 +180,10 @@ pub enum Event {
         player: PlayerId,
         tech_id: String,
     },
+    BuildingCompleted {
+        city_id: CityId,
+        building_id: String,
+    },
     GameOver {
         winner: PlayerId,
     },
@@ -349,6 +353,7 @@ pub struct CitySnapshot {
     pub worked_tiles: Option<Vec<TileCoord>>,
     pub production_cost: Option<i32>,
     pub food_growth_threshold: Option<i32>,
+    pub buildings: Option<Vec<String>>,
 }
 
 /// The portion of the game state visible to a single player.
@@ -620,6 +625,10 @@ mod tests {
             Event::TechResearched {
                 player: PlayerId(0),
                 tech_id: "bronze_working".to_string(),
+            },
+            Event::BuildingCompleted {
+                city_id: id0,
+                building_id: "granary".to_string(),
             },
             Event::GameOver {
                 winner: PlayerId(0),

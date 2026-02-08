@@ -3,6 +3,7 @@ use rand_chacha::ChaCha8Rng;
 use serde::{Deserialize, Serialize};
 
 use crate::action::ActionRegistry;
+use crate::building::BuildingRegistry;
 use crate::city::CityStore;
 use crate::id::{CityId, UnitId};
 use crate::protocol::{CitySnapshot, Event, PlayerView, TileSnapshot, UnitSnapshot};
@@ -44,6 +45,7 @@ pub struct World {
     pub unit_types: UnitTypeRegistry,
     pub action_registry: ActionRegistry,
     pub tech_registry: TechRegistry,
+    pub building_registry: BuildingRegistry,
     pub players: Vec<Player>,
     pub turn: u32,
     pub current_player: PlayerId,
@@ -148,6 +150,11 @@ impl World {
                         .get(*unit_type_id)
                         .map(|ut| ut.name.clone())
                         .unwrap_or_default(),
+                    crate::city::ProductionItem::Building { building_id } => self
+                        .building_registry
+                        .get(building_id)
+                        .map(|b| b.name.clone())
+                        .unwrap_or_default(),
                     crate::city::ProductionItem::Wealth => "wealth".to_string(),
                 });
                 let pop = self.cities.population[idx];
@@ -171,6 +178,7 @@ impl World {
                     worked_tiles: Some(self.cities.worked_tiles[idx].clone()),
                     production_cost: prod_cost,
                     food_growth_threshold: Some(10 + 2 * pop),
+                    buildings: Some(self.cities.buildings[idx].clone()),
                 });
             } else {
                 // Enemy city on visible tile: limited info
@@ -191,6 +199,7 @@ impl World {
                         worked_tiles: None,
                         production_cost: None,
                         food_growth_threshold: None,
+                        buildings: None,
                     });
                 }
             }
@@ -266,6 +275,7 @@ impl World {
             unit_types: UnitTypeRegistry::new(),
             action_registry: ActionRegistry::new(),
             tech_registry: TechRegistry::new(),
+            building_registry: BuildingRegistry::new(),
             players,
             turn: 1,
             current_player: PlayerId(0),
@@ -306,6 +316,7 @@ impl World {
             unit_types: UnitTypeRegistry::new(),
             action_registry: ActionRegistry::new(),
             tech_registry: TechRegistry::new(),
+            building_registry: BuildingRegistry::new(),
             players,
             turn: 1,
             current_player: PlayerId(0),

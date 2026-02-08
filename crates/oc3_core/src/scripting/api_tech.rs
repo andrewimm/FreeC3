@@ -240,6 +240,7 @@ mod tests {
         crate::scripting::api_unit_type::register(&engine.lua).unwrap();
         crate::scripting::api_action::register(&engine.lua).unwrap();
         register(&engine.lua).unwrap();
+        crate::scripting::api_building::register(&engine.lua).unwrap();
 
         let mod_dir = ScriptEngine::find_mod_dir("base");
         engine.load_mod(&mod_dir).expect("base mod should load");

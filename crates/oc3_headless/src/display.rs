@@ -351,6 +351,12 @@ pub fn format_event(event: &Event) -> String {
         Event::TechResearched { player, tech_id } => {
             format!("Player {} researched {tech_id}", player.0)
         }
+        Event::BuildingCompleted {
+            city_id: _,
+            building_id,
+        } => {
+            format!("Building completed: {building_id}")
+        }
         Event::GameOver { winner } => {
             format!("*** GAME OVER — Player {} wins! ***", winner.0)
         }
@@ -501,6 +507,7 @@ mod tests {
             worked_tiles: None,
             production_cost: None,
             food_growth_threshold: None,
+            buildings: None,
         });
         let rendered = render_ascii(&view, 5, 3);
         assert!(rendered.contains('^'), "Should show city as ^");
@@ -532,6 +539,7 @@ mod tests {
             worked_tiles: None,
             production_cost: None,
             food_growth_threshold: None,
+            buildings: None,
         });
         let rendered = render_ascii(&view, 5, 3);
         // Should contain ANSI background escape codes for owned tiles

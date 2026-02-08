@@ -33,3 +33,12 @@ register_hook("on_city_process_food", function(ctx)
 
     return ctx
 end, 50)
+
+-- Granary effect: preserve 50% food on city growth
+register_hook("on_city_process_food", function(ctx)
+    if ctx.grew and City.has_building(ctx.city_id, "granary") then
+        local needed = food_needed_for_growth(ctx.population - 1)
+        ctx.food_stockpile = math.floor(needed / 2)
+    end
+    return ctx
+end, 60)
