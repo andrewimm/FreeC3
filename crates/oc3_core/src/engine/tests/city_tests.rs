@@ -2306,14 +2306,14 @@ fn test_buildable_options_filters_by_can_produce() {
 
     let options = engine.buildable_options(city_id);
 
-    // Should have warrior, swordsman, scout, worker, wealth
+    // Should have warrior, swordsman, scout, worker, wealth (no tech required)
     assert!(options.iter().any(|o| o.name == "warrior"));
     assert!(options.iter().any(|o| o.name == "swordsman"));
     assert!(options.iter().any(|o| o.name == "scout"));
     assert!(options.iter().any(|o| o.name == "worker"));
     assert!(options.iter().any(|o| o.name == "wealth"));
 
-    // Should NOT have galley (inland) or settler (pop 1)
+    // Should NOT have galley (inland), settler (pop 1), spearman (no tech)
     assert!(
         !options.iter().any(|o| o.name == "galley"),
         "galley should be filtered out for inland city"
@@ -2321,5 +2321,9 @@ fn test_buildable_options_filters_by_can_produce() {
     assert!(
         !options.iter().any(|o| o.name == "settler"),
         "settler should be filtered out for pop 1 city"
+    );
+    assert!(
+        !options.iter().any(|o| o.name == "spearman"),
+        "spearman should be filtered out without Bronze Working"
     );
 }

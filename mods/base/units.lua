@@ -35,6 +35,7 @@ UnitType.define({
     max_hp = 3,
     cost = 30,
     category = "melee",
+    -- TODO: requires Iron Working tech + iron strategic resource
 })
 
 UnitType.define({
