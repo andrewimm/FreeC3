@@ -825,4 +825,77 @@ fn test_turn_limit_ends_game() {
     assert!(engine.is_game_over().is_some());
 }
 
+// ── Stack combat tests ───────────────────────────────────────────
+
+#[test]
+fn test_attacker_does_not_advance_into_remaining_enemy_stack() {
+    let mut engine = Engine::new_game(&test_config()).unwrap();
+    let attacker = spawn_warrior(&engine, PlayerId(0), TileCoord { x: 5, y: 6 });
+    let defender1 = spawn_warrior(&engine, PlayerId(1), TileCoord { x: 5, y: 5 });
+    let defender2 = spawn_warrior(&engine, PlayerId(1), TileCoord { x: 5, y: 5 });
+
+    // Give attacker overwhelming HP to guarantee a win
+    {
+        let mut world = engine.world.borrow_mut();
+        let idx = world.units.get(attacker).unwrap();
+        world.units.hp[idx] = 100;
+        world.units.max_hp[idx] = 100;
+    }
+
+    let result = engine.submit_command(
+        PlayerId(0),
+        Command::AttackUnit {
+            attacker,
+            defender: defender1,
+        },
+    );
+    assert!(result.is_ok(), "combat should succeed: {:?}", result.errors);
+
+    // Defender1 should be dead, defender2 still alive
+    let world = engine.world.borrow();
+    assert!(!world.units.is_alive(defender1));
+    assert!(world.units.is_alive(defender2));
+
+    // Attacker should NOT have advanced — defender2 still occupies (5,5)
+    let attacker_idx = world.units.get(attacker).unwrap();
+    assert_eq!(
+        world.units.position[attacker_idx],
+        TileCoord { x: 5, y: 6 },
+        "attacker must not advance when enemy units remain on target tile"
+    );
+}
+
+#[test]
+fn test_attacker_advances_after_killing_last_unit_in_stack() {
+    let mut engine = Engine::new_game(&test_config()).unwrap();
+    let attacker = spawn_warrior(&engine, PlayerId(0), TileCoord { x: 5, y: 6 });
+    let defender = spawn_warrior(&engine, PlayerId(1), TileCoord { x: 5, y: 5 });
+
+    // Give attacker overwhelming HP to guarantee a win
+    {
+        let mut world = engine.world.borrow_mut();
+        let idx = world.units.get(attacker).unwrap();
+        world.units.hp[idx] = 100;
+        world.units.max_hp[idx] = 100;
+    }
+
+    let result = engine.submit_command(
+        PlayerId(0),
+        Command::AttackUnit {
+            attacker,
+            defender,
+        },
+    );
+    assert!(result.is_ok(), "combat should succeed: {:?}", result.errors);
+
+    // Attacker should advance to the now-empty tile
+    let world = engine.world.borrow();
+    let attacker_idx = world.units.get(attacker).unwrap();
+    assert_eq!(
+        world.units.position[attacker_idx],
+        TileCoord { x: 5, y: 5 },
+        "attacker should advance when no enemies remain on target tile"
+    );
+}
+
 // ── City founding tests (Phase 6.3) ─────────────────────────────
