@@ -1,0 +1,135 @@
+mod city_tests;
+mod combat_tests;
+mod core_tests;
+mod movement_zoc_tests;
+
+use super::*;
+use crate::id::GenId;
+use crate::protocol::{Command, Event};
+use crate::types::TileCoord;
+
+fn test_config() -> GameConfig {
+    GameConfig {
+        world: WorldConfig {
+            width: 10,
+            height: 10,
+            wrap_x: true,
+            num_players: 2,
+            seed: 42,
+        },
+        mod_paths: vec!["base".to_string()],
+        units_per_player: vec![],
+        max_turns: None,
+    }
+}
+
+fn _test_config_no_mods() -> GameConfig {
+    GameConfig {
+        world: WorldConfig {
+            width: 10,
+            height: 10,
+            wrap_x: true,
+            num_players: 2,
+            seed: 42,
+        },
+        mod_paths: vec![],
+        units_per_player: vec![],
+        max_turns: None,
+    }
+}
+
+fn spawn_warrior(engine: &Engine, owner: PlayerId, pos: TileCoord) -> GenId {
+    let mut world = engine.world.borrow_mut();
+    let wid = world.unit_types.get_by_name("warrior").unwrap().id;
+    let template = world.unit_types.get(wid).unwrap().clone();
+    world.units.spawn(wid, owner, pos, &template)
+}
+
+fn spawn_settler(engine: &Engine, owner: PlayerId, pos: TileCoord) -> GenId {
+    let mut world = engine.world.borrow_mut();
+    let sid = world.unit_types.get_by_name("settler").unwrap().id;
+    let template = world.unit_types.get(sid).unwrap().clone();
+    world.units.spawn(sid, owner, pos, &template)
+}
+
+/// Helper: founds a city and returns the city_id
+fn found_city(
+    engine: &mut Engine,
+    player: PlayerId,
+    pos: TileCoord,
+    name: &str,
+) -> crate::id::CityId {
+    let settler_id = spawn_settler(engine, player, pos);
+    let result = engine.submit_command(
+        player,
+        Command::FoundCity {
+            settler_id,
+            name: name.to_string(),
+        },
+    );
+    assert!(
+        result.is_ok(),
+        "founding should succeed: {:?}",
+        result.errors
+    );
+    // Extract city_id from event
+    result
+        .events
+        .iter()
+        .find_map(|e| match e {
+            Event::CityFounded { city_id, .. } => Some(*city_id),
+            _ => None,
+        })
+        .expect("CityFounded event missing")
+}
+
+/// Sets production to warrior for a city. Used by tests that need
+/// EndTurn to succeed (which now requires all cities to have production set).
+fn set_production_warrior(engine: &mut Engine, player: PlayerId, city_id: crate::id::CityId) {
+    let warrior_type_id = {
+        let world = engine.world.borrow();
+        world.unit_types.get_by_name("warrior").unwrap().id
+    };
+    let result = engine.submit_command(
+        player,
+        Command::SetProduction {
+            city_id,
+            item: crate::city::ProductionItem::Unit {
+                unit_type_id: warrior_type_id,
+            },
+        },
+    );
+    assert!(
+        result.is_ok(),
+        "set production should succeed: {:?}",
+        result.errors
+    );
+}
+
+fn test_config_no_wrap() -> GameConfig {
+    GameConfig {
+        world: WorldConfig {
+            width: 10,
+            height: 10,
+            wrap_x: false,
+            num_players: 2,
+            seed: 42,
+        },
+        mod_paths: vec!["base".to_string()],
+        units_per_player: vec![],
+        max_turns: None,
+    }
+}
+
+// ── Helpers for unit category / trait tests ─────────────────────
+
+fn spawn_unit_by_name(engine: &Engine, name: &str, owner: PlayerId, pos: TileCoord) -> GenId {
+    let mut world = engine.world.borrow_mut();
+    let ut_id = world
+        .unit_types
+        .get_by_name(name)
+        .unwrap_or_else(|| panic!("unit type '{}' not found", name))
+        .id;
+    let template = world.unit_types.get(ut_id).unwrap().clone();
+    world.units.spawn(ut_id, owner, pos, &template)
+}

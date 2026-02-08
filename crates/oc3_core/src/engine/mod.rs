@@ -1,0 +1,595 @@
+mod city;
+mod combat;
+mod movement;
+mod visibility;
+
+#[cfg(test)]
+mod tests;
+
+use std::cell::RefCell;
+use std::path::Path;
+use std::rc::Rc;
+
+use serde::{Deserialize, Serialize};
+
+use crate::pathfinding::MovementCostCache;
+use crate::protocol::{AvailableCommand, Command, CommandResult, Event, GameError, PlayerView};
+use crate::scripting::ScriptEngine;
+use crate::tile::Terrain;
+use crate::turn::{TurnStateMachine, TurnTransition};
+use crate::types::PlayerId;
+use crate::world::{World, WorldConfig};
+
+/// Configuration for starting a new game.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct GameConfig {
+    pub world: WorldConfig,
+    pub mod_paths: Vec<String>,
+    /// Unit type names each player starts with. Default: empty (no auto-spawn).
+    #[serde(default)]
+    pub units_per_player: Vec<String>,
+    /// Maximum turns before game ends. None = no limit.
+    #[serde(default)]
+    pub max_turns: Option<u32>,
+}
+
+/// Converts a Terrain enum to the lowercase string used in Lua hooks.
+pub fn terrain_to_str(terrain: Terrain) -> &'static str {
+    match terrain {
+        Terrain::Grassland => "grassland",
+        Terrain::Plains => "plains",
+        Terrain::Desert => "desert",
+        Terrain::Tundra => "tundra",
+        Terrain::Ocean => "ocean",
+        Terrain::Coast => "coast",
+        Terrain::Mountain => "mountain",
+        Terrain::Hill => "hill",
+        Terrain::Forest => "forest",
+        Terrain::Jungle => "jungle",
+    }
+}
+
+/// The main game engine. Owns the world, script engine, and turn state.
+pub struct Engine {
+    world: Rc<RefCell<World>>,
+    scripts: ScriptEngine,
+    turn_state: TurnStateMachine,
+    pub event_log: Vec<(u32, PlayerId, Command)>,
+    max_turns: Option<u32>,
+    movement_cache: MovementCostCache,
+}
+
+impl Engine {
+    /// Creates a new game from the given configuration.
+    /// Initializes the world, script engine, all Lua APIs, loads mods,
+    /// spawns starting units, initializes fog of war, and fires on_game_start.
+    pub fn new_game(config: &GameConfig) -> Result<Self, mlua::Error> {
+        let world = if config.units_per_player.is_empty() {
+            // Legacy/test mode: flat grassland
+            World::new(&config.world)
+        } else {
+            // Full game mode: generate terrain
+            World::new_with_terrain(&config.world)
+        };
+        let player_order: Vec<PlayerId> = world.players.iter().map(|p| p.id).collect();
+        let turn_state = TurnStateMachine::new(player_order.clone());
+
+        let world = Rc::new(RefCell::new(world));
+
+        let scripts = ScriptEngine::new()?;
+        scripts.lua.set_app_data(Rc::clone(&world));
+
+        // Register all Lua APIs
+        crate::scripting::api_unit_type::register(&scripts.lua)?;
+        crate::scripting::api_unit::register(&scripts.lua)?;
+        crate::scripting::api_tile::register(&scripts.lua)?;
+        crate::scripting::api_engine::register(&scripts.lua)?;
+        crate::scripting::api_city::register(&scripts.lua)?;
+
+        // Load mods
+        for mod_path in &config.mod_paths {
+            let path = Path::new(mod_path);
+            if path.is_absolute() {
+                scripts.load_mod(path)?;
+            } else {
+                let resolved = ScriptEngine::find_mod_dir(mod_path);
+                scripts.load_mod(&resolved)?;
+            }
+        }
+
+        let engine = Engine {
+            world,
+            scripts,
+            turn_state,
+            event_log: Vec::new(),
+            max_turns: config.max_turns,
+            movement_cache: MovementCostCache::new(),
+        };
+
+        // Spawn starting units if configured
+        if !config.units_per_player.is_empty() {
+            let starting_positions = {
+                let w = engine.world.borrow();
+                let mut rng = w.rng.clone();
+                let positions = crate::mapgen::compute_starting_positions(
+                    &w.tiles,
+                    config.world.num_players,
+                    &mut rng,
+                );
+                drop(w);
+                // Update the rng state in the world
+                engine.world.borrow_mut().rng = rng;
+                positions
+            };
+
+            for (i, player_id) in player_order.iter().enumerate() {
+                let pos = starting_positions[i];
+                let mut w = engine.world.borrow_mut();
+                for unit_name in &config.units_per_player {
+                    if let Some(ut) = w.unit_types.get_by_name(unit_name) {
+                        let type_id = ut.id;
+                        let template = ut.clone();
+                        w.units.spawn(type_id, *player_id, pos, &template);
+                    }
+                }
+            }
+
+            // Initialize fog of war for each player
+            for player_id in &player_order {
+                engine.update_visibility(*player_id);
+            }
+        }
+
+        // Fire on_game_start hook
+        engine.fire_hook_simple("on_game_start", &[]);
+
+        Ok(engine)
+    }
+
+    /// Returns the current player whose turn it is.
+    pub fn current_player(&self) -> PlayerId {
+        self.turn_state.current_player()
+    }
+
+    /// Returns the current turn number.
+    pub fn current_turn(&self) -> u32 {
+        self.turn_state.turn_number
+    }
+
+    /// Returns whether a player is still alive.
+    pub fn is_player_alive(&self, player: PlayerId) -> bool {
+        let world = self.world.borrow();
+        world
+            .players
+            .get(player.0 as usize)
+            .is_some_and(|p| p.alive)
+    }
+
+    /// Returns the winner if the game is over, or None if still in progress.
+    pub fn is_game_over(&self) -> Option<PlayerId> {
+        let world = self.world.borrow();
+        let alive: Vec<PlayerId> = world
+            .players
+            .iter()
+            .filter(|p| p.alive)
+            .map(|p| p.id)
+            .collect();
+        if alive.len() == 1 {
+            return Some(alive[0]);
+        }
+        // Check turn limit
+        if let Some(max) = self.max_turns {
+            if world.turn > max {
+                // Winner is the alive player with the most units (tiebreak: lower ID)
+                return self.player_with_most_units(&alive, &world);
+            }
+        }
+        None
+    }
+
+    /// Returns the player with the most alive units among the given candidates.
+    fn player_with_most_units(&self, candidates: &[PlayerId], world: &World) -> Option<PlayerId> {
+        let mut best = None;
+        let mut best_count = 0;
+        for &pid in candidates {
+            let count = world
+                .units
+                .iter_alive()
+                .filter(|&(_, idx)| world.units.owner[idx] == pid)
+                .count();
+            if count > best_count || best.is_none() {
+                best_count = count;
+                best = Some(pid);
+            }
+        }
+        best
+    }
+
+    /// Builds the player view for the given player (fog-of-war filtered).
+    pub fn player_view(&self, player: PlayerId) -> PlayerView {
+        self.world.borrow().build_player_view(player)
+    }
+
+    /// Returns a reference to the shared world.
+    pub fn world(&self) -> &Rc<RefCell<World>> {
+        &self.world
+    }
+
+    /// Returns a reference to the script engine.
+    pub fn scripts(&self) -> &ScriptEngine {
+        &self.scripts
+    }
+
+    /// Returns the list of available commands for the given player.
+    pub fn available_commands(&self, player: PlayerId) -> Vec<AvailableCommand> {
+        let mut commands = Vec::new();
+        let mut settler_candidates: Vec<(crate::id::UnitId, crate::types::TileCoord)> = Vec::new();
+
+        {
+            let world = self.world.borrow();
+
+            for (uid, idx) in world.units.iter_alive() {
+                if world.units.owner[idx] != player {
+                    continue;
+                }
+
+                let movement = world.units.movement[idx];
+                if movement <= 0 {
+                    continue;
+                }
+
+                let pos = world.units.position[idx];
+
+                // Move destinations: adjacent passable tiles (category-aware)
+                let neighbors = world.tiles.neighbors(pos.x, pos.y);
+                let type_id = world.units.unit_type[idx];
+                let is_naval = world
+                    .unit_types
+                    .get(type_id)
+                    .is_some_and(|ut| ut.category == "naval");
+                let mut valid_dests = Vec::new();
+                for dest in &neighbors {
+                    let tile_idx = world.tiles.idx(dest.x, dest.y);
+                    let terrain = world.tiles.terrain[tile_idx];
+                    let passable = if is_naval {
+                        matches!(
+                            terrain,
+                            crate::tile::Terrain::Ocean | crate::tile::Terrain::Coast
+                        )
+                    } else {
+                        !matches!(
+                            terrain,
+                            crate::tile::Terrain::Ocean
+                                | crate::tile::Terrain::Coast
+                                | crate::tile::Terrain::Mountain
+                        )
+                    };
+                    if passable {
+                        valid_dests.push(*dest);
+                    }
+                }
+                if !valid_dests.is_empty() {
+                    commands.push(AvailableCommand::Move {
+                        unit_id: uid,
+                        valid_destinations: valid_dests,
+                    });
+                }
+
+                // Attack targets: adjacent enemy units on visible tiles
+                let mut targets = Vec::new();
+                for (other_uid, other_idx) in world.units.iter_alive() {
+                    if world.units.owner[other_idx] == player {
+                        continue;
+                    }
+                    let other_pos = world.units.position[other_idx];
+                    if neighbors.contains(&other_pos) {
+                        // Check visibility
+                        let vis = world.tiles.get_visibility(player, other_pos.x, other_pos.y);
+                        if vis == crate::tile::Visibility::Visible {
+                            targets.push(other_uid);
+                        }
+                    }
+                }
+                if !targets.is_empty() {
+                    commands.push(AvailableCommand::Attack {
+                        unit_id: uid,
+                        targets,
+                    });
+                }
+
+                // Fortify: if not already fortified
+                if !world.units.fortified[idx] {
+                    commands.push(AvailableCommand::Fortify { unit_id: uid });
+                }
+
+                // FoundCity candidate: if unit has found_city trait
+                let type_id = world.units.unit_type[idx];
+                if let Some(ut) = world.unit_types.get(type_id) {
+                    if ut.traits.contains(&"found_city".to_string()) {
+                        settler_candidates.push((uid, pos));
+                    }
+                }
+            }
+
+            // SetProduction: for each city owned by this player
+            // Build the base list of producible unit types (non-settler) + wealth
+            let base_options: Vec<crate::protocol::ProductionOption> = world
+                .unit_types
+                .iter()
+                .filter(|ut| !ut.traits.contains(&"found_city".to_string()))
+                .map(|ut| crate::protocol::ProductionOption {
+                    name: ut.name.clone(),
+                    item: crate::city::ProductionItem::Unit {
+                        unit_type_id: ut.id,
+                    },
+                    cost: ut.cost,
+                })
+                .collect();
+            let settler_options: Vec<crate::protocol::ProductionOption> = world
+                .unit_types
+                .iter()
+                .filter(|ut| ut.traits.contains(&"found_city".to_string()))
+                .map(|ut| crate::protocol::ProductionOption {
+                    name: ut.name.clone(),
+                    item: crate::city::ProductionItem::Unit {
+                        unit_type_id: ut.id,
+                    },
+                    cost: ut.cost,
+                })
+                .collect();
+            let wealth_option = crate::protocol::ProductionOption {
+                name: "wealth".to_string(),
+                item: crate::city::ProductionItem::Wealth,
+                cost: 0,
+            };
+
+            let mut has_idle_city = false;
+            for (cid, idx) in world.cities.iter_alive() {
+                if world.cities.owner[idx] == player {
+                    if world.cities.producing[idx].is_none() {
+                        has_idle_city = true;
+                    }
+                    let mut options = base_options.clone();
+                    // Only offer settler-type units if this city has pop >= 3
+                    if world.cities.population[idx] >= 3 {
+                        options.extend(settler_options.iter().cloned());
+                    }
+                    options.push(wealth_option.clone());
+                    commands.push(AvailableCommand::SetProduction {
+                        city_id: cid,
+                        options,
+                    });
+                }
+            }
+
+            // EndTurn is only available when all cities have production set
+            if !has_idle_city {
+                commands.push(AvailableCommand::EndTurn);
+            }
+        }
+
+        // FoundCity: check via Lua hook (requires dropping world borrow first)
+        for (uid, pos) in settler_candidates {
+            if self.check_can_found_city(pos).is_none() {
+                commands.push(AvailableCommand::FoundCity { unit_id: uid });
+            }
+        }
+
+        commands
+    }
+
+    /// Submits a command on behalf of a player.
+    /// Validates turn order, dispatches to the appropriate handler,
+    /// and logs the command.
+    pub fn submit_command(&mut self, player: PlayerId, command: Command) -> CommandResult {
+        // Validate turn
+        if !self.turn_state.is_player_turn(player) {
+            return CommandResult::err(GameError::NotYourTurn);
+        }
+
+        // Log command before executing
+        let turn = self.turn_state.turn_number;
+        self.event_log.push((turn, player, command.clone()));
+
+        match command {
+            Command::EndTurn => self.handle_end_turn(player),
+            Command::MoveUnit {
+                unit_id,
+                destination,
+            } => self.handle_move_unit(player, unit_id, destination),
+            Command::AttackUnit { attacker, defender } => {
+                self.handle_attack_unit(player, attacker, defender)
+            }
+            Command::FortifyUnit { unit_id } => self.handle_fortify_unit(player, unit_id),
+            Command::FoundCity { settler_id, name } => {
+                self.handle_found_city(player, settler_id, name)
+            }
+            Command::SetProduction { city_id, item } => {
+                self.handle_set_production(player, city_id, item)
+            }
+        }
+    }
+
+    fn handle_end_turn(&mut self, player: PlayerId) -> CommandResult {
+        // Validate all cities have production set
+        {
+            let world = self.world.borrow();
+            for (_, idx) in world.cities.iter_alive() {
+                if world.cities.owner[idx] == player && world.cities.producing[idx].is_none() {
+                    return CommandResult::err(GameError::Custom(
+                        "all cities must have production set".to_string(),
+                    ));
+                }
+            }
+        }
+
+        let mut events = Vec::new();
+
+        // Accumulate commerce → gold for the ending player
+        {
+            let mut world = self.world.borrow_mut();
+            let mut total_commerce = 0i32;
+            for (_, idx) in world.cities.iter_alive() {
+                if world.cities.owner[idx] == player {
+                    total_commerce += world.cities.commerce_per_turn[idx];
+                }
+            }
+            if let Some(p) = world.players.get_mut(player.0 as usize) {
+                p.gold += total_commerce;
+            }
+        }
+
+        // Fire on_turn_end hook
+        self.fire_hook_simple("on_turn_end", &[("player_id", player.0 as i64)]);
+
+        // Advance turn state, skipping eliminated players
+        let num_players = self.turn_state.player_count();
+        let mut skipped = 0;
+        loop {
+            let transition = self.turn_state.advance_player();
+            let (next_player, turn) = match transition {
+                TurnTransition::NextPlayer(p) => (p, self.turn_state.turn_number),
+                TurnTransition::NewTurn(t) => (self.turn_state.current_player(), t),
+            };
+
+            // If this player is alive, proceed normally
+            if self.is_player_alive(next_player) {
+                // Update world turn tracking
+                {
+                    let mut world = self.world.borrow_mut();
+                    world.current_player = next_player;
+                    world.turn = turn;
+                }
+
+                // Invalidate movement cost cache at turn start
+                self.movement_cache.invalidate();
+
+                // Fire on_turn_start hook
+                self.fire_hook_simple(
+                    "on_turn_start",
+                    &[("player_id", next_player.0 as i64), ("turn", turn as i64)],
+                );
+
+                // Fire on_turn_start_unit for each unit belonging to the new player
+                let unit_ids: Vec<i64> = {
+                    let world = self.world.borrow();
+                    world
+                        .units
+                        .iter_alive()
+                        .filter(|&(_, idx)| world.units.owner[idx] == next_player)
+                        .map(|(uid, _)| crate::scripting::api_unit::unit_id_to_lua(uid))
+                        .collect()
+                };
+                for uid_lua in unit_ids {
+                    self.fire_hook_simple(
+                        "on_turn_start_unit",
+                        &[("unit_id", uid_lua), ("player_id", next_player.0 as i64)],
+                    );
+                }
+
+                // Process city food/growth and production
+                let food_events = self.process_city_food(next_player);
+                events.extend(food_events);
+                let prod_events = self.process_city_production(next_player);
+                events.extend(prod_events);
+
+                events.push(Event::TurnStarted {
+                    player: next_player,
+                    turn,
+                });
+
+                // Check turn limit
+                if let Some(max) = self.max_turns {
+                    if turn > max {
+                        let world = self.world.borrow();
+                        let alive: Vec<PlayerId> = world
+                            .players
+                            .iter()
+                            .filter(|p| p.alive)
+                            .map(|p| p.id)
+                            .collect();
+                        if let Some(winner) = self.player_with_most_units(&alive, &world) {
+                            drop(world);
+                            events.push(Event::GameOver { winner });
+                        }
+                    }
+                }
+                break;
+            }
+
+            // Skip eliminated player
+            skipped += 1;
+            if skipped >= num_players {
+                // All players eliminated — shouldn't happen normally
+                break;
+            }
+        }
+
+        CommandResult::with_events(events)
+    }
+
+    fn handle_fortify_unit(
+        &mut self,
+        player: PlayerId,
+        unit_id: crate::id::UnitId,
+    ) -> CommandResult {
+        use crate::scripting::api_unit::unit_id_to_lua;
+
+        {
+            let mut world = self.world.borrow_mut();
+            let idx = match world.units.get(unit_id) {
+                Some(i) => i,
+                None => return CommandResult::err(GameError::InvalidUnit),
+            };
+            if world.units.owner[idx] != player {
+                return CommandResult::err(GameError::InvalidUnit);
+            }
+            world.units.fortified[idx] = true;
+        }
+
+        // Fire on_unit_fortified hook
+        self.fire_hook_simple("on_unit_fortified", &[("unit_id", unit_id_to_lua(unit_id))]);
+
+        CommandResult::ok(Event::UnitFortified { unit_id })
+    }
+
+    /// Fire a simple hook with key-value pairs as the context table.
+    fn fire_hook_simple(&self, hook_name: &str, pairs: &[(&str, i64)]) {
+        let fields: String = pairs
+            .iter()
+            .map(|(k, v)| format!("{k} = {v}"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let code = format!(r#"fire_hook("{hook_name}", {{ {fields} }})"#,);
+        // Ignore errors from hooks — they shouldn't crash the engine
+        let _ = self.scripts.lua.load(code).exec();
+    }
+
+    /// Extracts a GameLog from the current engine state.
+    pub fn to_game_log(&self, config: &GameConfig) -> GameLog {
+        GameLog {
+            seed: config.world.seed,
+            game_config: config.clone(),
+            commands: self.event_log.clone(),
+        }
+    }
+}
+
+/// A complete record of a game for deterministic replay.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct GameLog {
+    pub seed: u64,
+    pub game_config: GameConfig,
+    pub commands: Vec<(u32, PlayerId, Command)>,
+}
+
+impl GameLog {
+    /// Replays the game log, producing an Engine in the final state.
+    pub fn replay(&self) -> Result<Engine, mlua::Error> {
+        let mut engine = Engine::new_game(&self.game_config)?;
+        for (_turn, player, command) in &self.commands {
+            engine.submit_command(*player, command.clone());
+        }
+        Ok(engine)
+    }
+}
