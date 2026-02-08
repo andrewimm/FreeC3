@@ -317,7 +317,7 @@ impl Engine {
 
     /// Finds a path for a unit from `from` to `goal` using A*.
     /// Uses the movement cost cache and Lua hook for costs.
-    fn find_unit_path(
+    pub(super) fn find_unit_path(
         &mut self,
         player: PlayerId,
         unit_id_lua: i64,

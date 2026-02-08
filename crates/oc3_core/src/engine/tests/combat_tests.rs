@@ -879,13 +879,7 @@ fn test_attacker_advances_after_killing_last_unit_in_stack() {
         world.units.max_hp[idx] = 100;
     }
 
-    let result = engine.submit_command(
-        PlayerId(0),
-        Command::AttackUnit {
-            attacker,
-            defender,
-        },
-    );
+    let result = engine.submit_command(PlayerId(0), Command::AttackUnit { attacker, defender });
     assert!(result.is_ok(), "combat should succeed: {:?}", result.errors);
 
     // Attacker should advance to the now-empty tile

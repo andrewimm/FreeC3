@@ -19,18 +19,20 @@ use oc3_core::ai::{Agent, SimpleAgent};
 use oc3_core::engine::{Engine, GameConfig};
 use oc3_core::protocol::{Command, Event, PlayerView, TileSnapshot};
 use oc3_core::tile::Visibility;
-use oc3_core::types::PlayerId;
+use oc3_core::types::{PlayerId, TileCoord};
 use oc3_core::world::WorldConfig;
 
 mod animation;
 mod camera;
 mod colors;
+mod input;
 mod instances;
 mod renderer;
 
 use animation::AnimationState;
-use camera::Camera;
+use camera::{Camera, CameraUniform};
 use colors::{ownership_tint, player_color, road_tint, terrain_color};
+use input::InputState;
 use instances::{CityInstance, TileInstance, UnitInstance};
 use renderer::Renderer;
 
@@ -59,6 +61,7 @@ struct GameState {
     agents: Vec<Box<dyn Agent>>,
     camera: Camera,
     animations: AnimationState,
+    input: InputState,
     viewing_player: PlayerId,
     cached_view: Option<PlayerView>,
     ai_timer: f32,
@@ -68,6 +71,9 @@ struct GameState {
     fps_timer: f32,
     current_fps: f32,
     paused: bool,
+    /// When true, all players are AI-controlled (spectator mode).
+    /// When false, player 0 is human-controlled.
+    auto_play: bool,
 }
 
 struct DesktopApp {
@@ -113,12 +119,20 @@ impl DesktopApp {
             config.world.wrap_x,
         );
 
+        // Check environment for play mode: AUTOPLAY=1 for spectator, default is human play.
+        let auto_play = std::env::var("AUTOPLAY").is_ok_and(|v| v == "1");
+
+        // Auto-produce warriors for human player's cities (production gap stopgap)
+        // This handles the case where cities have no production set
+        let viewing_player = PlayerId(0);
+
         self.game_state = Some(GameState {
             engine,
             agents,
             camera,
             animations: AnimationState::new(),
-            viewing_player: PlayerId(0),
+            input: InputState::new(),
+            viewing_player,
             cached_view: None,
             ai_timer: 0.0,
             last_frame: Instant::now(),
@@ -127,7 +141,15 @@ impl DesktopApp {
             fps_timer: 0.0,
             current_fps: 0.0,
             paused: false,
+            auto_play,
         });
+
+        // On game start in human mode, select first moveable unit and center camera
+        if !auto_play {
+            if let Some(game) = &mut self.game_state {
+                Self::select_first_moveable_unit(game);
+            }
+        }
     }
 
     fn step_ai(game: &mut GameState) {
@@ -187,9 +209,20 @@ impl DesktopApp {
     }
 }
 
+/// Overlay info passed into tile instance building for hover/selection highlights.
+struct TileOverlays {
+    hovered_tile: Option<TileCoord>,
+    selected_tile: Option<TileCoord>,
+    /// Pulsing alpha for selection highlight (0.0 to 1.0 sine wave).
+    selection_pulse: f32,
+    /// Path preview tiles with color: (coord, [r,g,b,a]).
+    path_tiles: Vec<(TileCoord, [f32; 4])>,
+}
+
 fn build_tile_instances(
     view: &PlayerView,
     flash_tiles: &[(oc3_core::types::TileCoord, f32)],
+    overlays: &TileOverlays,
 ) -> Vec<TileInstance> {
     let mut instances = Vec::with_capacity(view.visible_tiles.len());
 
@@ -209,6 +242,32 @@ fn build_tile_instances(
                 let flash_color = [1.0, 0.3, 0.2];
                 for i in 0..3 {
                     color[i] = color[i] * (1.0 - intensity) + flash_color[i] * intensity;
+                }
+            }
+        }
+
+        // Hover highlight: brighten the tile slightly
+        if overlays.hovered_tile == Some(tile.coord) && tile.visibility != Visibility::Unseen {
+            for c in &mut color {
+                *c = (*c + 0.15).min(1.0);
+            }
+        }
+
+        // Selection highlight: pulsing yellow-white tint
+        if overlays.selected_tile == Some(tile.coord) && tile.visibility != Visibility::Unseen {
+            let pulse = overlays.selection_pulse;
+            let sel_color = [1.0, 0.95, 0.4];
+            for i in 0..3 {
+                color[i] = color[i] * (1.0 - pulse * 0.4) + sel_color[i] * pulse * 0.4;
+            }
+        }
+
+        // Path preview highlight
+        for (path_coord, path_color) in &overlays.path_tiles {
+            if tile.coord == *path_coord {
+                let a = path_color[3];
+                for i in 0..3 {
+                    color[i] = color[i] * (1.0 - a) + path_color[i] * a;
                 }
             }
         }
@@ -456,14 +515,40 @@ impl ApplicationHandler for DesktopApp {
                 }
             }
             WindowEvent::KeyboardInput { event, .. } => {
-                if event.state.is_pressed() {
-                    if let PhysicalKey::Code(key) = event.physical_key {
+                if let PhysicalKey::Code(key) = event.physical_key {
+                    if let Some(game) = &mut self.game_state {
+                        if event.state.is_pressed() {
+                            game.input.keys_held.insert(key);
+                        } else {
+                            game.input.keys_held.remove(&key);
+                        }
+                    }
+                    if event.state.is_pressed() && !event.repeat {
                         self.handle_key(key);
                     }
                 }
             }
+            WindowEvent::MouseInput { state, button, .. } => {
+                if state.is_pressed() {
+                    self.handle_mouse_click(button);
+                }
+            }
+            WindowEvent::CursorMoved { position, .. } => {
+                if let Some(game) = &mut self.game_state {
+                    let sx = position.x as f32;
+                    let sy = position.y as f32;
+                    game.input.mouse_screen_pos = (sx, sy);
+                    let (mw, mh) = game
+                        .cached_view
+                        .as_ref()
+                        .map(|v| (v.map_width, v.map_height))
+                        .unwrap_or((MAP_WIDTH, MAP_HEIGHT));
+                    game.input.hovered_tile = game.camera.screen_to_tile(sx, sy, mw, mh);
+                }
+            }
             WindowEvent::MouseWheel { delta, .. } => {
                 if let Some(game) = &mut self.game_state {
+                    let (sx, sy) = game.input.mouse_screen_pos;
                     let factor = match delta {
                         winit::event::MouseScrollDelta::LineDelta(_, y) => {
                             if y > 0.0 {
@@ -480,7 +565,13 @@ impl ApplicationHandler for DesktopApp {
                             }
                         }
                     };
+                    // Zoom toward cursor position
+                    let (wx_before, wy_before) = game.camera.screen_to_world(sx, sy);
                     game.camera.zoom_by(factor, 0.0, 0.0);
+                    let (wx_after, wy_after) = game.camera.screen_to_world(sx, sy);
+                    // Adjust center so the world point under cursor stays fixed
+                    game.camera.center_x += wx_before - wx_after;
+                    game.camera.center_y += wy_before - wy_after;
                 }
             }
             WindowEvent::RedrawRequested => {
@@ -498,36 +589,256 @@ impl ApplicationHandler for DesktopApp {
 }
 
 impl DesktopApp {
+    /// Computes path preview tile overlay colors.
+    /// Returns (coord, [r, g, b, a]) for each tile in the path.
+    fn compute_path_preview(game: &mut GameState) -> Vec<(TileCoord, [f32; 4])> {
+        let unit_id = match game.input.selected_unit {
+            Some(uid) => uid,
+            None => return Vec::new(),
+        };
+        let hovered = match game.input.hovered_tile {
+            Some(t) => t,
+            None => return Vec::new(),
+        };
+
+        // Get unit movement for reachability coloring
+        let unit_movement = {
+            if game.cached_view.is_none() {
+                game.cached_view = Some(game.engine.player_view(game.viewing_player));
+            }
+            let view = game.cached_view.as_ref().unwrap();
+            view.known_units
+                .iter()
+                .find(|u| u.id == unit_id)
+                .map(|u| u.movement)
+                .unwrap_or(0)
+        };
+
+        if unit_movement <= 0 {
+            return Vec::new();
+        }
+
+        let path_result = game
+            .engine
+            .query_path(game.viewing_player, unit_id, hovered);
+
+        match path_result {
+            Some(path) => {
+                let mut tiles = Vec::with_capacity(path.tiles.len());
+                // Skip first tile (unit's current position)
+                for i in 1..path.tiles.len() {
+                    let cost = path.costs[i];
+                    let reachable_this_turn = cost <= unit_movement;
+                    let color = if reachable_this_turn {
+                        [0.3, 0.8, 1.0, 0.3] // light blue = reachable
+                    } else {
+                        [1.0, 0.7, 0.2, 0.25] // orange = beyond this turn
+                    };
+                    tiles.push((path.tiles[i], color));
+                }
+                // Mark the stop point (last reachable tile) with brighter highlight
+                if let Some(stop_idx) = (1..path.tiles.len())
+                    .rev()
+                    .find(|&i| path.costs[i] <= unit_movement)
+                {
+                    if let Some(entry) = tiles.iter_mut().find(|t| t.0 == path.tiles[stop_idx]) {
+                        entry.1 = [0.2, 1.0, 0.4, 0.45]; // bright green = stop point
+                    }
+                }
+                tiles
+            }
+            None => {
+                // No path — mark hovered tile red
+                vec![(hovered, [1.0, 0.2, 0.2, 0.35])]
+            }
+        }
+    }
+
+    fn handle_mouse_click(&mut self, button: winit::event::MouseButton) {
+        let game = match &mut self.game_state {
+            Some(g) => g,
+            None => return,
+        };
+        if game.auto_play {
+            return;
+        }
+
+        let hovered = match game.input.hovered_tile {
+            Some(t) => t,
+            None => return,
+        };
+
+        // Refresh view if needed
+        if game.cached_view.is_none() {
+            game.cached_view = Some(game.engine.player_view(game.viewing_player));
+        }
+        let view = game.cached_view.as_ref().unwrap();
+
+        match button {
+            winit::event::MouseButton::Left => {
+                // Select a friendly unit on the hovered tile
+                let found = view
+                    .known_units
+                    .iter()
+                    .find(|u| u.position == hovered && u.owner == game.viewing_player);
+                game.input.selected_unit = found.map(|u| u.id);
+            }
+            winit::event::MouseButton::Right => {
+                // Move or attack with selected unit
+                self.handle_right_click(hovered);
+            }
+            _ => {}
+        }
+    }
+
+    fn handle_right_click(&mut self, target: TileCoord) {
+        let game = match &mut self.game_state {
+            Some(g) => g,
+            None => return,
+        };
+
+        let unit_id = match game.input.selected_unit {
+            Some(uid) => uid,
+            None => return,
+        };
+
+        // Check if current player's turn
+        if game.engine.current_player() != game.viewing_player {
+            return;
+        }
+
+        // Determine if there's an adjacent enemy to attack
+        if game.cached_view.is_none() {
+            game.cached_view = Some(game.engine.player_view(game.viewing_player));
+        }
+        let view = game.cached_view.as_ref().unwrap();
+
+        // Find the selected unit's position
+        let unit_pos = match view
+            .known_units
+            .iter()
+            .find(|u| u.id == unit_id)
+            .map(|u| u.position)
+        {
+            Some(p) => p,
+            None => {
+                game.input.selected_unit = None;
+                return;
+            }
+        };
+
+        // Check if target tile has an adjacent enemy unit (for attack)
+        let enemy_on_target = view
+            .known_units
+            .iter()
+            .find(|u| u.position == target && u.owner != game.viewing_player);
+
+        let adjacent = is_adjacent(unit_pos, target, view.map_width, view.wrap_x);
+
+        let cmd = if let Some(enemy) = enemy_on_target {
+            if adjacent {
+                Command::AttackUnit {
+                    attacker: unit_id,
+                    defender: enemy.id,
+                }
+            } else {
+                // Not adjacent — move toward the enemy instead
+                Command::MoveUnit {
+                    unit_id,
+                    destination: target,
+                }
+            }
+        } else {
+            Command::MoveUnit {
+                unit_id,
+                destination: target,
+            }
+        };
+
+        let result = game.engine.submit_command(game.viewing_player, cmd);
+        game.cached_view = None;
+
+        // Process events into animations
+        for event in &result.events {
+            match event {
+                Event::UnitMoved {
+                    unit_id, from, to, ..
+                } => {
+                    game.animations.start_move(*unit_id, *from, *to);
+                }
+                Event::CombatStarted { tile, .. } => {
+                    game.animations.start_combat_flash(*tile);
+                }
+                Event::UnitDestroyed {
+                    unit_id: uid, at, ..
+                } => {
+                    game.animations.start_combat_flash(*at);
+                    // If our selected unit was destroyed, deselect
+                    if *uid == unit_id {
+                        game.input.selected_unit = None;
+                    }
+                }
+                Event::MoveInterrupted { unit_id: _, at, .. } => {
+                    game.animations.start_combat_flash(*at);
+                }
+                _ => {}
+            }
+        }
+
+        // If there were errors, flash the target tile red
+        if !result.errors.is_empty() {
+            game.animations.start_combat_flash(target);
+        }
+
+        // Auto-cycle: if unit's movement is exhausted, select next moveable unit
+        if let Some(uid) = game.input.selected_unit {
+            let view = game.engine.player_view(game.viewing_player);
+            let unit_still_moveable = view
+                .known_units
+                .iter()
+                .find(|u| u.id == uid)
+                .map(|u| u.movement > 0)
+                .unwrap_or(false);
+
+            if !unit_still_moveable {
+                // Find next moveable unit
+                let next = view
+                    .known_units
+                    .iter()
+                    .find(|u| u.owner == game.viewing_player && u.movement > 0 && u.id != uid);
+                if let Some(next_unit) = next {
+                    game.input.selected_unit = Some(next_unit.id);
+                    game.camera.center_on(next_unit.position);
+                } else {
+                    game.input.selected_unit = None;
+                }
+            }
+            game.cached_view = Some(view);
+        }
+    }
+
     fn handle_key(&mut self, key: KeyCode) {
         match key {
             KeyCode::Escape => {
-                // handled in window_event via event_loop.exit()
-                // but we can't access event_loop here, so just ignore
+                if let Some(game) = &mut self.game_state {
+                    game.input.selected_unit = None;
+                }
             }
             KeyCode::Space => {
                 if let Some(game) = &mut self.game_state {
                     game.paused = !game.paused;
                 }
             }
-            KeyCode::ArrowLeft | KeyCode::KeyA => {
-                if let Some(game) = &mut self.game_state {
-                    game.camera.pan(50.0, 0.0);
-                }
+            KeyCode::Enter | KeyCode::NumpadEnter => {
+                self.handle_end_turn();
             }
-            KeyCode::ArrowRight | KeyCode::KeyD => {
-                if let Some(game) = &mut self.game_state {
-                    game.camera.pan(-50.0, 0.0);
-                }
+            KeyCode::KeyF => {
+                // Found city with selected settler
+                self.handle_found_city();
             }
-            KeyCode::ArrowUp | KeyCode::KeyW => {
-                if let Some(game) = &mut self.game_state {
-                    game.camera.pan(0.0, 50.0);
-                }
-            }
-            KeyCode::ArrowDown | KeyCode::KeyS => {
-                if let Some(game) = &mut self.game_state {
-                    game.camera.pan(0.0, -50.0);
-                }
+            KeyCode::KeyX => {
+                // Fortify selected unit
+                self.handle_fortify();
             }
             KeyCode::Equal | KeyCode::NumpadAdd => {
                 if let Some(game) = &mut self.game_state {
@@ -541,6 +852,235 @@ impl DesktopApp {
             }
             _ => {}
         }
+    }
+
+    fn handle_found_city(&mut self) {
+        let game = match &mut self.game_state {
+            Some(g) => g,
+            None => return,
+        };
+        if game.auto_play || game.game_over {
+            return;
+        }
+        let unit_id = match game.input.selected_unit {
+            Some(uid) => uid,
+            None => return,
+        };
+        if game.engine.current_player() != game.viewing_player {
+            return;
+        }
+
+        // Check if FoundCity is available for this unit
+        let available = game.engine.available_commands(game.viewing_player);
+        let can_found = available
+            .iter()
+            .any(|cmd| matches!(cmd, oc3_core::protocol::AvailableCommand::FoundCity { unit_id: uid } if *uid == unit_id));
+        if !can_found {
+            return;
+        }
+
+        let result = game.engine.submit_command(
+            game.viewing_player,
+            Command::FoundCity {
+                settler_id: unit_id,
+                name: String::new(), // engine will assign a name
+            },
+        );
+        game.cached_view = None;
+        game.input.selected_unit = None;
+
+        // Select next moveable unit
+        if result.errors.is_empty() {
+            Self::select_first_moveable_unit(game);
+        }
+    }
+
+    fn handle_fortify(&mut self) {
+        let game = match &mut self.game_state {
+            Some(g) => g,
+            None => return,
+        };
+        if game.auto_play || game.game_over {
+            return;
+        }
+        let unit_id = match game.input.selected_unit {
+            Some(uid) => uid,
+            None => return,
+        };
+        if game.engine.current_player() != game.viewing_player {
+            return;
+        }
+
+        game.engine
+            .submit_command(game.viewing_player, Command::FortifyUnit { unit_id });
+        game.cached_view = None;
+
+        // Select next moveable unit
+        let view = game.engine.player_view(game.viewing_player);
+        let next = view
+            .known_units
+            .iter()
+            .find(|u| u.owner == game.viewing_player && u.movement > 0 && u.id != unit_id);
+        if let Some(next_unit) = next {
+            game.input.selected_unit = Some(next_unit.id);
+            game.camera.center_on(next_unit.position);
+        } else {
+            game.input.selected_unit = None;
+        }
+        game.cached_view = Some(view);
+    }
+
+    fn handle_end_turn(&mut self) {
+        let game = match &mut self.game_state {
+            Some(g) => g,
+            None => return,
+        };
+        if game.auto_play || game.game_over {
+            return;
+        }
+        if game.engine.current_player() != game.viewing_player {
+            return;
+        }
+
+        // Auto-set production for idle cities (production gap stopgap)
+        Self::auto_set_production(game);
+
+        // Submit EndTurn for the human player
+        game.input.selected_unit = None;
+        let result = game
+            .engine
+            .submit_command(game.viewing_player, Command::EndTurn);
+        game.cached_view = None;
+
+        if !result.errors.is_empty() {
+            // EndTurn still failed — shouldn't happen after auto-set, but just in case
+            return;
+        }
+
+        // Process AI turns until it's the human's turn again (or game over)
+        Self::process_ai_turns(game);
+
+        // Auto-select first moveable unit
+        Self::select_first_moveable_unit(game);
+    }
+
+    /// Run all AI player turns until it's the human player's turn again.
+    fn process_ai_turns(game: &mut GameState) {
+        let human = game.viewing_player;
+        let mut safety = 0;
+        let max_iterations = 5000; // prevent infinite loop
+
+        while game.engine.current_player() != human && !game.game_over && safety < max_iterations {
+            safety += 1;
+
+            if game.engine.is_game_over().is_some() {
+                game.game_over = true;
+                break;
+            }
+
+            let current = game.engine.current_player();
+            if !game.engine.is_player_alive(current) {
+                game.engine.submit_command(current, Command::EndTurn);
+                continue;
+            }
+
+            let view = game.engine.player_view(current);
+            let available = game.engine.available_commands(current);
+            let agent_idx = current.0 as usize;
+            let cmd = game.agents[agent_idx].decide(&view, &available);
+            let is_end_turn = matches!(cmd, Command::EndTurn);
+
+            let result = game.engine.submit_command(current, cmd);
+
+            // Queue animations for events visible to the human player
+            let human_view = game.engine.player_view(human);
+            for event in &result.events {
+                match event {
+                    Event::UnitMoved {
+                        unit_id, from, to, ..
+                    } => {
+                        // Only animate if human can see either the from or to tile
+                        let visible = human_view.visible_tiles.iter().any(|t| {
+                            (t.coord == *from || t.coord == *to)
+                                && t.visibility == Visibility::Visible
+                        });
+                        if visible {
+                            game.animations.start_move(*unit_id, *from, *to);
+                        }
+                    }
+                    Event::CombatStarted { tile, .. } => {
+                        let visible = human_view
+                            .visible_tiles
+                            .iter()
+                            .any(|t| t.coord == *tile && t.visibility == Visibility::Visible);
+                        if visible {
+                            game.animations.start_combat_flash(*tile);
+                        }
+                    }
+                    Event::UnitDestroyed { at, .. } => {
+                        let visible = human_view
+                            .visible_tiles
+                            .iter()
+                            .any(|t| t.coord == *at && t.visibility == Visibility::Visible);
+                        if visible {
+                            game.animations.start_combat_flash(*at);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+
+            if game.engine.is_game_over().is_some() {
+                game.game_over = true;
+                break;
+            }
+
+            if !is_end_turn {
+                continue;
+            }
+        }
+
+        game.cached_view = None;
+    }
+
+    /// Auto-set production for idle cities (production gap stopgap).
+    /// Picks the first non-wealth unit option (usually warrior).
+    fn auto_set_production(game: &mut GameState) {
+        let available = game.engine.available_commands(game.viewing_player);
+        for cmd in &available {
+            if let oc3_core::protocol::AvailableCommand::SetProduction { city_id, options } = cmd {
+                // Pick the first unit option (skip Wealth)
+                let item = options
+                    .iter()
+                    .find(|o| !matches!(o.item, oc3_core::city::ProductionItem::Wealth))
+                    .or(options.first());
+                if let Some(opt) = item {
+                    game.engine.submit_command(
+                        game.viewing_player,
+                        Command::SetProduction {
+                            city_id: *city_id,
+                            item: opt.item.clone(),
+                        },
+                    );
+                }
+            }
+        }
+    }
+
+    /// Select the first unit belonging to the human player that still has movement.
+    fn select_first_moveable_unit(game: &mut GameState) {
+        let view = game.engine.player_view(game.viewing_player);
+        let next = view
+            .known_units
+            .iter()
+            .find(|u| u.owner == game.viewing_player && u.movement > 0);
+        if let Some(unit) = next {
+            game.input.selected_unit = Some(unit.id);
+            game.camera.center_on(unit.position);
+        } else {
+            game.input.selected_unit = None;
+        }
+        game.cached_view = Some(view);
     }
 
     fn update_and_render(&mut self) {
@@ -563,11 +1103,45 @@ impl DesktopApp {
             game.fps_timer = 0.0;
         }
 
-        // AI step timer
-        game.ai_timer += dt;
-        if game.ai_timer >= AI_STEP_INTERVAL {
-            game.ai_timer -= AI_STEP_INTERVAL;
-            Self::step_ai(game);
+        // Smooth camera pan from held keys
+        {
+            let pan_speed = 15.0; // tiles per second
+            let mut dx = 0.0f32;
+            let mut dy = 0.0f32;
+            if game.input.keys_held.contains(&KeyCode::ArrowLeft)
+                || game.input.keys_held.contains(&KeyCode::KeyA)
+            {
+                dx -= pan_speed * dt;
+            }
+            if game.input.keys_held.contains(&KeyCode::ArrowRight)
+                || game.input.keys_held.contains(&KeyCode::KeyD)
+            {
+                dx += pan_speed * dt;
+            }
+            if game.input.keys_held.contains(&KeyCode::ArrowUp)
+                || game.input.keys_held.contains(&KeyCode::KeyW)
+            {
+                dy -= pan_speed * dt;
+            }
+            if game.input.keys_held.contains(&KeyCode::ArrowDown)
+                || game.input.keys_held.contains(&KeyCode::KeyS)
+            {
+                dy += pan_speed * dt;
+            }
+            if dx != 0.0 || dy != 0.0 {
+                // pan() takes pixel deltas, so convert tile offset to pixels
+                game.camera
+                    .pan(-dx * game.camera.zoom, -dy * game.camera.zoom);
+            }
+        }
+
+        // AI step timer — only auto-step when in auto_play mode
+        if game.auto_play {
+            game.ai_timer += dt;
+            if game.ai_timer >= AI_STEP_INTERVAL {
+                game.ai_timer -= AI_STEP_INTERVAL;
+                Self::step_ai(game);
+            }
         }
 
         // Update animations
@@ -578,16 +1152,43 @@ impl DesktopApp {
             game.cached_view = Some(game.engine.player_view(game.viewing_player));
         }
 
-        // Build instance data from game state (no &mut self needed)
+        // Compute path preview (needs &mut engine for pathfinding)
+        let path_tiles = if !game.auto_play {
+            Self::compute_path_preview(game)
+        } else {
+            Vec::new()
+        };
+
+        // Build instance data from game state
         let flash_tiles = game.animations.combat_flash_tiles();
         let view = game.cached_view.as_ref().unwrap();
         let wrap_offsets = game.camera.wrap_offsets();
-        let tile_instances =
-            apply_wrap_tile(&build_tile_instances(view, &flash_tiles), &wrap_offsets);
-        let unit_instances = apply_wrap_unit(
-            &build_unit_instances(view, &game.animations),
+
+        // Compute selection pulse (sine wave 0.2..0.5 over ~1 second)
+        let pulse_time = game.frame_count as f32 * 0.016; // ~60fps approximation
+        let selection_pulse = 0.35 + 0.15 * (pulse_time * 4.0).sin();
+
+        // Find selected unit's tile
+        let selected_tile = game.input.selected_unit.and_then(|uid| {
+            view.known_units
+                .iter()
+                .find(|u| u.id == uid)
+                .map(|u| u.position)
+        });
+
+        let overlays = TileOverlays {
+            hovered_tile: game.input.hovered_tile,
+            selected_tile,
+            selection_pulse,
+            path_tiles,
+        };
+
+        let tile_instances = apply_wrap_tile(
+            &build_tile_instances(view, &flash_tiles, &overlays),
             &wrap_offsets,
         );
+        let unit_instances =
+            apply_wrap_unit(&build_unit_instances(view, &game.animations), &wrap_offsets);
         let city_instances = apply_wrap_city(&build_city_instances(view), &wrap_offsets);
 
         // Extract values we need for text/title before borrowing render_state
@@ -602,6 +1203,23 @@ impl DesktopApp {
         let camera_center_y = game.camera.center_y;
         let camera_zoom = game.camera.zoom;
         let gold = view.gold;
+        let map_width_f = view.map_width as f32;
+        let map_height_f = view.map_height as f32;
+
+        // Selected unit info for HUD
+        let selected_unit_info: Option<String> = game.input.selected_unit.and_then(|uid| {
+            view.known_units.iter().find(|u| u.id == uid).map(|u| {
+                format!(
+                    "{} | HP: {}/{} | Move: {}/{}",
+                    u.unit_type_name,
+                    u.hp,
+                    u.max_hp,
+                    u.movement / 3,
+                    u.max_movement / 3,
+                )
+            })
+        });
+        let auto_play = game.auto_play;
 
         // Collect city info for text overlay (duplicated at wrap offsets)
         let city_info: Vec<(f32, f32, i32)> = view
@@ -635,6 +1253,29 @@ impl DesktopApp {
         rs.renderer.upload_units(&unit_instances);
         rs.renderer.upload_cities(&city_instances);
 
+        // Minimap: build simplified tile instances and camera
+        let minimap_w = 200.0f32;
+        let minimap_h = 125.0f32;
+        let minimap_margin = 10.0;
+        let minimap_x = rs.renderer.config.width as f32 - minimap_w - minimap_margin;
+        let minimap_y = rs.renderer.config.height as f32 - minimap_h - minimap_margin;
+        let minimap_rect = [minimap_x, minimap_y, minimap_w, minimap_h];
+
+        let minimap_tile_instances = build_minimap_tiles(view);
+        rs.renderer.upload_minimap_tiles(&minimap_tile_instances);
+
+        // Minimap camera: center on the full map, zoom to fit minimap viewport
+        let minimap_camera = CameraUniform {
+            center: [map_width_f / 2.0, map_height_f / 2.0],
+            zoom: (minimap_w / map_width_f).min(minimap_h / map_height_f),
+            aspect: minimap_w / minimap_h,
+            viewport_w: minimap_w,
+            viewport_h: minimap_h,
+            _pad0: 0.0,
+            _pad1: 0.0,
+        };
+        rs.renderer.update_minimap_camera(&minimap_camera);
+
         // Prepare text overlays
         let width_f = width as f32;
         let height_f = height as f32;
@@ -642,12 +1283,20 @@ impl DesktopApp {
         let hud_text = if game_over {
             let w = winner.map(|p| p.0).unwrap_or(0);
             format!("GAME OVER — Player {} wins!", w)
-        } else {
+        } else if auto_play {
             format!(
                 "Turn {} — Player {} | Gold: {} | Space=Pause  WASD=Pan  +/-=Zoom",
                 turn, viewing_player.0, gold
             )
+        } else {
+            format!(
+                "Turn {} | Gold: {} | LClick=Select RClick=Move/Attack Enter=End F=City X=Fortify",
+                turn, gold
+            )
         };
+
+        // Unit info HUD (bottom-left)
+        let unit_hud_text = selected_unit_info.unwrap_or_default();
 
         {
             let ts = &mut rs.text_state;
@@ -663,20 +1312,48 @@ impl DesktopApp {
             );
             hud_buffer.shape_until_scroll(&mut ts.font_system, false);
 
-            let mut all_text_areas = vec![TextArea {
-                buffer: &hud_buffer,
-                left: 10.0,
-                top: 5.0,
-                scale: 1.0,
-                bounds: TextBounds {
-                    left: 0,
-                    top: 0,
-                    right: width_f as i32,
-                    bottom: height_f as i32,
+            // Unit info HUD (bottom-left)
+            let mut unit_buffer = TextBuffer::new(&mut ts.font_system, Metrics::new(16.0, 20.0));
+            unit_buffer.set_size(&mut ts.font_system, Some(width_f - 20.0), Some(24.0));
+            unit_buffer.set_text(
+                &mut ts.font_system,
+                &unit_hud_text,
+                &Attrs::new().family(Family::Monospace),
+                Shaping::Basic,
+                None,
+            );
+            unit_buffer.shape_until_scroll(&mut ts.font_system, false);
+
+            let mut all_text_areas = vec![
+                TextArea {
+                    buffer: &hud_buffer,
+                    left: 10.0,
+                    top: 5.0,
+                    scale: 1.0,
+                    bounds: TextBounds {
+                        left: 0,
+                        top: 0,
+                        right: width_f as i32,
+                        bottom: height_f as i32,
+                    },
+                    default_color: TextColor::rgb(240, 240, 240),
+                    custom_glyphs: &[],
                 },
-                default_color: TextColor::rgb(240, 240, 240),
-                custom_glyphs: &[],
-            }];
+                TextArea {
+                    buffer: &unit_buffer,
+                    left: 10.0,
+                    top: height_f - 28.0,
+                    scale: 1.0,
+                    bounds: TextBounds {
+                        left: 0,
+                        top: 0,
+                        right: width_f as i32,
+                        bottom: height_f as i32,
+                    },
+                    default_color: TextColor::rgb(255, 255, 180),
+                    custom_glyphs: &[],
+                },
+            ];
 
             // City population labels
             let mut city_buffers: Vec<(TextBuffer, f32, f32)> = Vec::new();
@@ -739,7 +1416,10 @@ impl DesktopApp {
             &rs.text_state.atlas,
             &rs.text_state.viewport,
         ));
-        match rs.renderer.render(text_info) {
+        match rs
+            .renderer
+            .render_with_minimap(text_info, Some(minimap_rect))
+        {
             Ok(()) => {}
             Err(wgpu::SurfaceError::Lost) => {
                 let size = rs.renderer.window.inner_size();
@@ -766,6 +1446,84 @@ impl DesktopApp {
             .window
             .set_title(&format!("OpenC3 — {} — {:.0} FPS", status, fps));
     }
+}
+
+/// Build simplified tile instances for the minimap (no borders, no wrapping).
+fn build_minimap_tiles(view: &PlayerView) -> Vec<TileInstance> {
+    let mut instances = Vec::with_capacity(view.visible_tiles.len());
+
+    // Build a set of unit positions and city positions for dots
+    let mut unit_positions: HashMap<(u32, u32), PlayerId> = HashMap::new();
+    for unit in &view.known_units {
+        unit_positions
+            .entry((unit.position.x, unit.position.y))
+            .or_insert(unit.owner);
+    }
+
+    let mut city_positions: HashMap<(u32, u32), PlayerId> = HashMap::new();
+    for city in view.own_cities.iter().chain(view.known_cities.iter()) {
+        city_positions
+            .entry((city.position.x, city.position.y))
+            .or_insert(city.owner);
+    }
+
+    for tile in &view.visible_tiles {
+        let mut color = match tile.visibility {
+            Visibility::Unseen => [0.05, 0.05, 0.08],
+            Visibility::Revealed => {
+                let mut c = terrain_color(tile.terrain);
+                for v in &mut c {
+                    *v *= 0.4;
+                }
+                c
+            }
+            Visibility::Visible => terrain_color(tile.terrain),
+        };
+
+        // Ownership tint
+        if let Some(owner) = tile.owner {
+            if tile.visibility != Visibility::Unseen {
+                color = ownership_tint(color, owner);
+            }
+        }
+
+        // City dot: override with bright player color
+        if let Some(&owner) = city_positions.get(&(tile.coord.x, tile.coord.y)) {
+            let pc = player_color(owner);
+            color = [pc[0] * 0.9 + 0.1, pc[1] * 0.9 + 0.1, pc[2] * 0.9 + 0.1];
+        }
+        // Unit dot: override with player color (cities take priority above)
+        else if let Some(&owner) = unit_positions.get(&(tile.coord.x, tile.coord.y)) {
+            if tile.visibility == Visibility::Visible {
+                color = player_color(owner);
+            }
+        }
+
+        instances.push(TileInstance {
+            position: [tile.coord.x as f32, tile.coord.y as f32],
+            color,
+            visibility: 2.0, // always fully visible on minimap (fog applied via color above)
+            border_color: [0.0; 3],
+            border_mask: 0.0,
+        });
+    }
+
+    instances
+}
+
+/// Check if two tiles are adjacent (including diagonal), handling x-wrapping.
+fn is_adjacent(a: TileCoord, b: TileCoord, map_width: u32, wrap_x: bool) -> bool {
+    let dy = (a.y as i32 - b.y as i32).abs();
+    if dy > 1 {
+        return false;
+    }
+    let dx = (a.x as i32 - b.x as i32).abs();
+    let dx = if wrap_x {
+        dx.min((map_width as i32) - dx)
+    } else {
+        dx
+    };
+    dx <= 1 && (dx + dy) > 0
 }
 
 fn main() {

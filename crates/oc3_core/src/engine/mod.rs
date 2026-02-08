@@ -220,6 +220,29 @@ impl Engine {
         &self.scripts
     }
 
+    /// Queries the pathfinder for a path from a unit to a destination without
+    /// modifying game state. Returns the path result including per-tile costs.
+    pub fn query_path(
+        &mut self,
+        player: PlayerId,
+        unit_id: crate::id::UnitId,
+        destination: crate::types::TileCoord,
+    ) -> Option<crate::pathfinding::PathResult> {
+        use crate::scripting::api_unit::unit_id_to_lua;
+
+        let (from, unit_type_id) = {
+            let world = self.world.borrow();
+            let idx = world.units.get(unit_id)?;
+            if world.units.owner[idx] != player {
+                return None;
+            }
+            (world.units.position[idx], world.units.unit_type[idx])
+        };
+
+        let unit_id_lua = unit_id_to_lua(unit_id);
+        self.find_unit_path(player, unit_id_lua, unit_type_id, from, destination)
+    }
+
     /// Returns the list of available commands for the given player.
     pub fn available_commands(&self, player: PlayerId) -> Vec<AvailableCommand> {
         let mut commands = Vec::new();

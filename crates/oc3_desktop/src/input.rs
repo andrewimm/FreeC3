@@ -1,0 +1,33 @@
+use std::collections::HashSet;
+
+use oc3_core::id::UnitId;
+use oc3_core::types::TileCoord;
+use winit::event::MouseButton;
+use winit::keyboard::KeyCode;
+
+/// Tracks all input state for the desktop client.
+pub struct InputState {
+    /// Currently selected unit (belongs to the human player).
+    pub selected_unit: Option<UnitId>,
+    /// Tile currently under the mouse cursor.
+    pub hovered_tile: Option<TileCoord>,
+    /// Current mouse position in screen pixels.
+    pub mouse_screen_pos: (f32, f32),
+    /// Currently held keyboard keys (for continuous pan).
+    pub keys_held: HashSet<KeyCode>,
+    /// Currently held mouse buttons (for future drag detection).
+    #[allow(dead_code)]
+    pub mouse_buttons_held: HashSet<MouseButton>,
+}
+
+impl InputState {
+    pub fn new() -> Self {
+        InputState {
+            selected_unit: None,
+            hovered_tile: None,
+            mouse_screen_pos: (0.0, 0.0),
+            keys_held: HashSet::new(),
+            mouse_buttons_held: HashSet::new(),
+        }
+    }
+}

@@ -17,6 +17,10 @@ pub struct Renderer {
     pub camera_buffer: wgpu::Buffer,
     pub camera_bind_group: wgpu::BindGroup,
 
+    // Minimap camera (separate uniform for minimap viewport)
+    pub minimap_camera_buffer: wgpu::Buffer,
+    pub minimap_camera_bind_group: wgpu::BindGroup,
+
     // Pipelines
     pub tile_pipeline: wgpu::RenderPipeline,
     pub unit_pipeline: wgpu::RenderPipeline,
@@ -29,6 +33,8 @@ pub struct Renderer {
     pub unit_count: u32,
     pub city_buffer: Option<wgpu::Buffer>,
     pub city_count: u32,
+    pub minimap_tile_buffer: Option<wgpu::Buffer>,
+    pub minimap_tile_count: u32,
 }
 
 impl Renderer {
@@ -117,6 +123,21 @@ impl Renderer {
             label: Some("camera_bind_group"),
         });
 
+        // Minimap camera
+        let minimap_camera_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("minimap_camera_buffer"),
+            contents: bytemuck::cast_slice(&[camera_uniform]),
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+        });
+        let minimap_camera_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            layout: &camera_bind_group_layout,
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: minimap_camera_buffer.as_entire_binding(),
+            }],
+            label: Some("minimap_camera_bind_group"),
+        });
+
         // Create pipelines
         let tile_pipeline = Self::create_pipeline(
             &device,
@@ -154,6 +175,8 @@ impl Renderer {
             window,
             camera_buffer,
             camera_bind_group,
+            minimap_camera_buffer,
+            minimap_camera_bind_group,
             tile_pipeline,
             unit_pipeline,
             city_pipeline,
@@ -163,6 +186,8 @@ impl Renderer {
             unit_count: 0,
             city_buffer: None,
             city_count: 0,
+            minimap_tile_buffer: None,
+            minimap_tile_count: 0,
         }
     }
 
@@ -265,6 +290,29 @@ impl Renderer {
         ));
     }
 
+    pub fn update_minimap_camera(&self, uniform: &CameraUniform) {
+        self.queue.write_buffer(
+            &self.minimap_camera_buffer,
+            0,
+            bytemuck::cast_slice(&[*uniform]),
+        );
+    }
+
+    pub fn upload_minimap_tiles(&mut self, instances: &[TileInstance]) {
+        self.minimap_tile_count = instances.len() as u32;
+        if instances.is_empty() {
+            self.minimap_tile_buffer = None;
+            return;
+        }
+        self.minimap_tile_buffer = Some(self.device.create_buffer_init(
+            &wgpu::util::BufferInitDescriptor {
+                label: Some("minimap_tile_instances"),
+                contents: bytemuck::cast_slice(instances),
+                usage: wgpu::BufferUsages::VERTEX,
+            },
+        ));
+    }
+
     pub fn upload_cities(&mut self, instances: &[CityInstance]) {
         self.city_count = instances.len() as u32;
         if instances.is_empty() {
@@ -280,13 +328,14 @@ impl Renderer {
         ));
     }
 
-    pub fn render(
+    pub fn render_with_minimap(
         &self,
         text_renderer: Option<(
             &glyphon::TextRenderer,
             &glyphon::TextAtlas,
             &glyphon::Viewport,
         )>,
+        minimap_rect: Option<[f32; 4]>, // [x, y, width, height] in pixels
     ) -> Result<(), wgpu::SurfaceError> {
         let output = self.surface.get_current_texture()?;
         let view = output
@@ -344,6 +393,26 @@ impl Renderer {
                 render_pass.set_bind_group(0, &self.camera_bind_group, &[]);
                 render_pass.set_vertex_buffer(0, buf.slice(..));
                 render_pass.draw(0..6, 0..self.unit_count);
+            }
+
+            // Pass 3.5: Minimap
+            if let (Some(ref buf), Some(rect)) = (&self.minimap_tile_buffer, minimap_rect) {
+                render_pass.set_viewport(rect[0], rect[1], rect[2], rect[3], 0.0, 1.0);
+                render_pass.set_pipeline(&self.tile_pipeline);
+                render_pass.set_bind_group(0, &self.minimap_camera_bind_group, &[]);
+                render_pass.set_vertex_buffer(0, buf.slice(..));
+                render_pass.draw(0..6, 0..self.minimap_tile_count);
+                // Reset viewport
+                render_pass.set_viewport(
+                    0.0,
+                    0.0,
+                    self.config.width as f32,
+                    self.config.height as f32,
+                    0.0,
+                    1.0,
+                );
+                // Reset camera bind group for text
+                render_pass.set_bind_group(0, &self.camera_bind_group, &[]);
             }
 
             // Pass 4: Text overlays

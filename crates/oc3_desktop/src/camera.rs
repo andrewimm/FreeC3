@@ -1,3 +1,5 @@
+use oc3_core::types::TileCoord;
+
 /// Camera for 2D tile-based map rendering.
 ///
 /// Coordinates: world space is tile-based (1 unit = 1 tile).
@@ -155,6 +157,48 @@ impl Camera {
         (min_x, min_y, max_x, max_y)
     }
 
+    /// Convert screen pixel coordinates to world (tile) coordinates.
+    pub fn screen_to_world(&self, screen_x: f32, screen_y: f32) -> (f32, f32) {
+        let world_x = (screen_x - self.viewport_width / 2.0) / self.zoom + self.center_x;
+        let world_y = (screen_y - self.viewport_height / 2.0) / self.zoom + self.center_y;
+        (world_x, world_y)
+    }
+
+    /// Convert screen pixel coordinates to a tile coordinate, handling wrapping.
+    pub fn screen_to_tile(
+        &self,
+        screen_x: f32,
+        screen_y: f32,
+        map_width: u32,
+        map_height: u32,
+    ) -> Option<TileCoord> {
+        let (wx, wy) = self.screen_to_world(screen_x, screen_y);
+        let mut tx = wx.floor() as i32;
+        let ty = wy.floor() as i32;
+
+        if ty < 0 || ty >= map_height as i32 {
+            return None;
+        }
+
+        if self.wrap_x {
+            tx = tx.rem_euclid(map_width as i32);
+        } else if tx < 0 || tx >= map_width as i32 {
+            return None;
+        }
+
+        Some(TileCoord {
+            x: tx as u32,
+            y: ty as u32,
+        })
+    }
+
+    /// Center the camera on a specific tile coordinate.
+    pub fn center_on(&mut self, coord: TileCoord) {
+        self.center_x = coord.x as f32 + 0.5;
+        self.center_y = coord.y as f32 + 0.5;
+        self.constrain_position();
+    }
+
     /// Convert to GPU uniform.
     pub fn to_uniform(&self) -> CameraUniform {
         CameraUniform {
@@ -240,5 +284,53 @@ mod tests {
         assert_eq!(u.center[0], cam.center_x);
         assert_eq!(u.center[1], cam.center_y);
         assert_eq!(u.zoom, cam.zoom);
+    }
+
+    #[test]
+    fn test_screen_to_world_center() {
+        let cam = Camera::new(40.0, 25.0, 800.0, 600.0, false);
+        let (wx, wy) = cam.screen_to_world(400.0, 300.0);
+        assert!((wx - cam.center_x).abs() < 0.01);
+        assert!((wy - cam.center_y).abs() < 0.01);
+    }
+
+    #[test]
+    fn test_screen_to_tile_center() {
+        let mut cam = Camera::new(40.0, 25.0, 800.0, 600.0, false);
+        cam.zoom = 40.0;
+        cam.center_x = 20.0;
+        cam.center_y = 12.5;
+        // Screen center should map to tile (20, 12)
+        let tile = cam.screen_to_tile(400.0, 300.0, 40, 25);
+        assert_eq!(tile, Some(TileCoord { x: 20, y: 12 }));
+    }
+
+    #[test]
+    fn test_screen_to_tile_wrapping() {
+        let mut cam = Camera::new(50.0, 32.0, 1280.0, 720.0, true);
+        cam.zoom = 40.0;
+        cam.center_x = 1.0;
+        cam.center_y = 16.0;
+        // Screen left of center should be negative x, which wraps
+        let tile = cam.screen_to_tile(0.0, 360.0, 50, 32);
+        assert!(tile.is_some());
+        assert!(tile.unwrap().x < 50);
+    }
+
+    #[test]
+    fn test_screen_to_tile_out_of_bounds_y() {
+        let cam = Camera::new(40.0, 25.0, 800.0, 600.0, false);
+        // Far above the map
+        let tile = cam.screen_to_tile(400.0, -10000.0, 40, 25);
+        assert!(tile.is_none());
+    }
+
+    #[test]
+    fn test_center_on_tile() {
+        let mut cam = Camera::new(40.0, 25.0, 800.0, 600.0, false);
+        // Use a tile near the center of the map so clamping doesn't interfere
+        cam.center_on(TileCoord { x: 20, y: 12 });
+        assert!((cam.center_x - 20.5).abs() < 0.01);
+        assert!((cam.center_y - 12.5).abs() < 0.01);
     }
 }

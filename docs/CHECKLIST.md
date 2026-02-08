@@ -2418,6 +2418,335 @@ Testing pathfinding thoroughly is critical. These tests use hand-crafted maps wi
 - [x] All Phase 0–7 tests still pass (rendering added no regressions to core)
 - [x] `cargo clippy --workspace -- -D warnings` clean
 
+---
+
+# Phase 8B: Basic Input
+
+**Phase goal:** A human player can play the game through the desktop client using minimal input: left-click to select a unit, right-click to move to a tile, Enter to end turn. No buttons, no menus, no production UI — just enough to move units, attack, and advance turns. The selected unit is visually highlighted. A path preview shows where the unit will go.
+
+**Input scheme:**
+- **Left-click tile**: select unit on that tile (if any belonging to the player). Clicking empty tile or enemy unit deselects.
+- **Right-click tile**: if a friendly unit is selected, issue `MoveUnit` command to that tile. If the tile has an enemy unit adjacent to the selected unit, issue `AttackUnit` instead.
+- **Enter / Return**: end turn.
+- **Arrow keys or WASD**: pan camera.
+- **Scroll wheel**: zoom in/out.
+- **Escape**: deselect current unit.
+
+### 8B.1 — Input state tracking
+- [ ] **Create `oc3_desktop/src/input.rs`**
+  - `InputState` struct:
+    - `selected_unit: Option<UnitId>`
+    - `hovered_tile: Option<TileCoord>` — tile currently under the mouse cursor
+    - `mouse_screen_pos: (f32, f32)` — current mouse position in screen pixels
+    - `keys_held: HashSet<KeyCode>` — currently held keys (for camera pan)
+    - `mouse_buttons_held: HashSet<MouseButton>` — for drag detection (future)
+  - `InputState::new() -> Self`
+  - AC: Struct compiles. All fields initialized to None/empty.
+  - Commit: ___
+
+- [ ] **Add `InputState` to `DesktopApp`**
+  - The `DesktopApp` struct now holds: `engine`, `camera`, `input_state`, `viewing_player`, `auto_play`
+  - When `auto_play` is false, the human controls `viewing_player` (player 0). AI controls other players.
+  - AC: Compiles. App can be launched in either auto-play or human-play mode.
+  - Commit: ___
+
+### 8B.2 — Mouse position tracking and tile hover
+- [ ] **Track mouse position from winit events**
+  - On `WindowEvent::CursorMoved { position }`: update `input_state.mouse_screen_pos`
+  - Convert screen position to world position using `camera.screen_to_world()`. Make sure this works with wrapping
+  - Compute hovered tile: `floor(world_x)` and `floor(world_y)`, clamped to map bounds. Make sure this works with wrapping
+  - Update `input_state.hovered_tile`
+  - AC: Moving the mouse updates `hovered_tile` in real time.
+  - Commit: ___
+
+- [ ] **Render tile hover highlight**
+  - If `hovered_tile` is Some, draw a highlight on that tile:
+    - Render a slightly brighter or white-outlined version of the tile
+    - Simple approach: render a semi-transparent white quad on top of the hovered tile (separate instance, drawn after tiles but before units)
+    - Or: modify the tile instance color for the hovered tile (add a brightness boost)
+  - AC: Moving the mouse over the map highlights the tile under the cursor. Highlight follows the mouse smoothly.
+  - Commit: ___
+
+### 8B.3 — Camera controls
+- [ ] **Wire arrow keys / WASD to camera pan**
+  - On `WindowEvent::KeyboardInput`: update `input_state.keys_held`
+  - Each frame, in the update loop (not event handler):
+    - If `W` or `Up` held: `camera.pan(0, -pan_speed * dt)`
+    - If `S` or `Down` held: `camera.pan(0, pan_speed * dt)`
+    - If `A` or `Left` held: `camera.pan(-pan_speed * dt, 0)`
+    - If `D` or `Right` held: `camera.pan(pan_speed * dt, 0)`
+  - `pan_speed`: 15 tiles per second (tunable)
+  - Pan should respect map bounds: don't allow scrolling far beyond the map edges. Clamp `camera.center` to `(-margin, map_width + margin)` range (small margin so you can see the edge).
+  - AC: Holding arrow keys smoothly scrolls the map. WASD also works. Camera stays within map bounds.
+  - Commit: ___
+
+- [ ] **Wire scroll wheel to camera zoom**
+  - On `WindowEvent::MouseWheel { delta }`:
+    - Scroll up: `camera.zoom_by(1.1, mouse_x, mouse_y)` (zoom in)
+    - Scroll down: `camera.zoom_by(0.9, mouse_x, mouse_y)` (zoom out)
+    - Use the mouse position as the zoom focus point
+  - AC: Scrolling zooms in/out. Zoom targets the cursor position. Tile under cursor stays in place.
+  - Commit: ___
+
+- [ ] **Test camera controls (manual verification)**
+  - Launch the app. Verify:
+    - Arrow keys pan smoothly in all 4 directions
+    - WASD also pans
+    - Scroll wheel zooms in and out
+    - Zoom focuses on cursor position
+    - Camera doesn't scroll off the map
+  - AC: All controls feel responsive and correct.
+  - Commit: ___
+
+### 8B.4 — Unit selection
+- [ ] **Implement left-click to select unit**
+  - On `WindowEvent::MouseButton { button: Left, state: Pressed }`:
+    1. Get `hovered_tile` from input state
+    2. If no hovered tile: do nothing
+    3. Check `PlayerView.known_units` for a unit belonging to `viewing_player` on that tile
+    4. If found: set `input_state.selected_unit = Some(unit_id)`
+    5. If not found (empty tile or enemy unit): set `input_state.selected_unit = None` (deselect)
+  - If multiple friendly units on the same tile: select the first one. (Cycle selection is a future feature.)
+  - AC: Clicking on a friendly unit selects it. Clicking elsewhere deselects.
+  - Commit: ___
+
+- [ ] **Render selection highlight**
+  - If a unit is selected, draw a highlight around it:
+    - A pulsing bright ring around the unit's tile (use a sine wave on time for pulsing brightness)
+    - Or a white/yellow border around the tile
+  - Implementation: render a semi-transparent colored quad on the selected unit's tile, with alpha oscillating between 0.2 and 0.5 over ~1 second
+  - AC: Selected unit has a visible, animated highlight. Deselecting removes it.
+  - Commit: ___
+
+- [ ] **Render selected unit info in HUD**
+  - When a unit is selected, display in the bottom-left corner:
+    - Unit type name (e.g., "Warrior")
+    - HP: `{hp}/{max_hp}`
+    - Movement: `{movement}/{max_movement}` (display as the real value, e.g., "1/1", converting from integer-thirds)
+    - Owner (player name or color swatch)
+  - Use the text rendering from 8A.10
+  - AC: Selecting a unit shows its stats. Deselecting clears the display.
+  - Commit: ___
+
+### 8B.5 — Movement path preview
+- [ ] **Compute and display path preview on hover**
+  - When a unit is selected AND the mouse hovers over a tile:
+    1. Call the engine's pathfinder to compute a path from the selected unit to the hovered tile
+    2. If a path exists: render it as a line or chain of highlighted tiles
+    3. If no path: render the hovered tile in red (unreachable)
+  - Path rendering: draw semi-transparent colored quads on each tile in the path. Color-code by reachability this turn:
+    - Tiles reachable with current movement: light blue/green highlight
+    - Tiles beyond this turn's movement (unit would stop partway): light yellow/orange highlight
+  - The "stop point" (where the unit will actually end up this turn) should have a distinct marker (e.g., a brighter highlight or a small chevron)
+  - AC: Hovering over a tile while a unit is selected shows the path. Path changes as the mouse moves.
+  - Commit: ___
+
+- [ ] **Path preview performance**
+  - Pathfinding is called on every mouse-move-to-new-tile event. This must be fast.
+  - If pathfinding takes > 5ms (noticeable lag), throttle: only recompute path when hovered tile changes, not on every pixel of mouse movement. (The current design already does this via `hovered_tile` tracking.)
+  - If still slow: show path only after a 100ms hover delay, or limit pathfinding to a max distance.
+  - AC: Path preview updates without visible lag on a 40×25 map.
+  - Commit: ___
+
+- [ ] **Expose pathfinding query as a non-mutating method**
+  - The engine needs a method for the UI to query a path without submitting a command:
+    - `Engine::query_path(player, unit_id, destination) -> Option<PathResult>`
+  - This does NOT modify game state. It only computes the path.
+  - Must be callable between commands (during the UI's update loop).
+  - AC: `query_path` returns the same path that `submit_command(MoveUnit)` would follow. Does not modify any state.
+  - Commit: ___
+
+### 8B.6 — Right-click to move or attack
+- [ ] **Implement right-click action dispatch**
+  - On `WindowEvent::MouseButton { button: Right, state: Pressed }`:
+    1. If no unit selected: do nothing
+    2. Get `hovered_tile`
+    3. Determine action:
+      - **If the hovered tile has an enemy unit adjacent to the selected unit**: issue `Command::AttackUnit { attacker: selected_unit, defender: enemy_unit }`
+      - **Otherwise**: issue `Command::MoveUnit { unit_id: selected_unit, destination: hovered_tile }`
+    4. Submit command to engine
+    5. Collect `CommandResult`
+    6. Process events (trigger animations, update view)
+  - AC: Right-clicking a tile with a selected unit moves the unit there. Right-clicking an adjacent enemy attacks.
+  - Commit: ___
+
+- [ ] **Handle command errors gracefully**
+  - If the command returns errors (e.g., `NotEnoughMovement`, `InvalidTarget`):
+    - Don't crash or panic
+    - Briefly flash the target tile red (0.3 seconds) to indicate failure
+    - Optionally: print the error reason in the HUD
+  - AC: Invalid commands show visual feedback, not crashes.
+  - Commit: ___
+
+- [ ] **Process movement events into animations**
+  - When `MoveUnit` is submitted and returns `UnitMoved` events:
+    - Queue each step as a movement animation (lerp from tile to tile)
+    - Animations play sequentially (unit slides through each intermediate tile)
+    - When all animations complete, the unit is at its final position
+  - When `MoveInterrupted` is returned:
+    - Play animations up to the interrupt point
+    - Flash the interrupt tile (e.g., yellow for ZoC, orange for enemy spotted)
+    - Keep the unit selected (player can issue another command)
+  - AC: Moving a unit multiple tiles shows smooth tile-by-tile animation. Interrupts are visible.
+  - Commit: ___
+
+- [ ] **Process combat events into animations**
+  - When `AttackUnit` returns combat events:
+    - Flash the combat tile red
+    - Show HP reduction (HP bars update during/after combat)
+    - If `UnitDestroyed`: briefly flash then fade out the destroyed unit
+    - After combat: if the selected unit survived, keep it selected (it may be on a new tile if it won and advanced)
+    - If the selected unit was destroyed: deselect
+  - AC: Combat is visually clear. Winner/loser obvious.
+  - Commit: ___
+
+### 8B.7 — End turn
+- [ ] **Wire Enter key to end turn**
+  - On `WindowEvent::KeyboardInput { key: Enter, state: Pressed }`:
+    1. Submit `Command::EndTurn` for `viewing_player`
+    2. Deselect current unit
+    3. Process AI turns for all other players (submit AI commands in a loop until it's the human player's turn again)
+    4. Collect all events from AI turns
+    5. Animate any visible events (enemy units moving through visible tiles, combat on visible tiles)
+  - AC: Pressing Enter ends the human player's turn and processes AI turns.
+  - Commit: ___
+
+- [ ] **Batch AI turn processing**
+  - AI turns should process quickly but events on visible tiles should still be animated
+  - Strategy:
+    - Process all AI commands immediately (fast, no delay)
+    - Collect events that involve tiles visible to the human player
+    - Queue those visible events for animation playback
+    - Play them back at a fast rate (e.g., 0.1 seconds per move animation instead of 0.2)
+  - If no AI events are visible: turn transitions instantly
+  - AC: AI turns process quickly. Any visible AI activity (units moving in sight, combat near your cities) is briefly animated.
+  - Commit: ___
+
+- [ ] **Show "waiting" indicator during AI processing**
+  - While AI turns are processing, show a brief "Processing..." text in the HUD
+  - For most games this will flash too fast to read, but on large maps with many AI units it prevents the app from appearing frozen
+  - AC: Text appears during AI processing. Disappears when human turn starts.
+  - Commit: ___
+
+### 8B.8 — Escape to deselect
+- [ ] **Wire Escape key to deselect**
+  - On `WindowEvent::KeyboardInput { key: Escape, state: Pressed }`:
+    - Set `input_state.selected_unit = None`
+    - Clear path preview
+  - AC: Escape deselects the current unit. Selection highlight and path preview disappear.
+  - Commit: ___
+
+### 8B.9 — Turn-start unit cycling
+- [ ] **Auto-select first moveable unit on turn start**
+  - When the human player's turn starts (after AI turns complete):
+    - Find the first unit belonging to the player that has movement > 0
+    - Select it automatically
+    - Center the camera on that unit
+  - AC: At the start of each turn, a unit is pre-selected and the camera jumps to it.
+  - Commit: ___
+
+- [ ] **Cycle to next moveable unit after action**
+  - After a selected unit has used all its movement (movement reaches 0 after moving or attacking):
+    - Automatically deselect it
+    - Find the next unit belonging to the player that still has movement > 0
+    - Select it and center the camera
+  - If no more moveable units: deselect all, display "All units have moved. Press Enter to end turn." in the HUD
+  - AC: After moving a unit, the next moveable unit is auto-selected. When all units are done, the player is prompted to end turn.
+  - Commit: ___
+
+### 8B.10 — Human + AI mixed play
+- [ ] **Implement mixed human/AI player mode**
+  - `DesktopApp` configuration:
+    - `human_players: Vec<PlayerId>` — which players are human-controlled
+    - All other players are AI-controlled
+    - Default: player 0 is human, rest are AI
+  - Turn flow:
+    - If current player is human: wait for input
+    - If current player is AI: process immediately, animate visible events, advance
+  - AC: Human plays against AI opponents. Turn transitions are seamless.
+  - Commit: ___
+
+- [ ] **Block input during non-human turns**
+  - While AI turns are processing or animations are playing:
+    - Ignore left-click, right-click, Enter key (prevent submitting commands during AI turns)
+    - Still allow camera pan/zoom (so the player can look around while waiting)
+  - AC: Player can't accidentally submit commands during AI turns. Camera still works.
+  - Commit: ___
+
+### 8B.11 — Minimap (simple)
+- [ ] **Render a minimap in the corner**
+  - Bottom-right corner, ~200×125 pixels
+  - Draw every tile as a 2×2 pixel (or 1×1) block with terrain color
+  - Fog of war applied (unseen = black, revealed = dim)
+  - Draw a white rectangle showing the current camera viewport
+  - Draw dots for units (player colors) and small squares for cities
+  - AC: Minimap gives an overview of the entire map. Viewport rectangle is visible and moves with camera.
+  - Commit: ___
+
+- [ ] **Minimap click to pan (optional, lower priority)**
+  - Left-clicking on the minimap centers the camera on the clicked world position
+  - AC: Clicking the minimap jumps the camera. If deferred, mark `[DEFERRED]`.
+  - Commit: ___
+
+### 8B.12 — End-to-end playtest
+- [ ] **Play a full game manually**
+  - Launch the desktop app in human-vs-AI mode (1 human, 1 AI) on a 40×25 map
+  - Play through 50+ turns:
+    - Select units, move them around the map
+    - Explore with a warrior
+    - Found a city with a settler (note: no production UI yet — city will auto-produce or need to be set via code/console. See note below.)
+    - Attack enemy units
+    - End turns, watch AI play
+  - Document any issues found in a `PLAYTEST_NOTES.md` file
+  - AC: Game is playable for 50+ turns. All input bindings work. No crashes.
+  - Commit: ___
+
+- [ ] **Handle the production gap**
+  - Phase 8B has no production UI (no way to click a city and set production). Two options:
+    - **Option A**: Auto-produce warriors in cities with no production set (add a fallback in the `on_turn_start_city` hook or engine logic)
+    - **Option B**: Temporarily set production for human players via the AI logic (treat human cities like AI cities for production decisions)
+  - Implement Option A: if a city's `producing` is `None` at turn start, default to producing a warrior. This is a stopgap until a city UI exists.
+  - Document this as a known limitation in `PLAYTEST_NOTES.md`
+  - AC: Human player's cities produce warriors by default. No crashes from null production.
+  - Commit: ___
+
+- [ ] **Document known limitations**
+  - Create `PLAYTEST_NOTES.md` listing:
+    - No production selection UI (cities auto-produce warriors)
+    - No city detail view (population, yields, etc. — only visible in HUD for selected cities)
+    - No tech tree UI
+    - No diplomacy UI
+    - No save/load from the UI (works programmatically)
+    - Right-click attack only works on adjacent units (no ranged attack)
+    - No unit stacking cycle (can only select first unit on a tile)
+  - AC: File exists and is honest about the current state.
+  - Commit: ___
+
+### Phase 8B Exit Criteria
+- [ ] Left-click selects friendly units. Click elsewhere deselects.
+- [ ] Selected unit is highlighted with a pulsing visual indicator
+- [ ] Selected unit info (type, HP, movement) shown in HUD
+- [ ] Right-click on tile moves selected unit there (with pathfinding)
+- [ ] Right-click on adjacent enemy attacks
+- [ ] Path preview shown on hover when a unit is selected
+- [ ] Movement animates tile-by-tile. Interrupts (ZoC, enemy spotted) are visible.
+- [ ] Combat animates with tile flash and HP updates
+- [ ] Enter key ends the turn and processes AI
+- [ ] Escape key deselects
+- [ ] Arrow keys / WASD pan the camera smoothly
+- [ ] Scroll wheel zooms, focusing on cursor position
+- [ ] Camera stays within map bounds
+- [ ] Auto-select first moveable unit at turn start
+- [ ] Cycle to next moveable unit after current unit exhausts movement
+- [ ] AI turns process with visible events briefly animated
+- [ ] Input blocked during AI turns (camera still works)
+- [ ] Minimap shows map overview with viewport indicator
+- [ ] Human player can play 50+ turns against AI without crashes
+- [ ] Cities auto-produce warriors as a stopgap (documented)
+- [ ] All Phase 0–8A tests still pass
+- [ ] `cargo clippy --workspace -- -D warnings` clean
+- [ ] At this point, you have a playable (if minimal) graphical game. Congratulations.
+
 ## Notes for Future Phases
 
 After Phase 8A, the next priorities are:
