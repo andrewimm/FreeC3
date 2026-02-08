@@ -2750,10 +2750,7 @@ Testing pathfinding thoroughly is critical. These tests use hand-crafted maps wi
 ## Notes for Future Phases
 
 After Phase 8B, the next priorities are:
-- **Phase 11**: Allow rest of available actions in UI (found city, fortify, skip turn, etc.)
-- **Phase 12**: Render cities, borders
-- **Phase 13**: City screen (production queue, show worked tiles, etc.)
-- **Phase 14**: Tech tree and research
+- **Phase 9**: Tech tree and research
 
 These phases will be planned in the same checklist format once Phases 0–8 are complete and lessons are incorporated.
 
