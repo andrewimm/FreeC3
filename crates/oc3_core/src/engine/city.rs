@@ -234,10 +234,10 @@ impl Engine {
         // Calculate total yields from worked tiles
         let (center_food, center_shields, center_commerce) =
             self.calculate_tile_yield(city_pos.x, city_pos.y);
-        // City center minimum: {2, 1, 0} or terrain yield, whichever is better
+        // City center minimum: {2, 1, 1} or terrain yield, whichever is better
         let center_food = center_food.max(2);
         let center_shields = center_shields.max(1);
-        let center_commerce = center_commerce.max(0);
+        let center_commerce = center_commerce.max(1);
 
         let mut total_food = center_food;
         let mut total_shields = center_shields;
@@ -750,8 +750,8 @@ impl Engine {
         for tile_pos in &worked_tiles {
             let (food, shields, commerce) = self.calculate_tile_yield(tile_pos.x, tile_pos.y);
             if *tile_pos == city_pos {
-                // City center minimum: {2, 1, 0}
-                result.push((*tile_pos, food.max(2), shields.max(1), commerce.max(0)));
+                // City center minimum: {2, 1, 1}
+                result.push((*tile_pos, food.max(2), shields.max(1), commerce.max(1)));
             } else {
                 result.push((*tile_pos, food, shields, commerce));
             }
