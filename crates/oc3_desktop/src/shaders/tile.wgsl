@@ -1,6 +1,6 @@
 // Tile instanced rendering shader — isometric diamond tiles
 // Renders terrain tiles with fog of war, ownership tint, and grid lines
-// Supports optional texture atlas sampling via atlas_rect
+// Supports optional texture atlas sampling via atlas_rect and overlay_rect
 
 struct CameraUniform {
     center: vec2<f32>,
@@ -25,6 +25,7 @@ struct TileInstance {
     @location(3) border_color: vec3<f32>,
     @location(4) border_mask: f32,     // 4-bit bitmask: N=1, E=2, S=4, W=8
     @location(5) atlas_rect: vec4<f32>, // [u, v, w, h] in atlas UV space; all-zero = color-only
+    @location(6) overlay_rect: vec4<f32>, // second atlas layer; all-zero = none
 };
 
 struct VertexOutput {
@@ -35,6 +36,7 @@ struct VertexOutput {
     @location(3) border_color: vec3<f32>,
     @location(4) border_mask: f32,
     @location(5) atlas_rect: vec4<f32>,
+    @location(6) overlay_rect: vec4<f32>,
 };
 
 // Diamond vertices relative to iso center (width=2, height=1 in iso space)
@@ -88,6 +90,7 @@ fn vs_main(
     out.border_color = instance.border_color;
     out.border_mask = instance.border_mask;
     out.atlas_rect = instance.atlas_rect;
+    out.overlay_rect = instance.overlay_rect;
     return out;
 }
 
@@ -110,6 +113,15 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
         }
     } else {
         color = in.color;
+    }
+
+    // Overlay layer (e.g. hills): blend on top if present
+    if in.overlay_rect.z > 0.0 {
+        let overlay_uv = in.overlay_rect.xy + in.local_uv * in.overlay_rect.zw;
+        let overlay = textureSample(terrain_texture, terrain_sampler, overlay_uv);
+        if overlay.a > 0.5 {
+            color = overlay.rgb;
+        }
     }
 
     // Revealed tiles: dim to 40% brightness

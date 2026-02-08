@@ -351,18 +351,45 @@ fn build_tile_instances(
         );
         let border_color = tile.owner.map(player_color).unwrap_or([0.0; 3]);
 
+        // For hills: render grassland base + hill overlay
+        let (atlas_rect, overlay_rect) = if tile.terrain == Terrain::Hill {
+            let base = terrain_atlas.get_rect(Terrain::Grassland, [
+                neighbor_terrain(tile.coord, 0, -1, Terrain::Grassland),
+                neighbor_terrain(tile.coord, -1, 0, Terrain::Grassland),
+                neighbor_terrain(tile.coord, 1, 0, Terrain::Grassland),
+                neighbor_terrain(tile.coord, 0, 1, Terrain::Grassland),
+            ]);
+            let is_elevated = |dx: i32, dy: i32| -> bool {
+                let t = neighbor_terrain(tile.coord, dx, dy, tile.terrain);
+                matches!(t, Terrain::Hill | Terrain::Mountain)
+            };
+            // Diagonal neighbors: [NW, NE, SE, SW]
+            let diag = [
+                is_elevated(-1, -1),
+                is_elevated(1, -1),
+                is_elevated(1, 1),
+                is_elevated(-1, 1),
+            ];
+            let overlay = terrain_atlas.get_hill_rect(diag);
+            (base, overlay)
+        } else {
+            let base = terrain_atlas.get_rect(tile.terrain, [
+                neighbor_terrain(tile.coord, 0, -1, tile.terrain),
+                neighbor_terrain(tile.coord, -1, 0, tile.terrain),
+                neighbor_terrain(tile.coord, 1, 0, tile.terrain),
+                neighbor_terrain(tile.coord, 0, 1, tile.terrain),
+            ]);
+            (base, [0.0; 4])
+        };
+
         instances.push(TileInstance {
             position: [tile.coord.x as f32, tile.coord.y as f32],
             color,
             visibility,
             border_color,
             border_mask: border_mask as f32,
-            atlas_rect: terrain_atlas.get_rect(tile.terrain, [
-                neighbor_terrain(tile.coord, 0, -1, tile.terrain),
-                neighbor_terrain(tile.coord, -1, 0, tile.terrain),
-                neighbor_terrain(tile.coord, 1, 0, tile.terrain),
-                neighbor_terrain(tile.coord, 0, 1, tile.terrain),
-            ]),
+            atlas_rect,
+            overlay_rect,
         });
     }
 
@@ -2730,6 +2757,7 @@ impl DesktopApp {
                 border_color: [0.0; 3],
                 border_mask: 0.0,
                 atlas_rect: [0.0; 4],
+                overlay_rect: [0.0; 4],
             });
         }
 
@@ -3125,6 +3153,7 @@ fn build_minimap_tiles(view: &PlayerView) -> Vec<TileInstance> {
             border_color: [0.0; 3],
             border_mask: 0.0,
             atlas_rect: [0.0; 4],
+            overlay_rect: [0.0; 4],
         });
     }
 

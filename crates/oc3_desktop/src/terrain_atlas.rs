@@ -50,11 +50,20 @@ fn terrain_file_configs() -> Vec<TerrainFileConfig> {
     ]
 }
 
+/// Metadata for a loaded overlay file (e.g. hills) within the atlas.
+struct OverlayFile {
+    tile_w: u32,
+    tile_h: u32,
+    grid_cols: u32,
+    y_offset: u32, // pixel offset in the vertical atlas
+}
+
 /// Holds a GPU texture atlas of terrain tiles and per-file metadata for variant lookup.
 pub struct TerrainAtlas {
     pub bind_group_layout: wgpu::BindGroupLayout,
     pub bind_group: wgpu::BindGroup,
     files: Vec<LoadedFile>,
+    hill: Option<OverlayFile>,
     atlas_w: u32,
     atlas_h: u32,
 }
@@ -68,6 +77,7 @@ impl TerrainAtlas {
             bind_group_layout,
             bind_group,
             files: Vec::new(),
+            hill: None,
             atlas_w: 1,
             atlas_h: 1,
         }
@@ -127,6 +137,32 @@ impl TerrainAtlas {
             return Self::fallback(device, queue);
         }
 
+        // Load hill overlay (xhills.pcx) — 4×4 grid
+        struct RawOverlay {
+            width: u32,
+            height: u32,
+            data: Vec<u8>,
+        }
+        let mut hill_raw: Option<RawOverlay> = None;
+        let hills_path = terrain_art_dir.join("xhills.pcx");
+        match std::fs::read(&hills_path) {
+            Ok(file_data) => match oc3_pcx::read_pcx(&file_data) {
+                Ok(image) => {
+                    hill_raw = Some(RawOverlay {
+                        width: image.width as u32,
+                        height: image.height as u32,
+                        data: image.data,
+                    });
+                }
+                Err(e) => {
+                    log::warn!("Failed to decode xhills.pcx: {}", e);
+                }
+            },
+            Err(e) => {
+                log::warn!("Failed to read xhills.pcx: {}", e);
+            }
+        }
+
         // All PCX files should have the same width; use the first as canonical
         let atlas_w = raw_files[0].width;
         let mut atlas_h: u32 = 0;
@@ -144,11 +180,22 @@ impl TerrainAtlas {
             atlas_h += raw.height;
         }
 
+        // Add hill overlay to atlas height
+        let hill = hill_raw.as_ref().map(|h| {
+            let ov = OverlayFile {
+                tile_w: h.width / 4,
+                tile_h: h.height / 4,
+                grid_cols: 4,
+                y_offset: atlas_h,
+            };
+            atlas_h += h.height;
+            ov
+        });
+
         // Build vertical atlas: stack all PCX images top to bottom
         let mut atlas_data = vec![0u8; (atlas_w * atlas_h * 4) as usize];
         let mut y_cursor: u32 = 0;
         for raw in &raw_files {
-            // If this file's width matches atlas width, copy row by row
             let copy_w = raw.width.min(atlas_w);
             for row in 0..raw.height {
                 let src_start = (row * raw.width * 4) as usize;
@@ -163,11 +210,27 @@ impl TerrainAtlas {
             y_cursor += raw.height;
         }
 
+        // Append hill overlay image
+        if let Some(h) = &hill_raw {
+            let copy_w = h.width.min(atlas_w);
+            for row in 0..h.height {
+                let src_start = (row * h.width * 4) as usize;
+                let src_end = src_start + (copy_w * 4) as usize;
+                let dst_start = ((y_cursor + row) * atlas_w * 4) as usize;
+                let dst_end = dst_start + (copy_w * 4) as usize;
+                if src_end <= h.data.len() && dst_end <= atlas_data.len() {
+                    atlas_data[dst_start..dst_end]
+                        .copy_from_slice(&h.data[src_start..src_end]);
+                }
+            }
+        }
+
         log::info!(
-            "Built terrain atlas: {}x{} with {} PCX file(s)",
+            "Built terrain atlas: {}x{} with {} terrain + {} overlay PCX file(s)",
             atlas_w,
             atlas_h,
-            files.len()
+            files.len(),
+            if hill.is_some() { 1 } else { 0 },
         );
 
         let (bind_group_layout, bind_group) =
@@ -177,6 +240,7 @@ impl TerrainAtlas {
             bind_group_layout,
             bind_group,
             files,
+            hill,
             atlas_w,
             atlas_h,
         }
@@ -263,6 +327,39 @@ impl TerrainAtlas {
         }
 
         best
+    }
+
+    /// Returns atlas UV rect for a hill overlay tile given 4 diagonal neighbors.
+    ///
+    /// `diag_elevated` = [NW, NE, SE, SW] — true if that diagonal neighbor is
+    /// a Hill or Mountain.
+    ///
+    /// The xhills.pcx is a 4×4 grid indexed by a 4-bit bitmask:
+    ///   NW=1, NE=2, SE=4, SW=8
+    ///   col = mask % 4,  row = mask / 4
+    pub fn get_hill_rect(&self, diag_elevated: [bool; 4]) -> [f32; 4] {
+        let hill = match &self.hill {
+            Some(h) => h,
+            None => return [0.0; 4],
+        };
+
+        let mask = diag_elevated[0] as u32       // NW = 1
+            | (diag_elevated[1] as u32) << 1     // NE = 2
+            | (diag_elevated[2] as u32) << 2     // SE = 4
+            | (diag_elevated[3] as u32) << 3;    // SW = 8
+
+        let col = mask % hill.grid_cols;
+        let row = mask / hill.grid_cols;
+
+        let px_x = col * hill.tile_w;
+        let px_y = hill.y_offset + row * hill.tile_h;
+
+        [
+            px_x as f32 / self.atlas_w as f32,
+            px_y as f32 / self.atlas_h as f32,
+            hill.tile_w as f32 / self.atlas_w as f32,
+            hill.tile_h as f32 / self.atlas_h as f32,
+        ]
     }
 }
 
