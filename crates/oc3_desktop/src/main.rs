@@ -24,17 +24,22 @@ use oc3_core::world::WorldConfig;
 
 mod animation;
 mod camera;
+mod city_view;
 mod colors;
 mod input;
 mod instances;
+mod menu;
 mod renderer;
+mod screen;
 
 use animation::AnimationState;
 use camera::{Camera, CameraUniform};
+use city_view::CityViewData;
 use colors::{ownership_tint, player_color, road_tint, terrain_color};
 use input::InputState;
 use instances::{CityInstance, TileInstance, UnitInstance};
 use renderer::Renderer;
+use screen::UIScreen;
 
 const MAP_WIDTH: u32 = 50;
 const MAP_HEIGHT: u32 = 32;
@@ -74,6 +79,12 @@ struct GameState {
     /// When true, all players are AI-controlled (spectator mode).
     /// When false, player 0 is human-controlled.
     auto_play: bool,
+    /// Which UI screen/mode is currently active.
+    active_screen: UIScreen,
+    /// Set to true to close the application from a menu action.
+    exit_requested: bool,
+    /// Data for the city view screen, populated on entry.
+    city_view_data: Option<CityViewData>,
 }
 
 struct DesktopApp {
@@ -142,6 +153,9 @@ impl DesktopApp {
             current_fps: 0.0,
             paused: false,
             auto_play,
+            active_screen: UIScreen::Overworld,
+            exit_requested: false,
+            city_view_data: None,
         });
 
         // On game start in human mode, select first moveable unit and center camera
@@ -517,10 +531,18 @@ impl ApplicationHandler for DesktopApp {
             WindowEvent::KeyboardInput { event, .. } => {
                 if let PhysicalKey::Code(key) = event.physical_key {
                     if let Some(game) = &mut self.game_state {
-                        if event.state.is_pressed() {
-                            game.input.keys_held.insert(key);
+                        // Only track held keys for camera pan in Overworld
+                        if matches!(game.active_screen, UIScreen::Overworld) {
+                            if event.state.is_pressed() {
+                                game.input.keys_held.insert(key);
+                            } else {
+                                game.input.keys_held.remove(&key);
+                            }
                         } else {
-                            game.input.keys_held.remove(&key);
+                            // Release tracking still works so keys don't stick
+                            if !event.state.is_pressed() {
+                                game.input.keys_held.remove(&key);
+                            }
                         }
                     }
                     if event.state.is_pressed() && !event.repeat {
@@ -538,16 +560,23 @@ impl ApplicationHandler for DesktopApp {
                     let sx = position.x as f32;
                     let sy = position.y as f32;
                     game.input.mouse_screen_pos = (sx, sy);
-                    let (mw, mh) = game
-                        .cached_view
-                        .as_ref()
-                        .map(|v| (v.map_width, v.map_height))
-                        .unwrap_or((MAP_WIDTH, MAP_HEIGHT));
-                    game.input.hovered_tile = game.camera.screen_to_tile(sx, sy, mw, mh);
+                    // Only update hovered tile in overworld
+                    if matches!(game.active_screen, UIScreen::Overworld) {
+                        let (mw, mh) = game
+                            .cached_view
+                            .as_ref()
+                            .map(|v| (v.map_width, v.map_height))
+                            .unwrap_or((MAP_WIDTH, MAP_HEIGHT));
+                        game.input.hovered_tile = game.camera.screen_to_tile(sx, sy, mw, mh);
+                    }
                 }
             }
             WindowEvent::MouseWheel { delta, .. } => {
                 if let Some(game) = &mut self.game_state {
+                    // Only zoom in overworld
+                    if !matches!(game.active_screen, UIScreen::Overworld) {
+                        return;
+                    }
                     let (sx, sy) = game.input.mouse_screen_pos;
                     let factor = match delta {
                         winit::event::MouseScrollDelta::LineDelta(_, y) => {
@@ -565,11 +594,9 @@ impl ApplicationHandler for DesktopApp {
                             }
                         }
                     };
-                    // Zoom toward cursor position
                     let (wx_before, wy_before) = game.camera.screen_to_world(sx, sy);
                     game.camera.zoom_by(factor, 0.0, 0.0);
                     let (wx_after, wy_after) = game.camera.screen_to_world(sx, sy);
-                    // Adjust center so the world point under cursor stays fixed
                     game.camera.center_x += wx_before - wx_after;
                     game.camera.center_y += wy_before - wy_after;
                 }
@@ -581,7 +608,13 @@ impl ApplicationHandler for DesktopApp {
         }
     }
 
-    fn about_to_wait(&mut self, _event_loop: &ActiveEventLoop) {
+    fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        if let Some(game) = &self.game_state {
+            if game.exit_requested {
+                event_loop.exit();
+                return;
+            }
+        }
         if let Some(rs) = &self.render_state {
             rs.renderer.window.request_redraw();
         }
@@ -655,6 +688,18 @@ impl DesktopApp {
     }
 
     fn handle_mouse_click(&mut self, button: winit::event::MouseButton) {
+        let screen = match &self.game_state {
+            Some(g) => g.active_screen.clone(),
+            None => return,
+        };
+        match screen {
+            UIScreen::Overworld => self.handle_mouse_click_overworld(button),
+            UIScreen::CityView { .. } => self.handle_mouse_click_city_view(button),
+            UIScreen::MainMenu { .. } => self.handle_mouse_click_main_menu(button),
+        }
+    }
+
+    fn handle_mouse_click_overworld(&mut self, button: winit::event::MouseButton) {
         let game = match &mut self.game_state {
             Some(g) => g,
             None => return,
@@ -676,19 +721,150 @@ impl DesktopApp {
 
         match button {
             winit::event::MouseButton::Left => {
-                // Select a friendly unit on the hovered tile
-                let found = view
+                // Check for friendly unit on the hovered tile
+                let found_unit = view
                     .known_units
                     .iter()
                     .find(|u| u.position == hovered && u.owner == game.viewing_player);
-                game.input.selected_unit = found.map(|u| u.id);
+
+                if let Some(u) = found_unit {
+                    game.input.selected_unit = Some(u.id);
+                } else {
+                    // No friendly unit — check for own city to open city view
+                    let found_city = view
+                        .own_cities
+                        .iter()
+                        .find(|c| c.position == hovered);
+                    if let Some(city) = found_city {
+                        let city_id = city.id;
+                        self.open_city_view(city_id);
+                    } else {
+                        game.input.selected_unit = None;
+                    }
+                }
             }
             winit::event::MouseButton::Right => {
-                // Move or attack with selected unit
                 self.handle_right_click(hovered);
             }
             _ => {}
         }
+    }
+
+    fn handle_mouse_click_city_view(&mut self, button: winit::event::MouseButton) {
+        if button == winit::event::MouseButton::Left {
+            let game = match &mut self.game_state {
+                Some(g) => g,
+                None => return,
+            };
+            // Check if click is on the close button area (top-right corner)
+            let (sx, sy) = game.input.mouse_screen_pos;
+            let rs = match &self.render_state {
+                Some(rs) => rs,
+                None => return,
+            };
+            let w = rs.renderer.config.width as f32;
+            // Close button in top-right: x > w-50, y < 30
+            if sx > w - 50.0 && sy < 30.0 {
+                let game = self.game_state.as_mut().unwrap();
+                game.active_screen = UIScreen::Overworld;
+                game.city_view_data = None;
+            }
+        }
+    }
+
+    fn handle_mouse_click_main_menu(&mut self, button: winit::event::MouseButton) {
+        if button != winit::event::MouseButton::Left {
+            return;
+        }
+        let game = match &mut self.game_state {
+            Some(g) => g,
+            None => return,
+        };
+        let (sx, sy) = game.input.mouse_screen_pos;
+
+        let rs = match &self.render_state {
+            Some(rs) => rs,
+            None => return,
+        };
+        let w = rs.renderer.config.width as f32;
+        let h = rs.renderer.config.height as f32;
+
+        // Close button (X) in top-right: x > w-50, y < 30
+        if sx > w - 50.0 && sy < 30.0 {
+            let game = self.game_state.as_mut().unwrap();
+            game.active_screen = UIScreen::Overworld;
+            return;
+        }
+
+        // Menu items: centered vertically, each ~30px tall, starting from center-40
+        let menu_start_y = h / 2.0 - 40.0;
+        let item_height = 30.0;
+        let menu_x_min = w / 2.0 - 120.0;
+        let menu_x_max = w / 2.0 + 120.0;
+
+        if sx >= menu_x_min && sx <= menu_x_max {
+            for (i, _item) in menu::MENU_ITEMS.iter().enumerate() {
+                let item_y = menu_start_y + i as f32 * item_height;
+                if sy >= item_y && sy < item_y + item_height {
+                    let game = self.game_state.as_mut().unwrap();
+                    match i {
+                        0 => game.active_screen = UIScreen::Overworld,
+                        1 => game.exit_requested = true,
+                        _ => {}
+                    }
+                    return;
+                }
+            }
+        }
+    }
+
+    fn open_city_view(&mut self, city_id: oc3_core::id::CityId) {
+        let game = match &mut self.game_state {
+            Some(g) => g,
+            None => return,
+        };
+
+        game.input.keys_held.clear();
+        let player = game.viewing_player;
+
+        // Get city data from the player view
+        if game.cached_view.is_none() {
+            game.cached_view = Some(game.engine.player_view(player));
+        }
+        let view = game.cached_view.as_ref().unwrap();
+
+        let city = match view.own_cities.iter().find(|c| c.id == city_id) {
+            Some(c) => c.clone(),
+            None => return,
+        };
+
+        // Query tile yields and radius from the engine
+        let tile_yields = game
+            .engine
+            .query_city_tile_yields(player, city_id)
+            .unwrap_or_default();
+        let radius_tiles = game
+            .engine
+            .query_city_radius(city_id)
+            .unwrap_or_default();
+
+        // Collect tile snapshots for the radius tiles
+        let tile_snapshots: Vec<TileSnapshot> = radius_tiles
+            .iter()
+            .filter_map(|coord| {
+                view.visible_tiles
+                    .iter()
+                    .find(|t| t.coord == *coord)
+                    .cloned()
+            })
+            .collect();
+
+        game.city_view_data = Some(CityViewData {
+            city,
+            tile_yields,
+            tile_snapshots,
+        });
+        game.active_screen = UIScreen::CityView { city_id };
     }
 
     fn handle_right_click(&mut self, target: TileCoord) {
@@ -821,10 +997,28 @@ impl DesktopApp {
     }
 
     fn handle_key(&mut self, key: KeyCode) {
+        let screen = match &self.game_state {
+            Some(g) => g.active_screen.clone(),
+            None => return,
+        };
+        match screen {
+            UIScreen::Overworld => self.handle_key_overworld(key),
+            UIScreen::CityView { .. } => self.handle_key_city_view(key),
+            UIScreen::MainMenu { .. } => self.handle_key_main_menu(key),
+        }
+    }
+
+    fn handle_key_overworld(&mut self, key: KeyCode) {
         match key {
             KeyCode::Escape => {
                 if let Some(game) = &mut self.game_state {
-                    game.input.selected_unit = None;
+                    if game.input.selected_unit.is_some() {
+                        game.input.selected_unit = None;
+                    } else {
+                        // Nothing selected — open main menu
+                        game.input.keys_held.clear();
+                        game.active_screen = UIScreen::MainMenu { selected_index: 0 };
+                    }
                 }
             }
             KeyCode::Space => {
@@ -845,11 +1039,9 @@ impl DesktopApp {
                 self.handle_end_turn();
             }
             KeyCode::KeyF => {
-                // Found city with selected settler
                 self.handle_found_city();
             }
             KeyCode::KeyX => {
-                // Fortify selected unit
                 self.handle_fortify();
             }
             KeyCode::Equal | KeyCode::NumpadAdd => {
@@ -860,6 +1052,57 @@ impl DesktopApp {
             KeyCode::Minus | KeyCode::NumpadSubtract => {
                 if let Some(game) = &mut self.game_state {
                     game.camera.zoom_by(0.8, 0.0, 0.0);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn handle_key_city_view(&mut self, key: KeyCode) {
+        if key == KeyCode::Escape {
+            if let Some(game) = &mut self.game_state {
+                game.active_screen = UIScreen::Overworld;
+                game.city_view_data = None;
+            }
+        }
+    }
+
+    fn handle_key_main_menu(&mut self, key: KeyCode) {
+        let game = match &mut self.game_state {
+            Some(g) => g,
+            None => return,
+        };
+        match key {
+            KeyCode::Escape => {
+                game.active_screen = UIScreen::Overworld;
+            }
+            KeyCode::ArrowUp => {
+                if let UIScreen::MainMenu { selected_index } = &mut game.active_screen {
+                    if *selected_index > 0 {
+                        *selected_index -= 1;
+                    }
+                }
+            }
+            KeyCode::ArrowDown => {
+                if let UIScreen::MainMenu { selected_index } = &mut game.active_screen {
+                    if *selected_index < menu::MENU_ITEMS.len() - 1 {
+                        *selected_index += 1;
+                    }
+                }
+            }
+            KeyCode::Enter | KeyCode::NumpadEnter => {
+                if let UIScreen::MainMenu { selected_index } = &game.active_screen {
+                    match *selected_index {
+                        0 => {
+                            // Resume Game
+                            game.active_screen = UIScreen::Overworld;
+                        }
+                        1 => {
+                            // Exit Game
+                            game.exit_requested = true;
+                        }
+                        _ => {}
+                    }
                 }
             }
             _ => {}
@@ -1138,17 +1381,16 @@ impl DesktopApp {
     }
 
     fn update_and_render(&mut self) {
+        // --- Frame-common update ---
         let game = match &mut self.game_state {
             Some(g) => g,
             None => return,
         };
 
-        // Delta time
         let now = Instant::now();
         let dt = now.duration_since(game.last_frame).as_secs_f32();
         game.last_frame = now;
 
-        // FPS counter
         game.frame_count += 1;
         game.fps_timer += dt;
         if game.fps_timer >= 1.0 {
@@ -1157,9 +1399,9 @@ impl DesktopApp {
             game.fps_timer = 0.0;
         }
 
-        // Smooth camera pan from held keys
-        {
-            let pan_speed = 15.0; // tiles per second
+        // Camera pan from held keys (only in overworld)
+        if matches!(game.active_screen, UIScreen::Overworld) {
+            let pan_speed = 15.0;
             let mut dx = 0.0f32;
             let mut dy = 0.0f32;
             if game.input.keys_held.contains(&KeyCode::ArrowLeft)
@@ -1183,13 +1425,12 @@ impl DesktopApp {
                 dy += pan_speed * dt;
             }
             if dx != 0.0 || dy != 0.0 {
-                // pan() takes pixel deltas, so convert tile offset to pixels
                 game.camera
                     .pan(-dx * game.camera.zoom, -dy * game.camera.zoom);
             }
         }
 
-        // AI step timer — only auto-step when in auto_play mode
+        // AI step timer
         if game.auto_play {
             game.ai_timer += dt;
             if game.ai_timer >= AI_STEP_INTERVAL {
@@ -1198,31 +1439,43 @@ impl DesktopApp {
             }
         }
 
-        // Update animations
         game.animations.update(dt);
 
-        // Get or refresh the player view
+        // --- Screen-specific rendering ---
+        let screen = game.active_screen.clone();
+        match screen {
+            UIScreen::Overworld => self.render_overworld(),
+            UIScreen::CityView { city_id } => self.render_city_view(city_id),
+            UIScreen::MainMenu { selected_index } => {
+                // Render overworld as background, then overlay the menu
+                self.render_overworld_and_menu(selected_index);
+            }
+        }
+    }
+
+    fn render_overworld(&mut self) {
+        let game = match &mut self.game_state {
+            Some(g) => g,
+            None => return,
+        };
+
         if game.cached_view.is_none() {
             game.cached_view = Some(game.engine.player_view(game.viewing_player));
         }
 
-        // Compute path preview (needs &mut engine for pathfinding)
         let path_tiles = if !game.auto_play {
             Self::compute_path_preview(game)
         } else {
             Vec::new()
         };
 
-        // Build instance data from game state
         let flash_tiles = game.animations.combat_flash_tiles();
         let view = game.cached_view.as_ref().unwrap();
         let wrap_offsets = game.camera.wrap_offsets();
 
-        // Compute selection pulse (sine wave 0.2..0.5 over ~1 second)
-        let pulse_time = game.frame_count as f32 * 0.016; // ~60fps approximation
+        let pulse_time = game.frame_count as f32 * 0.016;
         let selection_pulse = 0.35 + 0.15 * (pulse_time * 4.0).sin();
 
-        // Find selected unit's tile
         let selected_tile = game.input.selected_unit.and_then(|uid| {
             view.known_units
                 .iter()
@@ -1245,7 +1498,6 @@ impl DesktopApp {
             apply_wrap_unit(&build_unit_instances(view, &game.animations), &wrap_offsets);
         let city_instances = apply_wrap_city(&build_city_instances(view), &wrap_offsets);
 
-        // Extract values we need for text/title before borrowing render_state
         let camera_uniform = game.camera.to_uniform();
         let turn = game.engine.current_turn();
         let viewing_player = game.viewing_player;
@@ -1260,7 +1512,6 @@ impl DesktopApp {
         let map_width_f = view.map_width as f32;
         let map_height_f = view.map_height as f32;
 
-        // Selected unit info for HUD
         let selected_unit_info: Option<String> = game.input.selected_unit.and_then(|uid| {
             view.known_units.iter().find(|u| u.id == uid).map(|u| {
                 format!(
@@ -1275,7 +1526,6 @@ impl DesktopApp {
         });
         let auto_play = game.auto_play;
 
-        // Check if EndTurn would be available (for HUD hint)
         let can_end_turn = if auto_play {
             false
         } else {
@@ -1287,7 +1537,6 @@ impl DesktopApp {
             !has_unhandled && !has_idle_city
         };
 
-        // Collect city info for text overlay (duplicated at wrap offsets)
         let city_info: Vec<(f32, f32, i32)> = view
             .own_cities
             .iter()
@@ -1304,22 +1553,19 @@ impl DesktopApp {
             None => return,
         };
 
-        // Update camera uniform
         rs.renderer.update_camera(&camera_uniform);
 
-        // Update viewport
         let width = rs.renderer.config.width;
         let height = rs.renderer.config.height;
         rs.text_state
             .viewport
             .update(&rs.renderer.queue, Resolution { width, height });
 
-        // Upload instances
         rs.renderer.upload_tiles(&tile_instances);
         rs.renderer.upload_units(&unit_instances);
         rs.renderer.upload_cities(&city_instances);
 
-        // Minimap: build simplified tile instances and camera
+        // Minimap
         let minimap_w = 200.0f32;
         let minimap_h = 125.0f32;
         let minimap_margin = 10.0;
@@ -1330,7 +1576,6 @@ impl DesktopApp {
         let minimap_tile_instances = build_minimap_tiles(view);
         rs.renderer.upload_minimap_tiles(&minimap_tile_instances);
 
-        // Minimap camera: center on the full map, zoom to fit minimap viewport
         let minimap_camera = CameraUniform {
             center: [map_width_f / 2.0, map_height_f / 2.0],
             zoom: (minimap_w / map_width_f).min(minimap_h / map_height_f),
@@ -1342,7 +1587,6 @@ impl DesktopApp {
         };
         rs.renderer.update_minimap_camera(&minimap_camera);
 
-        // Prepare text overlays
         let width_f = width as f32;
         let height_f = height as f32;
 
@@ -1362,7 +1606,6 @@ impl DesktopApp {
             )
         };
 
-        // Unit info HUD (bottom-left)
         let unit_hud_text = selected_unit_info.unwrap_or_default();
 
         {
@@ -1379,7 +1622,6 @@ impl DesktopApp {
             );
             hud_buffer.shape_until_scroll(&mut ts.font_system, false);
 
-            // Unit info HUD (bottom-left)
             let mut unit_buffer = TextBuffer::new(&mut ts.font_system, Metrics::new(16.0, 20.0));
             unit_buffer.set_size(&mut ts.font_system, Some(width_f - 20.0), Some(24.0));
             unit_buffer.set_text(
@@ -1422,7 +1664,6 @@ impl DesktopApp {
                 },
             ];
 
-            // City population labels
             let mut city_buffers: Vec<(TextBuffer, f32, f32)> = Vec::new();
             for &(cx, cy, pop) in &city_info {
                 let screen_x = (cx + 0.5 - camera_center_x) * camera_zoom + width_f / 2.0;
@@ -1477,7 +1718,6 @@ impl DesktopApp {
             );
         }
 
-        // Render with text (ts borrow is dropped, can now borrow renderer + text_state separately)
         let text_info = Some((
             &rs.text_state.text_renderer,
             &rs.text_state.atlas,
@@ -1500,7 +1740,6 @@ impl DesktopApp {
             }
         }
 
-        // Update window title
         let status = if game_over {
             let w = winner.map(|p| p.0).unwrap_or(0);
             format!("GAME OVER — Player {} wins!", w)
@@ -1512,6 +1751,548 @@ impl DesktopApp {
         rs.renderer
             .window
             .set_title(&format!("OpenC3 — {} — {:.0} FPS", status, fps));
+    }
+
+    fn render_overworld_and_menu(&mut self, selected_index: usize) {
+        // First render the overworld as background
+        let game = match &mut self.game_state {
+            Some(g) => g,
+            None => return,
+        };
+
+        if game.cached_view.is_none() {
+            game.cached_view = Some(game.engine.player_view(game.viewing_player));
+        }
+
+        let view = game.cached_view.as_ref().unwrap();
+        let wrap_offsets = game.camera.wrap_offsets();
+
+        let overlays = TileOverlays {
+            hovered_tile: None,
+            selected_tile: None,
+            selection_pulse: 0.0,
+            path_tiles: Vec::new(),
+        };
+
+        let tile_instances = apply_wrap_tile(
+            &build_tile_instances(view, &[], &overlays),
+            &wrap_offsets,
+        );
+        let unit_instances =
+            apply_wrap_unit(&build_unit_instances(view, &game.animations), &wrap_offsets);
+        let city_instances = apply_wrap_city(&build_city_instances(view), &wrap_offsets);
+
+        let camera_uniform = game.camera.to_uniform();
+        let turn = game.engine.current_turn();
+        let viewing_player = game.viewing_player;
+        let fps = game.current_fps;
+        let map_width_f = view.map_width as f32;
+        let map_height_f = view.map_height as f32;
+
+        let rs = match &mut self.render_state {
+            Some(rs) => rs,
+            None => return,
+        };
+
+        rs.renderer.update_camera(&camera_uniform);
+
+        let width = rs.renderer.config.width;
+        let height = rs.renderer.config.height;
+        rs.text_state
+            .viewport
+            .update(&rs.renderer.queue, Resolution { width, height });
+
+        rs.renderer.upload_tiles(&tile_instances);
+        rs.renderer.upload_units(&unit_instances);
+        rs.renderer.upload_cities(&city_instances);
+
+        // Minimap
+        let minimap_w = 200.0f32;
+        let minimap_h = 125.0f32;
+        let minimap_margin = 10.0;
+        let minimap_x = width as f32 - minimap_w - minimap_margin;
+        let minimap_y = height as f32 - minimap_h - minimap_margin;
+        let minimap_rect = [minimap_x, minimap_y, minimap_w, minimap_h];
+
+        let minimap_tile_instances = build_minimap_tiles(view);
+        rs.renderer.upload_minimap_tiles(&minimap_tile_instances);
+
+        let minimap_camera = CameraUniform {
+            center: [map_width_f / 2.0, map_height_f / 2.0],
+            zoom: (minimap_w / map_width_f).min(minimap_h / map_height_f),
+            aspect: minimap_w / minimap_h,
+            viewport_w: minimap_w,
+            viewport_h: minimap_h,
+            _pad0: 0.0,
+            _pad1: 0.0,
+        };
+        rs.renderer.update_minimap_camera(&minimap_camera);
+
+        let width_f = width as f32;
+        let height_f = height as f32;
+
+        // Build menu text overlay
+        {
+            let ts = &mut rs.text_state;
+            let mut all_text_areas = Vec::new();
+
+            // Title
+            let title = "MENU";
+            let mut title_buf = TextBuffer::new(&mut ts.font_system, Metrics::new(28.0, 34.0));
+            title_buf.set_size(&mut ts.font_system, Some(300.0), Some(40.0));
+            title_buf.set_text(
+                &mut ts.font_system,
+                title,
+                &Attrs::new().family(Family::Monospace),
+                Shaping::Basic,
+                None,
+            );
+            title_buf.shape_until_scroll(&mut ts.font_system, false);
+
+            all_text_areas.push(TextArea {
+                buffer: &title_buf,
+                left: width_f / 2.0 - 40.0,
+                top: height_f / 2.0 - 80.0,
+                scale: 1.0,
+                bounds: TextBounds {
+                    left: 0,
+                    top: 0,
+                    right: width_f as i32,
+                    bottom: height_f as i32,
+                },
+                default_color: TextColor::rgb(255, 255, 255),
+                custom_glyphs: &[],
+            });
+
+            // Menu items
+            let mut item_buffers: Vec<TextBuffer> = Vec::new();
+            for (i, item) in menu::MENU_ITEMS.iter().enumerate() {
+                let prefix = if i == selected_index { "> " } else { "  " };
+                let text = format!("{}{}", prefix, item);
+                let mut buf = TextBuffer::new(&mut ts.font_system, Metrics::new(22.0, 28.0));
+                buf.set_size(&mut ts.font_system, Some(300.0), Some(30.0));
+                buf.set_text(
+                    &mut ts.font_system,
+                    &text,
+                    &Attrs::new().family(Family::Monospace),
+                    Shaping::Basic,
+                    None,
+                );
+                buf.shape_until_scroll(&mut ts.font_system, false);
+                item_buffers.push(buf);
+            }
+
+            for (i, buf) in item_buffers.iter().enumerate() {
+                let color = if i == selected_index {
+                    TextColor::rgb(255, 255, 100)
+                } else {
+                    TextColor::rgb(200, 200, 200)
+                };
+                all_text_areas.push(TextArea {
+                    buffer: buf,
+                    left: width_f / 2.0 - 80.0,
+                    top: height_f / 2.0 - 40.0 + i as f32 * 30.0,
+                    scale: 1.0,
+                    bounds: TextBounds {
+                        left: 0,
+                        top: 0,
+                        right: width_f as i32,
+                        bottom: height_f as i32,
+                    },
+                    default_color: color,
+                    custom_glyphs: &[],
+                });
+            }
+
+            // Close button "X" in top-right
+            let mut close_buf = TextBuffer::new(&mut ts.font_system, Metrics::new(20.0, 24.0));
+            close_buf.set_size(&mut ts.font_system, Some(40.0), Some(28.0));
+            close_buf.set_text(
+                &mut ts.font_system,
+                "[X]",
+                &Attrs::new().family(Family::Monospace),
+                Shaping::Basic,
+                None,
+            );
+            close_buf.shape_until_scroll(&mut ts.font_system, false);
+
+            all_text_areas.push(TextArea {
+                buffer: &close_buf,
+                left: width_f - 50.0,
+                top: 5.0,
+                scale: 1.0,
+                bounds: TextBounds {
+                    left: 0,
+                    top: 0,
+                    right: width_f as i32,
+                    bottom: height_f as i32,
+                },
+                default_color: TextColor::rgb(255, 100, 100),
+                custom_glyphs: &[],
+            });
+
+            // Hint at bottom
+            let mut hint_buf = TextBuffer::new(&mut ts.font_system, Metrics::new(14.0, 18.0));
+            hint_buf.set_size(&mut ts.font_system, Some(400.0), Some(24.0));
+            hint_buf.set_text(
+                &mut ts.font_system,
+                "Arrow keys to navigate, Enter to select, Escape to close",
+                &Attrs::new().family(Family::Monospace),
+                Shaping::Basic,
+                None,
+            );
+            hint_buf.shape_until_scroll(&mut ts.font_system, false);
+
+            all_text_areas.push(TextArea {
+                buffer: &hint_buf,
+                left: width_f / 2.0 - 200.0,
+                top: height_f / 2.0 + 40.0,
+                scale: 1.0,
+                bounds: TextBounds {
+                    left: 0,
+                    top: 0,
+                    right: width_f as i32,
+                    bottom: height_f as i32,
+                },
+                default_color: TextColor::rgb(150, 150, 150),
+                custom_glyphs: &[],
+            });
+
+            let _ = ts.text_renderer.prepare(
+                &rs.renderer.device,
+                &rs.renderer.queue,
+                &mut ts.font_system,
+                &mut ts.atlas,
+                &ts.viewport,
+                all_text_areas,
+                &mut ts.swash_cache,
+            );
+        }
+
+        let text_info = Some((
+            &rs.text_state.text_renderer,
+            &rs.text_state.atlas,
+            &rs.text_state.viewport,
+        ));
+        match rs
+            .renderer
+            .render_with_minimap(text_info, Some(minimap_rect))
+        {
+            Ok(()) => {}
+            Err(wgpu::SurfaceError::Lost) => {
+                let size = rs.renderer.window.inner_size();
+                rs.renderer.resize(size);
+            }
+            Err(wgpu::SurfaceError::OutOfMemory) => {
+                log::error!("Out of GPU memory");
+            }
+            Err(e) => {
+                log::warn!("Surface error: {:?}", e);
+            }
+        }
+
+        rs.renderer
+            .window
+            .set_title(&format!(
+                "OpenC3 — Menu — Turn {} — Player {} — {:.0} FPS",
+                turn, viewing_player.0, fps
+            ));
+    }
+
+    fn render_city_view(&mut self, city_id: oc3_core::id::CityId) {
+        let game = match &mut self.game_state {
+            Some(g) => g,
+            None => return,
+        };
+
+        let fps = game.current_fps;
+        let turn = game.engine.current_turn();
+
+        // Get city view data
+        let cvd = match &game.city_view_data {
+            Some(d) => d,
+            None => {
+                // Data not loaded — go back to overworld
+                game.active_screen = UIScreen::Overworld;
+                return;
+            }
+        };
+
+        let city = &cvd.city;
+        let city_pos = city.position;
+
+        // Build tile instances for the city radius (top half of screen)
+        let mut tile_instances = Vec::new();
+        let worked_set: std::collections::HashSet<TileCoord> = city
+            .worked_tiles
+            .as_ref()
+            .map(|wt| wt.iter().copied().collect())
+            .unwrap_or_default();
+
+        for ts in &cvd.tile_snapshots {
+            let mut color = terrain_color(ts.terrain);
+            if ts.road_level > 0 {
+                color = road_tint(color);
+            }
+            // Worked tiles get brighter tint
+            if worked_set.contains(&ts.coord) {
+                for c in &mut color {
+                    *c = (*c + 0.15).min(1.0);
+                }
+            }
+            // City center gets special highlight
+            if ts.coord == city_pos {
+                let highlight = [1.0, 0.9, 0.3];
+                for i in 0..3 {
+                    color[i] = color[i] * 0.6 + highlight[i] * 0.4;
+                }
+            }
+            tile_instances.push(TileInstance {
+                position: [ts.coord.x as f32, ts.coord.y as f32],
+                color,
+                visibility: 2.0,
+                border_color: [0.0; 3],
+                border_mask: 0.0,
+            });
+        }
+
+        // City view camera: centered on city, zoomed to show ~7 tiles
+        let rs = match &mut self.render_state {
+            Some(rs) => rs,
+            None => return,
+        };
+
+        let width = rs.renderer.config.width;
+        let height = rs.renderer.config.height;
+        let width_f = width as f32;
+        let height_f = height as f32;
+        let half_h = height_f / 2.0;
+
+        // Use minimap camera buffer for city view tiles (they never coexist)
+        let city_zoom = half_h / 7.0; // ~7 tiles across the top half
+        let city_camera = CameraUniform {
+            center: [city_pos.x as f32 + 0.5, city_pos.y as f32 + 0.5],
+            zoom: city_zoom,
+            aspect: width_f / half_h,
+            viewport_w: width_f,
+            viewport_h: half_h,
+            _pad0: 0.0,
+            _pad1: 0.0,
+        };
+        rs.renderer.update_minimap_camera(&city_camera);
+        rs.renderer.upload_minimap_tiles(&tile_instances);
+
+        // Clear main tile/unit/city buffers
+        rs.renderer.upload_tiles(&[]);
+        rs.renderer.upload_units(&[]);
+        rs.renderer.upload_cities(&[]);
+
+        rs.text_state
+            .viewport
+            .update(&rs.renderer.queue, Resolution { width, height });
+
+        // Build text overlays
+        let pop = city.population;
+        let food_stockpile = city.food_stockpile.unwrap_or(0);
+        let food_per_turn = city.food_per_turn.unwrap_or(0);
+        let shield_stockpile = city.shield_stockpile.unwrap_or(0);
+        let shields_per_turn = city.shields_per_turn.unwrap_or(0);
+        let commerce_per_turn = city.commerce_per_turn.unwrap_or(0);
+        let growth_threshold = city.food_growth_threshold.unwrap_or(10 + 2 * pop);
+        let producing_name = city.producing.as_deref().unwrap_or("None");
+        let prod_cost = city.production_cost.unwrap_or(0);
+        let turns_left = if shields_per_turn > 0 && prod_cost > 0 {
+            let remaining = (prod_cost - shield_stockpile).max(0);
+            (remaining + shields_per_turn - 1) / shields_per_turn
+        } else {
+            0
+        };
+
+        let info_lines = vec![
+            format!("{} -- Pop: {}", city.name, pop),
+            String::new(),
+            format!(
+                "Food:     +{}/turn   {}/{}",
+                food_per_turn, food_stockpile, growth_threshold
+            ),
+            format!(
+                "Shields:  +{}/turn   {}/{}",
+                shields_per_turn, shield_stockpile, prod_cost
+            ),
+            format!("Commerce: +{}/turn", commerce_per_turn),
+            String::new(),
+            if producing_name == "None" {
+                "Producing: None".to_string()
+            } else if turns_left > 0 {
+                format!(
+                    "Producing: {} -- {} turns remaining",
+                    producing_name, turns_left
+                )
+            } else {
+                format!("Producing: {}", producing_name)
+            },
+            String::new(),
+            "[Escape] Close".to_string(),
+        ];
+
+        {
+            let ts = &mut rs.text_state;
+            let mut all_text_areas = Vec::new();
+
+            // Yield annotations on tiles (top half)
+            let mut yield_buffers: Vec<(TextBuffer, f32, f32)> = Vec::new();
+            for &(coord, f, s, c) in &cvd.tile_yields {
+                let screen_x = (coord.x as f32 + 0.5 - (city_pos.x as f32 + 0.5)) * city_zoom
+                    + width_f / 2.0;
+                let screen_y = (coord.y as f32 + 0.5 - (city_pos.y as f32 + 0.5)) * city_zoom
+                    + half_h / 2.0;
+
+                if screen_x < -50.0 || screen_x > width_f + 50.0 || screen_y < -50.0 || screen_y > half_h + 50.0 {
+                    continue;
+                }
+
+                let yield_text = format!("{}/{}/{}", f, s, c);
+                let mut buf = TextBuffer::new(&mut ts.font_system, Metrics::new(12.0, 14.0));
+                buf.set_size(&mut ts.font_system, Some(80.0), Some(16.0));
+                buf.set_text(
+                    &mut ts.font_system,
+                    &yield_text,
+                    &Attrs::new().family(Family::Monospace),
+                    Shaping::Basic,
+                    None,
+                );
+                buf.shape_until_scroll(&mut ts.font_system, false);
+                yield_buffers.push((buf, screen_x, screen_y));
+            }
+
+            for (buf, sx, sy) in &yield_buffers {
+                all_text_areas.push(TextArea {
+                    buffer: buf,
+                    left: sx - 20.0,
+                    top: sy - 7.0,
+                    scale: 1.0,
+                    bounds: TextBounds {
+                        left: 0,
+                        top: 0,
+                        right: width_f as i32,
+                        bottom: half_h as i32,
+                    },
+                    default_color: TextColor::rgb(255, 255, 200),
+                    custom_glyphs: &[],
+                });
+            }
+
+            // Info panel (bottom half)
+            let mut info_buffers: Vec<TextBuffer> = Vec::new();
+            let panel_x = 30.0;
+            let panel_start_y = half_h + 20.0;
+            let line_height = 24.0;
+
+            for line in &info_lines {
+                let mut buf = TextBuffer::new(&mut ts.font_system, Metrics::new(18.0, 22.0));
+                buf.set_size(&mut ts.font_system, Some(width_f - 60.0), Some(26.0));
+                buf.set_text(
+                    &mut ts.font_system,
+                    line,
+                    &Attrs::new().family(Family::Monospace),
+                    Shaping::Basic,
+                    None,
+                );
+                buf.shape_until_scroll(&mut ts.font_system, false);
+                info_buffers.push(buf);
+            }
+
+            for (i, buf) in info_buffers.iter().enumerate() {
+                let color = if i == 0 {
+                    TextColor::rgb(255, 255, 100) // City name in yellow
+                } else {
+                    TextColor::rgb(220, 220, 220)
+                };
+                all_text_areas.push(TextArea {
+                    buffer: buf,
+                    left: panel_x,
+                    top: panel_start_y + i as f32 * line_height,
+                    scale: 1.0,
+                    bounds: TextBounds {
+                        left: 0,
+                        top: 0,
+                        right: width_f as i32,
+                        bottom: height_f as i32,
+                    },
+                    default_color: color,
+                    custom_glyphs: &[],
+                });
+            }
+
+            // Close button [X] in top-right
+            let mut close_buf = TextBuffer::new(&mut ts.font_system, Metrics::new(20.0, 24.0));
+            close_buf.set_size(&mut ts.font_system, Some(40.0), Some(28.0));
+            close_buf.set_text(
+                &mut ts.font_system,
+                "[X]",
+                &Attrs::new().family(Family::Monospace),
+                Shaping::Basic,
+                None,
+            );
+            close_buf.shape_until_scroll(&mut ts.font_system, false);
+
+            all_text_areas.push(TextArea {
+                buffer: &close_buf,
+                left: width_f - 50.0,
+                top: 5.0,
+                scale: 1.0,
+                bounds: TextBounds {
+                    left: 0,
+                    top: 0,
+                    right: width_f as i32,
+                    bottom: height_f as i32,
+                },
+                default_color: TextColor::rgb(255, 100, 100),
+                custom_glyphs: &[],
+            });
+
+            let _ = ts.text_renderer.prepare(
+                &rs.renderer.device,
+                &rs.renderer.queue,
+                &mut ts.font_system,
+                &mut ts.atlas,
+                &ts.viewport,
+                all_text_areas,
+                &mut ts.swash_cache,
+            );
+        }
+
+        // Render: city tiles in top half using minimap viewport, text everywhere
+        let minimap_rect = [0.0, 0.0, width_f, half_h];
+        let text_info = Some((
+            &rs.text_state.text_renderer,
+            &rs.text_state.atlas,
+            &rs.text_state.viewport,
+        ));
+        match rs
+            .renderer
+            .render_with_minimap(text_info, Some(minimap_rect))
+        {
+            Ok(()) => {}
+            Err(wgpu::SurfaceError::Lost) => {
+                let size = rs.renderer.window.inner_size();
+                rs.renderer.resize(size);
+            }
+            Err(wgpu::SurfaceError::OutOfMemory) => {
+                log::error!("Out of GPU memory");
+            }
+            Err(e) => {
+                log::warn!("Surface error: {:?}", e);
+            }
+        }
+
+        let _ = city_id; // used for type clarity
+        rs.renderer
+            .window
+            .set_title(&format!(
+                "OpenC3 — City: {} — Turn {} — {:.0} FPS",
+                cvd.city.name, turn, fps
+            ));
     }
 }
 

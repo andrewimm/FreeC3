@@ -309,6 +309,9 @@ pub struct CitySnapshot {
     pub shields_per_turn: Option<i32>,
     pub commerce_per_turn: Option<i32>,
     pub producing: Option<String>,
+    pub worked_tiles: Option<Vec<TileCoord>>,
+    pub production_cost: Option<i32>,
+    pub food_growth_threshold: Option<i32>,
 }
 
 /// The portion of the game state visible to a single player.

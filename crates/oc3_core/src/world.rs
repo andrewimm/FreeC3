@@ -133,18 +133,27 @@ impl World {
                         .unwrap_or_default(),
                     crate::city::ProductionItem::Wealth => "wealth".to_string(),
                 });
+                let pop = self.cities.population[idx];
+                let prod_cost = if self.cities.producing[idx].is_some() {
+                    Some(self.cities.production_cost[idx])
+                } else {
+                    None
+                };
                 own_cities.push(CitySnapshot {
                     id: cid,
                     name: self.cities.name[idx].clone(),
                     owner: city_owner,
                     position: pos,
-                    population: self.cities.population[idx],
+                    population: pop,
                     food_stockpile: Some(self.cities.food_stockpile[idx]),
                     food_per_turn: Some(self.cities.food_per_turn[idx]),
                     shield_stockpile: Some(self.cities.shield_stockpile[idx]),
                     shields_per_turn: Some(self.cities.shields_per_turn[idx]),
                     commerce_per_turn: Some(self.cities.commerce_per_turn[idx]),
                     producing: producing_name,
+                    worked_tiles: Some(self.cities.worked_tiles[idx].clone()),
+                    production_cost: prod_cost,
+                    food_growth_threshold: Some(10 + 2 * pop),
                 });
             } else {
                 // Enemy city on visible tile: limited info
@@ -162,6 +171,9 @@ impl World {
                         shields_per_turn: None,
                         commerce_per_turn: None,
                         producing: None,
+                        worked_tiles: None,
+                        production_cost: None,
+                        food_growth_threshold: None,
                     });
                 }
             }

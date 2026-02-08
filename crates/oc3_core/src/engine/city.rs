@@ -1,5 +1,6 @@
+use crate::id::CityId;
 use crate::protocol::{CommandResult, Event, GameError};
-use crate::types::PlayerId;
+use crate::types::{PlayerId, TileCoord};
 
 use super::Engine;
 
@@ -803,5 +804,48 @@ impl Engine {
         }
 
         events
+    }
+
+    /// Returns per-tile yields for a city's worked tiles.
+    /// Returns (coord, food, shields, commerce) for each worked tile,
+    /// with city center minimum applied.
+    /// Returns None if the city doesn't exist or isn't owned by the player.
+    pub fn query_city_tile_yields(
+        &self,
+        player: PlayerId,
+        city_id: CityId,
+    ) -> Option<Vec<(TileCoord, i32, i32, i32)>> {
+        let (city_pos, worked_tiles) = {
+            let world = self.world.borrow();
+            let idx = world.cities.get(city_id)?;
+            if world.cities.owner[idx] != player {
+                return None;
+            }
+            (
+                world.cities.position[idx],
+                world.cities.worked_tiles[idx].clone(),
+            )
+        };
+
+        let mut result = Vec::with_capacity(worked_tiles.len());
+        for tile_pos in &worked_tiles {
+            let (food, shields, commerce) = self.calculate_tile_yield(tile_pos.x, tile_pos.y);
+            if *tile_pos == city_pos {
+                // City center minimum: {2, 1, 0}
+                result.push((*tile_pos, food.max(2), shields.max(1), commerce.max(0)));
+            } else {
+                result.push((*tile_pos, food, shields, commerce));
+            }
+        }
+        Some(result)
+    }
+
+    /// Returns all tiles in a city's workable radius.
+    /// Returns None if the city doesn't exist.
+    pub fn query_city_radius(&self, city_id: CityId) -> Option<Vec<TileCoord>> {
+        let world = self.world.borrow();
+        let idx = world.cities.get(city_id)?;
+        let center = world.cities.position[idx];
+        Some(Self::city_radius_static(&world.tiles, center))
     }
 }

@@ -469,6 +469,9 @@ mod tests {
             shields_per_turn: Some(3),
             commerce_per_turn: Some(1),
             producing: Some("Warrior".to_string()),
+            worked_tiles: None,
+            production_cost: None,
+            food_growth_threshold: None,
         });
         let rendered = render_ascii(&view, 5, 3);
         assert!(rendered.contains('^'), "Should show city as ^");
@@ -497,6 +500,9 @@ mod tests {
             shields_per_turn: Some(0),
             commerce_per_turn: Some(0),
             producing: None,
+            worked_tiles: None,
+            production_cost: None,
+            food_growth_threshold: None,
         });
         let rendered = render_ascii(&view, 5, 3);
         // Should contain ANSI background escape codes for owned tiles
