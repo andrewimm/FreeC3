@@ -372,13 +372,15 @@ impl Engine {
                 }
             }
 
-            // Check if any unit has movement remaining and hasn't been dealt with
+            // Check if any unit has movement remaining and hasn't been dealt with.
+            // Units with a destination set are considered "handled" (they'll auto-move).
             has_unhandled_unit = world.units.iter_alive().any(|(_, idx)| {
                 world.units.owner[idx] == player
                     && world.units.movement[idx] > 0
                     && !world.units.fortified[idx]
                     && !world.units.skipped[idx]
                     && world.units.current_action[idx].is_none()
+                    && world.units.destination[idx].is_none()
             });
         }
 
@@ -485,13 +487,15 @@ impl Engine {
                 }
             }
 
-            // Validate all units have been handled (moved, fortified, skipped, or performing an action)
+            // Validate all units have been handled (moved, fortified, skipped, performing an action,
+            // or have a destination set for auto-move)
             let has_unhandled = world.units.iter_alive().any(|(_, idx)| {
                 world.units.owner[idx] == player
                     && world.units.movement[idx] > 0
                     && !world.units.fortified[idx]
                     && !world.units.skipped[idx]
                     && world.units.current_action[idx].is_none()
+                    && world.units.destination[idx].is_none()
             });
             if has_unhandled {
                 return CommandResult::err(GameError::Custom(
@@ -621,6 +625,10 @@ impl Engine {
                 let action_events = self.process_unit_actions(next_player);
                 events.extend(action_events);
 
+                // Auto-move units with destinations
+                let auto_events = self.auto_move_units(next_player);
+                events.extend(auto_events);
+
                 events.push(Event::TurnStarted {
                     player: next_player,
                     turn,
@@ -673,6 +681,7 @@ impl Engine {
                 return CommandResult::err(GameError::InvalidUnit);
             }
             world.units.fortified[idx] = true;
+            world.units.destination[idx] = None;
         }
 
         // Fire on_unit_fortified hook
@@ -694,6 +703,7 @@ impl Engine {
                 return CommandResult::err(GameError::InvalidUnit);
             }
             world.units.skipped[idx] = true;
+            world.units.destination[idx] = None;
         }
 
         // Fire on_unit_skipped hook

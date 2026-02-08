@@ -377,12 +377,10 @@ fn build_city_instances(view: &PlayerView) -> Vec<CityInstance> {
     view.own_cities
         .iter()
         .chain(view.known_cities.iter())
-        .map(|city| {
-            CityInstance {
-                position: [city.position.x as f32, city.position.y as f32],
-                color: player_color(city.owner),
-                population: city.population as f32,
-            }
+        .map(|city| CityInstance {
+            position: [city.position.x as f32, city.position.y as f32],
+            color: player_color(city.owner),
+            population: city.population as f32,
         })
         .collect()
 }
@@ -694,7 +692,20 @@ impl DesktopApp {
         };
 
         if unit_movement <= 0 {
-            return Vec::new();
+            // Show path preview in orange even with 0 movement (destination queued for next turn)
+            let path_result = game
+                .engine
+                .query_path(game.viewing_player, unit_id, hovered);
+            return match path_result {
+                Some(path) => {
+                    let mut tiles = Vec::with_capacity(path.tiles.len());
+                    for i in 1..path.tiles.len() {
+                        tiles.push((path.tiles[i], [1.0, 0.7, 0.2, 0.25])); // all orange
+                    }
+                    tiles
+                }
+                None => Vec::new(),
+            };
         }
 
         let path_result = game
@@ -1163,13 +1174,14 @@ impl DesktopApp {
                 .unwrap_or(false);
 
             if !unit_still_moveable {
-                // Find next moveable unit (excluding fortified, skipped, and acting)
+                // Find next moveable unit (excluding fortified, skipped, acting, and with destination)
                 let next = view.known_units.iter().find(|u| {
                     u.owner == game.viewing_player
                         && u.movement > 0
                         && !u.fortified
                         && !u.skipped
                         && u.current_action.is_none()
+                        && u.destination.is_none()
                         && u.id != uid
                 });
                 if let Some(next_unit) = next {
@@ -1796,7 +1808,7 @@ impl DesktopApp {
     }
 
     /// Select the first unit belonging to the human player that still has movement
-    /// and hasn't been fortified or skipped.
+    /// and hasn't been fortified, skipped, or assigned a destination.
     fn select_first_moveable_unit(game: &mut GameState) {
         let view = game.engine.player_view(game.viewing_player);
         let next = view.known_units.iter().find(|u| {
@@ -1805,6 +1817,7 @@ impl DesktopApp {
                 && !u.fortified
                 && !u.skipped
                 && u.current_action.is_none()
+                && u.destination.is_none()
         });
         if let Some(unit) = next {
             game.input.selected_unit = Some(unit.id);

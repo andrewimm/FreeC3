@@ -120,6 +120,12 @@ impl World {
             let ut_ref = self.unit_types.get(type_id);
             let type_name = ut_ref.map(|ut| ut.name.clone()).unwrap_or_default();
             let category = ut_ref.map(|ut| ut.category.clone()).unwrap_or_default();
+            // Only expose destination for own units (fog of war)
+            let destination = if self.units.owner[idx] == player {
+                self.units.destination[idx]
+            } else {
+                None
+            };
             known_units.push(UnitSnapshot {
                 id: _uid,
                 unit_type_name: type_name,
@@ -133,6 +139,7 @@ impl World {
                 fortified: self.units.fortified[idx],
                 skipped: self.units.skipped[idx],
                 current_action: self.units.current_action[idx].clone(),
+                destination,
             });
         }
 

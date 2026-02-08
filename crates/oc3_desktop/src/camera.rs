@@ -380,8 +380,11 @@ mod tests {
         assert!((cam.center_x - expected_cx).abs() < 0.01);
         assert!((cam.center_y - expected_cy).abs() < 0.01);
         // iso_y should be in [0, H/2] range
-        assert!(cam.center_y >= 0.0 && cam.center_y <= 16.0,
-            "center_y {} should be within [0, 16]", cam.center_y);
+        assert!(
+            cam.center_y >= 0.0 && cam.center_y <= 16.0,
+            "center_y {} should be within [0, 16]",
+            cam.center_y
+        );
     }
 
     #[test]

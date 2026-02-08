@@ -266,7 +266,7 @@ fn test_move_onto_mountain_blocked() {
 }
 
 #[test]
-fn test_move_with_zero_movement_blocked() {
+fn test_move_with_zero_movement_sets_destination() {
     let mut engine = Engine::new_game(&test_config()).unwrap();
     let uid = spawn_warrior(&engine, PlayerId(0), TileCoord { x: 5, y: 5 });
 
@@ -284,8 +284,20 @@ fn test_move_with_zero_movement_blocked() {
             destination: TileCoord { x: 5, y: 6 },
         },
     );
-    assert!(!result.is_ok());
-    assert_eq!(result.errors[0], GameError::NotEnoughMovement);
+    // Now returns DestinationSet instead of error — unit queues movement for next turn
+    assert!(result.is_ok());
+    assert!(result.events.iter().any(|e| matches!(
+        e,
+        Event::DestinationSet {
+            destination: TileCoord { x: 5, y: 6 },
+            ..
+        }
+    )));
+
+    // Verify destination is stored
+    let world = engine.world.borrow();
+    let idx = world.units.get(uid).unwrap();
+    assert_eq!(world.units.destination[idx], Some(TileCoord { x: 5, y: 6 }));
 }
 
 #[test]

@@ -5,7 +5,7 @@
 
 use oc3_core::engine::{Engine, GameConfig};
 use oc3_core::id::GenId;
-use oc3_core::protocol::{Command, Event, GameError};
+use oc3_core::protocol::{Command, Event};
 use oc3_core::types::{PlayerId, TileCoord};
 use oc3_core::world::WorldConfig;
 
@@ -65,7 +65,7 @@ fn test_programmatic_game() {
         other => panic!("expected UnitMoved, got {:?}", other),
     }
 
-    // ── Player 0: try to move to (2,0) — should fail (no movement left) ──
+    // ── Player 0: move to (2,0) — now sets destination (queued for next turn) ──
     let result = engine.submit_command(
         PlayerId(0),
         Command::MoveUnit {
@@ -73,8 +73,13 @@ fn test_programmatic_game() {
             destination: TileCoord { x: 2, y: 0 },
         },
     );
-    assert!(!result.is_ok(), "move should fail — no movement left");
-    assert_eq!(result.errors[0], GameError::NotEnoughMovement);
+    assert!(result.is_ok(), "0-movement move now sets destination");
+    // Clear destination so it doesn't affect the rest of the test
+    {
+        let mut world = engine.world().borrow_mut();
+        let idx = world.units.get(p0_warrior).unwrap();
+        world.units.destination[idx] = None;
+    }
 
     // ── Player 0: EndTurn ──
     let result = engine.submit_command(PlayerId(0), Command::EndTurn);

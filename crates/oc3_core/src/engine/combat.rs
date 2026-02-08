@@ -251,13 +251,14 @@ impl Engine {
             winner_hp,
         });
 
-        // Apply HP changes
+        // Apply HP changes and clear attacker destination
         {
             let mut world = self.world.borrow_mut();
             if let Some(idx) = world.units.get(attacker_id) {
                 world.units.hp[idx] = final_attacker_hp;
                 // Attacker movement set to 0 after combat
                 world.units.movement[idx] = 0;
+                world.units.destination[idx] = None;
             }
             if let Some(idx) = world.units.get(defender_id) {
                 world.units.hp[idx] = final_defender_hp;

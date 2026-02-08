@@ -113,6 +113,14 @@ impl Engine {
             }
         }
 
+        // Clear destination when performing any action
+        {
+            let mut world = self.world.borrow_mut();
+            if let Some(idx) = world.units.get(unit_id) {
+                world.units.destination[idx] = None;
+            }
+        }
+
         if turns == 0 {
             // Instant action: call on_complete
             let complete_code = format!(

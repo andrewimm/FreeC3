@@ -51,6 +51,14 @@ pub fn register(lua: &Lua) -> LuaResult<()> {
                 "fortified" => Value::Boolean(world.units.fortified[idx]),
                 "has_moved" => Value::Boolean(world.units.has_moved[idx]),
                 "skipped" => Value::Boolean(world.units.skipped[idx]),
+                "destination_x" => match world.units.destination[idx] {
+                    Some(dest) => Value::Integer(dest.x as i64),
+                    None => Value::Nil,
+                },
+                "destination_y" => match world.units.destination[idx] {
+                    Some(dest) => Value::Integer(dest.y as i64),
+                    None => Value::Nil,
+                },
                 _ => {
                     // Fallback to dynamic columns
                     match world.units.dynamic.get(&attr, idx) {
@@ -120,6 +128,36 @@ pub fn register(lua: &Lua) -> LuaResult<()> {
                 "skipped" => {
                     if let Value::Boolean(v) = value {
                         world.units.skipped[idx] = v;
+                        return Ok(true);
+                    }
+                }
+                "destination_x" => {
+                    if let Value::Nil = value {
+                        world.units.destination[idx] = None;
+                        return Ok(true);
+                    }
+                    if let Value::Integer(v) = value {
+                        let dest = world.units.destination[idx]
+                            .unwrap_or(crate::types::TileCoord { x: 0, y: 0 });
+                        world.units.destination[idx] = Some(crate::types::TileCoord {
+                            x: v as u32,
+                            y: dest.y,
+                        });
+                        return Ok(true);
+                    }
+                }
+                "destination_y" => {
+                    if let Value::Nil = value {
+                        world.units.destination[idx] = None;
+                        return Ok(true);
+                    }
+                    if let Value::Integer(v) = value {
+                        let dest = world.units.destination[idx]
+                            .unwrap_or(crate::types::TileCoord { x: 0, y: 0 });
+                        world.units.destination[idx] = Some(crate::types::TileCoord {
+                            x: dest.x,
+                            y: v as u32,
+                        });
                         return Ok(true);
                     }
                 }

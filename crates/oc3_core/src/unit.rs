@@ -49,6 +49,9 @@ pub struct UnitStore {
     pub current_action: Vec<Option<String>>,
     pub action_turns_left: Vec<i32>,
 
+    // Navigation
+    pub destination: Vec<Option<TileCoord>>,
+
     // Mod-defined attributes
     pub dynamic: DynamicColumns,
 }
@@ -73,6 +76,7 @@ impl UnitStore {
             skipped: Vec::new(),
             current_action: Vec::new(),
             action_turns_left: Vec::new(),
+            destination: Vec::new(),
             dynamic: DynamicColumns::new(),
         }
     }
@@ -107,6 +111,7 @@ impl UnitStore {
             self.skipped[i] = false;
             self.current_action[i] = None;
             self.action_turns_left[i] = 0;
+            self.destination[i] = None;
             i
         } else {
             let i = self.generation.len();
@@ -124,6 +129,7 @@ impl UnitStore {
             self.skipped.push(false);
             self.current_action.push(None);
             self.action_turns_left.push(0);
+            self.destination.push(None);
             self.dynamic.grow(i + 1);
             i
         };

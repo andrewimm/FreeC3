@@ -184,6 +184,13 @@ pub enum Event {
         city_id: CityId,
         building_id: String,
     },
+    DestinationSet {
+        unit_id: UnitId,
+        destination: TileCoord,
+    },
+    DestinationCleared {
+        unit_id: UnitId,
+    },
     GameOver {
         winner: PlayerId,
     },
@@ -333,6 +340,7 @@ pub struct UnitSnapshot {
     pub fortified: bool,
     pub skipped: bool,
     pub current_action: Option<String>,
+    pub destination: Option<TileCoord>,
 }
 
 /// Snapshot of a city as seen by a player.
@@ -631,6 +639,11 @@ mod tests {
                 city_id: id0,
                 building_id: "granary".to_string(),
             },
+            Event::DestinationSet {
+                unit_id: id0,
+                destination: TileCoord { x: 5, y: 5 },
+            },
+            Event::DestinationCleared { unit_id: id0 },
             Event::GameOver {
                 winner: PlayerId(0),
             },

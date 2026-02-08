@@ -358,6 +358,13 @@ pub fn format_event(event: &Event) -> String {
         } => {
             format!("Building completed: {building_id}")
         }
+        Event::DestinationSet {
+            unit_id: _,
+            destination,
+        } => {
+            format!("Destination set: ({},{})", destination.x, destination.y)
+        }
+        Event::DestinationCleared { unit_id: _ } => "Destination cleared".to_string(),
         Event::GameOver { winner } => {
             format!("*** GAME OVER — Player {} wins! ***", winner.0)
         }
@@ -415,6 +422,7 @@ mod tests {
                 fortified: false,
                 skipped: false,
                 current_action: None,
+                destination: None,
             },
             UnitSnapshot {
                 id: GenId {
@@ -432,6 +440,7 @@ mod tests {
                 fortified: true,
                 skipped: false,
                 current_action: None,
+                destination: None,
             },
         ];
 
