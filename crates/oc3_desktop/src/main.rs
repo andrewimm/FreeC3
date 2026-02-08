@@ -31,15 +31,17 @@ mod instances;
 mod menu;
 mod renderer;
 mod screen;
+mod ui_layer;
 
 use animation::AnimationState;
 use camera::{Camera, CameraUniform};
 use city_view::CityViewData;
 use colors::{ownership_tint, player_color, road_tint, terrain_color};
 use input::InputState;
-use instances::{CityInstance, TileInstance, UnitInstance};
+use instances::{CityInstance, TileInstance, UIRectInstance, UnitInstance};
 use renderer::Renderer;
 use screen::UIScreen;
+use ui_layer::{build_layer_visuals, LayerEvent, PopupMenu, PopupMenuItem, RectElement, UILayer};
 
 const MAP_WIDTH: u32 = 50;
 const MAP_HEIGHT: u32 = 32;
@@ -85,6 +87,8 @@ struct GameState {
     exit_requested: bool,
     /// Data for the city view screen, populated on entry.
     city_view_data: Option<CityViewData>,
+    /// Stack of UI layers (popups, modals) rendered on top of the current screen.
+    ui_layers: Vec<UILayer>,
 }
 
 struct DesktopApp {
@@ -156,6 +160,7 @@ impl DesktopApp {
             active_screen: UIScreen::Overworld,
             exit_requested: false,
             city_view_data: None,
+            ui_layers: Vec::new(),
         });
 
         // On game start in human mode, select first moveable unit and center camera
@@ -560,6 +565,12 @@ impl ApplicationHandler for DesktopApp {
                     let sx = position.x as f32;
                     let sy = position.y as f32;
                     game.input.mouse_screen_pos = (sx, sy);
+
+                    // Pass cursor to top layer if any
+                    if let Some(top) = game.ui_layers.last_mut() {
+                        top.handle_cursor_move(sx, sy);
+                    }
+
                     // Only update hovered tile in overworld
                     if matches!(game.active_screen, UIScreen::Overworld) {
                         let (mw, mh) = game
@@ -573,6 +584,17 @@ impl ApplicationHandler for DesktopApp {
             }
             WindowEvent::MouseWheel { delta, .. } => {
                 if let Some(game) = &mut self.game_state {
+                    // Pass scroll to top layer if any
+                    if !game.ui_layers.is_empty() {
+                        let scroll_delta = match delta {
+                            winit::event::MouseScrollDelta::LineDelta(_, y) => y,
+                            winit::event::MouseScrollDelta::PixelDelta(pos) => pos.y as f32,
+                        };
+                        if let Some(top) = game.ui_layers.last_mut() {
+                            top.handle_scroll(scroll_delta);
+                        }
+                        return;
+                    }
                     // Only zoom in overworld
                     if !matches!(game.active_screen, UIScreen::Overworld) {
                         return;
@@ -688,6 +710,29 @@ impl DesktopApp {
     }
 
     fn handle_mouse_click(&mut self, button: winit::event::MouseButton) {
+        // Layer-first input dispatch
+        if let Some(game) = &mut self.game_state {
+            if !game.ui_layers.is_empty() && button == winit::event::MouseButton::Left {
+                let (sx, sy) = game.input.mouse_screen_pos;
+                let top = game.ui_layers.last_mut().unwrap();
+                if top.bounds().contains(sx, sy) {
+                    if let Some(event) = top.handle_click(sx, sy) {
+                        // Need to process the event — can't borrow self here,
+                        // so store and handle below
+                        let event = Some(event);
+                        // Process outside the mutable borrow
+                        if let Some(evt) = event {
+                            Self::process_layer_event_static(game, evt);
+                        }
+                    }
+                } else {
+                    // Click outside top layer — close it
+                    game.ui_layers.pop();
+                }
+                return;
+            }
+        }
+
         let screen = match &self.game_state {
             Some(g) => g.active_screen.clone(),
             None => return,
@@ -731,10 +776,7 @@ impl DesktopApp {
                     game.input.selected_unit = Some(u.id);
                 } else {
                     // No friendly unit — check for own city to open city view
-                    let found_city = view
-                        .own_cities
-                        .iter()
-                        .find(|c| c.position == hovered);
+                    let found_city = view.own_cities.iter().find(|c| c.position == hovered);
                     if let Some(city) = found_city {
                         let city_id = city.id;
                         self.open_city_view(city_id);
@@ -751,23 +793,87 @@ impl DesktopApp {
     }
 
     fn handle_mouse_click_city_view(&mut self, button: winit::event::MouseButton) {
-        if button == winit::event::MouseButton::Left {
-            let game = match &mut self.game_state {
-                Some(g) => g,
-                None => return,
+        if button != winit::event::MouseButton::Left {
+            return;
+        }
+        let game = match &mut self.game_state {
+            Some(g) => g,
+            None => return,
+        };
+        let (sx, sy) = game.input.mouse_screen_pos;
+        let rs = match &self.render_state {
+            Some(rs) => rs,
+            None => return,
+        };
+        let w = rs.renderer.config.width as f32;
+        let h = rs.renderer.config.height as f32;
+
+        // Close button in top-right: x > w-50, y < 30
+        if sx > w - 50.0 && sy < 30.0 {
+            let game = self.game_state.as_mut().unwrap();
+            game.active_screen = UIScreen::Overworld;
+            game.city_view_data = None;
+            return;
+        }
+
+        // Check click on "Producing:" line (line index 6 in info panel)
+        let half_h = h / 2.0;
+        let panel_start_y = half_h + 20.0;
+        let line_height = 24.0;
+        let producing_line_y = panel_start_y + 6.0 * line_height;
+
+        if sy >= producing_line_y
+            && sy < producing_line_y + line_height
+            && (30.0..400.0).contains(&sx)
+        {
+            // Open production popup
+            let city_id = match &game.active_screen {
+                UIScreen::CityView { city_id } => *city_id,
+                _ => return,
             };
-            // Check if click is on the close button area (top-right corner)
-            let (sx, sy) = game.input.mouse_screen_pos;
-            let rs = match &self.render_state {
-                Some(rs) => rs,
-                None => return,
-            };
-            let w = rs.renderer.config.width as f32;
-            // Close button in top-right: x > w-50, y < 30
-            if sx > w - 50.0 && sy < 30.0 {
+
+            let available = game.engine.available_commands(game.viewing_player);
+            let prod_cmd = available.iter().find(|cmd| {
+                matches!(
+                    cmd,
+                    oc3_core::protocol::AvailableCommand::SetProduction {
+                        city_id: cid,
+                        ..
+                    } if *cid == city_id
+                )
+            });
+
+            if let Some(oc3_core::protocol::AvailableCommand::SetProduction { options, .. }) =
+                prod_cmd
+            {
+                if options.is_empty() {
+                    return;
+                }
+
                 let game = self.game_state.as_mut().unwrap();
-                game.active_screen = UIScreen::Overworld;
-                game.city_view_data = None;
+                let items: Vec<PopupMenuItem> = options
+                    .iter()
+                    .map(|opt| PopupMenuItem {
+                        label: opt.name.clone(),
+                        detail: Some(format!("{} shields", opt.cost)),
+                        enabled: true,
+                    })
+                    .collect();
+
+                let menu = PopupMenu::new(
+                    Some("Set Production".to_string()),
+                    items,
+                    30.0,
+                    producing_line_y + line_height,
+                    w,
+                    h,
+                );
+
+                game.ui_layers.push(UILayer::ProductionPopup {
+                    city_id,
+                    menu,
+                    options: options.clone(),
+                });
             }
         }
     }
@@ -843,10 +949,7 @@ impl DesktopApp {
             .engine
             .query_city_tile_yields(player, city_id)
             .unwrap_or_default();
-        let radius_tiles = game
-            .engine
-            .query_city_radius(city_id)
-            .unwrap_or_default();
+        let radius_tiles = game.engine.query_city_radius(city_id).unwrap_or_default();
 
         // Collect tile snapshots for the radius tiles
         let tile_snapshots: Vec<TileSnapshot> = radius_tiles
@@ -997,6 +1100,21 @@ impl DesktopApp {
     }
 
     fn handle_key(&mut self, key: KeyCode) {
+        // Layer-first input dispatch
+        if let Some(game) = &mut self.game_state {
+            if !game.ui_layers.is_empty() {
+                if key == KeyCode::Escape {
+                    game.ui_layers.pop();
+                    return;
+                }
+                let top = game.ui_layers.last_mut().unwrap();
+                if let Some(evt) = top.handle_key(key) {
+                    Self::process_layer_event_static(game, evt);
+                }
+                return;
+            }
+        }
+
         let screen = match &self.game_state {
             Some(g) => g.active_screen.clone(),
             None => return,
@@ -1110,43 +1228,78 @@ impl DesktopApp {
     }
 
     fn handle_found_city(&mut self) {
-        let game = match &mut self.game_state {
-            Some(g) => g,
-            None => return,
+        let founded_city_id = {
+            let game = match &mut self.game_state {
+                Some(g) => g,
+                None => return,
+            };
+            if game.auto_play || game.game_over {
+                return;
+            }
+            let unit_id = match game.input.selected_unit {
+                Some(uid) => uid,
+                None => return,
+            };
+            if game.engine.current_player() != game.viewing_player {
+                return;
+            }
+
+            // Check if FoundCity is available for this unit
+            let available = game.engine.available_commands(game.viewing_player);
+            let can_found = available
+                .iter()
+                .any(|cmd| matches!(cmd, oc3_core::protocol::AvailableCommand::FoundCity { unit_id: uid } if *uid == unit_id));
+            if !can_found {
+                return;
+            }
+
+            let result = game.engine.submit_command(
+                game.viewing_player,
+                Command::FoundCity {
+                    settler_id: unit_id,
+                    name: String::new(), // engine will assign a name
+                },
+            );
+            game.cached_view = None;
+            game.input.selected_unit = None;
+
+            if result.errors.is_empty() {
+                // Set cheapest unit production on the new idle city
+                let available = game.engine.available_commands(game.viewing_player);
+                let mut cid = None;
+                for cmd in &available {
+                    if let oc3_core::protocol::AvailableCommand::SetProduction {
+                        city_id,
+                        options,
+                    } = cmd
+                    {
+                        let item = options
+                            .iter()
+                            .find(|o| !matches!(o.item, oc3_core::city::ProductionItem::Wealth))
+                            .or(options.first());
+                        if let Some(opt) = item {
+                            game.engine.submit_command(
+                                game.viewing_player,
+                                Command::SetProduction {
+                                    city_id: *city_id,
+                                    item: opt.item.clone(),
+                                },
+                            );
+                            cid = Some(*city_id);
+                        }
+                    }
+                }
+                game.cached_view = None;
+                cid
+            } else {
+                None
+            }
         };
-        if game.auto_play || game.game_over {
-            return;
-        }
-        let unit_id = match game.input.selected_unit {
-            Some(uid) => uid,
-            None => return,
-        };
-        if game.engine.current_player() != game.viewing_player {
-            return;
-        }
 
-        // Check if FoundCity is available for this unit
-        let available = game.engine.available_commands(game.viewing_player);
-        let can_found = available
-            .iter()
-            .any(|cmd| matches!(cmd, oc3_core::protocol::AvailableCommand::FoundCity { unit_id: uid } if *uid == unit_id));
-        if !can_found {
-            return;
-        }
-
-        let result = game.engine.submit_command(
-            game.viewing_player,
-            Command::FoundCity {
-                settler_id: unit_id,
-                name: String::new(), // engine will assign a name
-            },
-        );
-        game.cached_view = None;
-        game.input.selected_unit = None;
-
-        // Auto-set production for the new city so EndTurn becomes available
-        if result.errors.is_empty() {
-            Self::auto_set_production(game);
+        // Open city view so player can change production (borrow released above)
+        if let Some(cid) = founded_city_id {
+            self.open_city_view(cid);
+        } else if let Some(game) = &mut self.game_state {
             Self::select_first_moveable_unit(game);
         }
     }
@@ -1228,19 +1381,40 @@ impl DesktopApp {
     }
 
     fn handle_end_turn(&mut self) {
+        // Check for idle cities first — redirect to city view if any need production
+        let idle_city_id = {
+            let game = match &mut self.game_state {
+                Some(g) => g,
+                None => return,
+            };
+            if game.auto_play || game.game_over {
+                return;
+            }
+            if game.engine.current_player() != game.viewing_player {
+                return;
+            }
+
+            // Check if any owned city has no production set
+            if game.cached_view.is_none() {
+                game.cached_view = Some(game.engine.player_view(game.viewing_player));
+            }
+            let view = game.cached_view.as_ref().unwrap();
+            view.own_cities
+                .iter()
+                .find(|c| c.producing.is_none())
+                .map(|c| c.id)
+        };
+
+        if let Some(cid) = idle_city_id {
+            // Open city view for the idle city — player must set production first
+            self.open_city_view(cid);
+            return;
+        }
+
         let game = match &mut self.game_state {
             Some(g) => g,
             None => return,
         };
-        if game.auto_play || game.game_over {
-            return;
-        }
-        if game.engine.current_player() != game.viewing_player {
-            return;
-        }
-
-        // Auto-set production for idle cities (production gap stopgap)
-        Self::auto_set_production(game);
 
         // Submit EndTurn for the human player
         game.input.selected_unit = None;
@@ -1250,7 +1424,6 @@ impl DesktopApp {
         game.cached_view = None;
 
         if !result.errors.is_empty() {
-            // EndTurn still failed — shouldn't happen after auto-set, but just in case
             return;
         }
 
@@ -1340,25 +1513,54 @@ impl DesktopApp {
         game.cached_view = None;
     }
 
-    /// Auto-set production for idle cities (production gap stopgap).
-    /// Picks the first non-wealth unit option (usually warrior).
-    fn auto_set_production(game: &mut GameState) {
-        let available = game.engine.available_commands(game.viewing_player);
-        for cmd in &available {
-            if let oc3_core::protocol::AvailableCommand::SetProduction { city_id, options } = cmd {
-                // Pick the first unit option (skip Wealth)
-                let item = options
-                    .iter()
-                    .find(|o| !matches!(o.item, oc3_core::city::ProductionItem::Wealth))
-                    .or(options.first());
-                if let Some(opt) = item {
-                    game.engine.submit_command(
-                        game.viewing_player,
-                        Command::SetProduction {
-                            city_id: *city_id,
-                            item: opt.item.clone(),
-                        },
-                    );
+    /// Process an event returned from a UI layer.
+    fn process_layer_event_static(game: &mut GameState, event: LayerEvent) {
+        match event {
+            LayerEvent::Consumed => {}
+            LayerEvent::Close => {
+                game.ui_layers.pop();
+            }
+            LayerEvent::ProductionSelected { city_id, item } => {
+                game.engine.submit_command(
+                    game.viewing_player,
+                    Command::SetProduction { city_id, item },
+                );
+                game.cached_view = None;
+                game.ui_layers.pop();
+
+                // Refresh city view data if we're in city view for this city
+                if let UIScreen::CityView {
+                    city_id: view_city_id,
+                } = &game.active_screen
+                {
+                    if *view_city_id == city_id {
+                        // Refresh city view data
+                        let player = game.viewing_player;
+                        let view = game.engine.player_view(player);
+                        if let Some(city) = view.own_cities.iter().find(|c| c.id == city_id) {
+                            let tile_yields = game
+                                .engine
+                                .query_city_tile_yields(player, city_id)
+                                .unwrap_or_default();
+                            let radius_tiles =
+                                game.engine.query_city_radius(city_id).unwrap_or_default();
+                            let tile_snapshots: Vec<TileSnapshot> = radius_tiles
+                                .iter()
+                                .filter_map(|coord| {
+                                    view.visible_tiles
+                                        .iter()
+                                        .find(|t| t.coord == *coord)
+                                        .cloned()
+                                })
+                                .collect();
+                            game.city_view_data = Some(CityViewData {
+                                city: city.clone(),
+                                tile_yields,
+                                tile_snapshots,
+                            });
+                        }
+                        game.cached_view = Some(view);
+                    }
                 }
             }
         }
@@ -1548,6 +1750,8 @@ impl DesktopApp {
             })
             .collect();
 
+        let (layer_rects, layer_texts) = build_layer_visuals(&game.ui_layers);
+
         let rs = match &mut self.render_state {
             Some(rs) => rs,
             None => return,
@@ -1564,6 +1768,10 @@ impl DesktopApp {
         rs.renderer.upload_tiles(&tile_instances);
         rs.renderer.upload_units(&unit_instances);
         rs.renderer.upload_cities(&city_instances);
+
+        // Upload UI layer rects
+        let ui_rect_instances = rects_to_instances(&layer_rects, width as f32, height as f32);
+        rs.renderer.upload_ui_rects(&ui_rect_instances);
 
         // Minimap
         let minimap_w = 200.0f32;
@@ -1707,6 +1915,47 @@ impl DesktopApp {
                 });
             }
 
+            // Layer text elements
+            let mut layer_buffers: Vec<TextBuffer> = Vec::new();
+            for te in &layer_texts {
+                let mut buf = TextBuffer::new(
+                    &mut ts.font_system,
+                    Metrics::new(te.font_size, te.line_height),
+                );
+                buf.set_size(
+                    &mut ts.font_system,
+                    Some(te.max_width),
+                    Some(te.line_height + 4.0),
+                );
+                buf.set_text(
+                    &mut ts.font_system,
+                    &te.text,
+                    &Attrs::new().family(Family::Monospace),
+                    Shaping::Basic,
+                    None,
+                );
+                buf.shape_until_scroll(&mut ts.font_system, false);
+                layer_buffers.push(buf);
+            }
+
+            for (i, buf) in layer_buffers.iter().enumerate() {
+                let te = &layer_texts[i];
+                all_text_areas.push(TextArea {
+                    buffer: buf,
+                    left: te.x,
+                    top: te.y,
+                    scale: 1.0,
+                    bounds: TextBounds {
+                        left: 0,
+                        top: 0,
+                        right: width_f as i32,
+                        bottom: height_f as i32,
+                    },
+                    default_color: TextColor::rgb(te.color[0], te.color[1], te.color[2]),
+                    custom_glyphs: &[],
+                });
+            }
+
             let _ = ts.text_renderer.prepare(
                 &rs.renderer.device,
                 &rs.renderer.queue,
@@ -1774,10 +2023,8 @@ impl DesktopApp {
             path_tiles: Vec::new(),
         };
 
-        let tile_instances = apply_wrap_tile(
-            &build_tile_instances(view, &[], &overlays),
-            &wrap_offsets,
-        );
+        let tile_instances =
+            apply_wrap_tile(&build_tile_instances(view, &[], &overlays), &wrap_offsets);
         let unit_instances =
             apply_wrap_unit(&build_unit_instances(view, &game.animations), &wrap_offsets);
         let city_instances = apply_wrap_city(&build_city_instances(view), &wrap_offsets);
@@ -1805,6 +2052,7 @@ impl DesktopApp {
         rs.renderer.upload_tiles(&tile_instances);
         rs.renderer.upload_units(&unit_instances);
         rs.renderer.upload_cities(&city_instances);
+        rs.renderer.upload_ui_rects(&[]);
 
         // Minimap
         let minimap_w = 200.0f32;
@@ -1991,12 +2239,10 @@ impl DesktopApp {
             }
         }
 
-        rs.renderer
-            .window
-            .set_title(&format!(
-                "OpenC3 — Menu — Turn {} — Player {} — {:.0} FPS",
-                turn, viewing_player.0, fps
-            ));
+        rs.renderer.window.set_title(&format!(
+            "OpenC3 — Menu — Turn {} — Player {} — {:.0} FPS",
+            turn, viewing_player.0, fps
+        ));
     }
 
     fn render_city_view(&mut self, city_id: oc3_core::id::CityId) {
@@ -2056,6 +2302,8 @@ impl DesktopApp {
             });
         }
 
+        let (layer_rects, layer_texts) = build_layer_visuals(&game.ui_layers);
+
         // City view camera: centered on city, zoomed to show ~7 tiles
         let rs = match &mut self.render_state {
             Some(rs) => rs,
@@ -2087,6 +2335,10 @@ impl DesktopApp {
         rs.renderer.upload_units(&[]);
         rs.renderer.upload_cities(&[]);
 
+        // Upload UI layer rects
+        let ui_rect_instances = rects_to_instances(&layer_rects, width_f, height_f);
+        rs.renderer.upload_ui_rects(&ui_rect_instances);
+
         rs.text_state
             .viewport
             .update(&rs.renderer.queue, Resolution { width, height });
@@ -2108,6 +2360,17 @@ impl DesktopApp {
             0
         };
 
+        let producing_line = if producing_name == "None" {
+            "Producing: None  [Change]".to_string()
+        } else if turns_left > 0 {
+            format!(
+                "Producing: {} -- {} turns  [Change]",
+                producing_name, turns_left
+            )
+        } else {
+            format!("Producing: {}  [Change]", producing_name)
+        };
+
         let info_lines = vec![
             format!("{} -- Pop: {}", city.name, pop),
             String::new(),
@@ -2121,16 +2384,7 @@ impl DesktopApp {
             ),
             format!("Commerce: +{}/turn", commerce_per_turn),
             String::new(),
-            if producing_name == "None" {
-                "Producing: None".to_string()
-            } else if turns_left > 0 {
-                format!(
-                    "Producing: {} -- {} turns remaining",
-                    producing_name, turns_left
-                )
-            } else {
-                format!("Producing: {}", producing_name)
-            },
+            producing_line,
             String::new(),
             "[Escape] Close".to_string(),
         ];
@@ -2142,12 +2396,16 @@ impl DesktopApp {
             // Yield annotations on tiles (top half)
             let mut yield_buffers: Vec<(TextBuffer, f32, f32)> = Vec::new();
             for &(coord, f, s, c) in &cvd.tile_yields {
-                let screen_x = (coord.x as f32 + 0.5 - (city_pos.x as f32 + 0.5)) * city_zoom
-                    + width_f / 2.0;
-                let screen_y = (coord.y as f32 + 0.5 - (city_pos.y as f32 + 0.5)) * city_zoom
-                    + half_h / 2.0;
+                let screen_x =
+                    (coord.x as f32 + 0.5 - (city_pos.x as f32 + 0.5)) * city_zoom + width_f / 2.0;
+                let screen_y =
+                    (coord.y as f32 + 0.5 - (city_pos.y as f32 + 0.5)) * city_zoom + half_h / 2.0;
 
-                if screen_x < -50.0 || screen_x > width_f + 50.0 || screen_y < -50.0 || screen_y > half_h + 50.0 {
+                if screen_x < -50.0
+                    || screen_x > width_f + 50.0
+                    || screen_y < -50.0
+                    || screen_y > half_h + 50.0
+                {
                     continue;
                 }
 
@@ -2205,6 +2463,8 @@ impl DesktopApp {
             for (i, buf) in info_buffers.iter().enumerate() {
                 let color = if i == 0 {
                     TextColor::rgb(255, 255, 100) // City name in yellow
+                } else if i == 6 {
+                    TextColor::rgb(100, 200, 255) // Producing line in cyan (clickable)
                 } else {
                     TextColor::rgb(220, 220, 220)
                 };
@@ -2251,6 +2511,47 @@ impl DesktopApp {
                 custom_glyphs: &[],
             });
 
+            // Layer text elements
+            let mut layer_buffers: Vec<TextBuffer> = Vec::new();
+            for te in &layer_texts {
+                let mut buf = TextBuffer::new(
+                    &mut ts.font_system,
+                    Metrics::new(te.font_size, te.line_height),
+                );
+                buf.set_size(
+                    &mut ts.font_system,
+                    Some(te.max_width),
+                    Some(te.line_height + 4.0),
+                );
+                buf.set_text(
+                    &mut ts.font_system,
+                    &te.text,
+                    &Attrs::new().family(Family::Monospace),
+                    Shaping::Basic,
+                    None,
+                );
+                buf.shape_until_scroll(&mut ts.font_system, false);
+                layer_buffers.push(buf);
+            }
+
+            for (i, buf) in layer_buffers.iter().enumerate() {
+                let te = &layer_texts[i];
+                all_text_areas.push(TextArea {
+                    buffer: buf,
+                    left: te.x,
+                    top: te.y,
+                    scale: 1.0,
+                    bounds: TextBounds {
+                        left: 0,
+                        top: 0,
+                        right: width_f as i32,
+                        bottom: height_f as i32,
+                    },
+                    default_color: TextColor::rgb(te.color[0], te.color[1], te.color[2]),
+                    custom_glyphs: &[],
+                });
+            }
+
             let _ = ts.text_renderer.prepare(
                 &rs.renderer.device,
                 &rs.renderer.queue,
@@ -2287,13 +2588,27 @@ impl DesktopApp {
         }
 
         let _ = city_id; // used for type clarity
-        rs.renderer
-            .window
-            .set_title(&format!(
-                "OpenC3 — City: {} — Turn {} — {:.0} FPS",
-                cvd.city.name, turn, fps
-            ));
+        rs.renderer.window.set_title(&format!(
+            "OpenC3 — City: {} — Turn {} — {:.0} FPS",
+            cvd.city.name, turn, fps
+        ));
     }
+}
+
+/// Convert layer RectElements to GPU instances.
+fn rects_to_instances(
+    rects: &[RectElement],
+    viewport_w: f32,
+    viewport_h: f32,
+) -> Vec<UIRectInstance> {
+    rects
+        .iter()
+        .map(|r| UIRectInstance {
+            rect: [r.rect.x, r.rect.y, r.rect.w, r.rect.h],
+            color: r.color,
+            viewport: [viewport_w, viewport_h],
+        })
+        .collect()
 }
 
 /// Build simplified tile instances for the minimap (no borders, no wrapping).

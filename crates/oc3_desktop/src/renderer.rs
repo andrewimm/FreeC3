@@ -4,7 +4,7 @@ use wgpu::util::DeviceExt;
 use winit::window::Window;
 
 use crate::camera::CameraUniform;
-use crate::instances::{CityInstance, TileInstance, UnitInstance};
+use crate::instances::{CityInstance, TileInstance, UIRectInstance, UnitInstance};
 
 pub struct Renderer {
     pub surface: wgpu::Surface<'static>,
@@ -26,6 +26,9 @@ pub struct Renderer {
     pub unit_pipeline: wgpu::RenderPipeline,
     pub city_pipeline: wgpu::RenderPipeline,
 
+    // UI rect pipeline (no bind group — screen-space)
+    pub ui_rect_pipeline: wgpu::RenderPipeline,
+
     // Instance buffers (rebuilt each frame)
     pub tile_buffer: Option<wgpu::Buffer>,
     pub tile_count: u32,
@@ -35,6 +38,8 @@ pub struct Renderer {
     pub city_count: u32,
     pub minimap_tile_buffer: Option<wgpu::Buffer>,
     pub minimap_tile_count: u32,
+    pub ui_rect_buffer: Option<wgpu::Buffer>,
+    pub ui_rect_count: u32,
 }
 
 impl Renderer {
@@ -167,6 +172,8 @@ impl Renderer {
             true,
         );
 
+        let ui_rect_pipeline = Self::create_ui_rect_pipeline(&device, surface_format);
+
         Renderer {
             surface,
             device,
@@ -180,6 +187,7 @@ impl Renderer {
             tile_pipeline,
             unit_pipeline,
             city_pipeline,
+            ui_rect_pipeline,
             tile_buffer: None,
             tile_count: 0,
             unit_buffer: None,
@@ -188,6 +196,8 @@ impl Renderer {
             city_count: 0,
             minimap_tile_buffer: None,
             minimap_tile_count: 0,
+            ui_rect_buffer: None,
+            ui_rect_count: 0,
         }
     }
 
@@ -296,6 +306,66 @@ impl Renderer {
             0,
             bytemuck::cast_slice(&[*uniform]),
         );
+    }
+
+    fn create_ui_rect_pipeline(
+        device: &wgpu::Device,
+        format: wgpu::TextureFormat,
+    ) -> wgpu::RenderPipeline {
+        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("ui_rect"),
+            source: wgpu::ShaderSource::Wgsl(include_str!("shaders/ui_rect.wgsl").into()),
+        });
+
+        let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("ui_rect_layout"),
+            bind_group_layouts: &[],
+            ..Default::default()
+        });
+
+        device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("ui_rect"),
+            layout: Some(&layout),
+            vertex: wgpu::VertexState {
+                module: &shader,
+                entry_point: Some("vs_main"),
+                buffers: &[UIRectInstance::desc()],
+                compilation_options: Default::default(),
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &shader,
+                entry_point: Some("fs_main"),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format,
+                    blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+                compilation_options: Default::default(),
+            }),
+            primitive: wgpu::PrimitiveState {
+                topology: wgpu::PrimitiveTopology::TriangleList,
+                ..Default::default()
+            },
+            depth_stencil: None,
+            multisample: wgpu::MultisampleState::default(),
+            multiview_mask: None,
+            cache: None,
+        })
+    }
+
+    pub fn upload_ui_rects(&mut self, instances: &[UIRectInstance]) {
+        self.ui_rect_count = instances.len() as u32;
+        if instances.is_empty() {
+            self.ui_rect_buffer = None;
+            return;
+        }
+        self.ui_rect_buffer = Some(self.device.create_buffer_init(
+            &wgpu::util::BufferInitDescriptor {
+                label: Some("ui_rect_instances"),
+                contents: bytemuck::cast_slice(instances),
+                usage: wgpu::BufferUsages::VERTEX,
+            },
+        ));
     }
 
     pub fn upload_minimap_tiles(&mut self, instances: &[TileInstance]) {
@@ -413,6 +483,13 @@ impl Renderer {
                 );
                 // Reset camera bind group for text
                 render_pass.set_bind_group(0, &self.camera_bind_group, &[]);
+            }
+
+            // Pass 3.7: UI rectangles (screen-space, alpha-blended)
+            if let Some(ref buf) = self.ui_rect_buffer {
+                render_pass.set_pipeline(&self.ui_rect_pipeline);
+                render_pass.set_vertex_buffer(0, buf.slice(..));
+                render_pass.draw(0..6, 0..self.ui_rect_count);
             }
 
             // Pass 4: Text overlays

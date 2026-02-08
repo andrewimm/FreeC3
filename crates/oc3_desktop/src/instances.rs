@@ -80,3 +80,28 @@ impl CityInstance {
         }
     }
 }
+
+/// GPU instance data for screen-space UI rectangles. Must match ui_rect.wgsl UIRectInstance.
+#[repr(C)]
+#[derive(Debug, Copy, Clone, bytemuck::Pod, bytemuck::Zeroable)]
+pub struct UIRectInstance {
+    pub rect: [f32; 4],     // x, y, w, h in pixels
+    pub color: [f32; 4],    // RGBA
+    pub viewport: [f32; 2], // viewport_w, viewport_h
+}
+
+impl UIRectInstance {
+    pub const ATTRIBS: [wgpu::VertexAttribute; 3] = wgpu::vertex_attr_array![
+        0 => Float32x4,  // rect
+        1 => Float32x4,  // color
+        2 => Float32x2,  // viewport
+    ];
+
+    pub fn desc() -> wgpu::VertexBufferLayout<'static> {
+        wgpu::VertexBufferLayout {
+            array_stride: std::mem::size_of::<UIRectInstance>() as wgpu::BufferAddress,
+            step_mode: wgpu::VertexStepMode::Instance,
+            attributes: &Self::ATTRIBS,
+        }
+    }
+}
