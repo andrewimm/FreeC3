@@ -2107,3 +2107,216 @@ fn test_settler_production_pop_min_1() {
         "population should be 1 (min) after settler from pop 3"
     );
 }
+
+// ── can_produce callback tests ───────────────────────────────
+
+#[test]
+fn test_galley_blocked_in_inland_city() {
+    let mut engine = Engine::new_game(&test_config()).unwrap();
+    // All tiles are grassland by default — no coast, so city is inland
+    let city_id = found_city(&mut engine, PlayerId(0), TileCoord { x: 5, y: 5 }, "Rome");
+
+    let galley_type_id = {
+        let world = engine.world.borrow();
+        world.unit_types.get_by_name("galley").unwrap().id
+    };
+
+    let result = engine.submit_command(
+        PlayerId(0),
+        Command::SetProduction {
+            city_id,
+            item: crate::city::ProductionItem::Unit {
+                unit_type_id: galley_type_id,
+            },
+        },
+    );
+    assert!(
+        !result.is_ok(),
+        "galley production should be blocked in inland city"
+    );
+    assert!(result.errors[0].to_string().contains("coastal"));
+}
+
+#[test]
+fn test_galley_allowed_in_coastal_city() {
+    let mut engine = Engine::new_game(&test_config()).unwrap();
+    // Place coast adjacent to city center
+    {
+        let mut world = engine.world.borrow_mut();
+        let idx = world.tiles.idx(6, 5);
+        world.tiles.terrain[idx] = crate::tile::Terrain::Coast;
+    }
+    let city_id = found_city(&mut engine, PlayerId(0), TileCoord { x: 5, y: 5 }, "Rome");
+
+    let galley_type_id = {
+        let world = engine.world.borrow();
+        world.unit_types.get_by_name("galley").unwrap().id
+    };
+
+    let result = engine.submit_command(
+        PlayerId(0),
+        Command::SetProduction {
+            city_id,
+            item: crate::city::ProductionItem::Unit {
+                unit_type_id: galley_type_id,
+            },
+        },
+    );
+    assert!(
+        result.is_ok(),
+        "galley production should succeed in coastal city: {:?}",
+        result.errors
+    );
+}
+
+#[test]
+fn test_galley_filtered_from_available_commands_in_inland_city() {
+    let mut engine = Engine::new_game(&test_config()).unwrap();
+    let city_id = found_city(&mut engine, PlayerId(0), TileCoord { x: 5, y: 5 }, "Rome");
+    set_production_warrior(&mut engine, PlayerId(0), city_id);
+
+    let available = engine.available_commands(PlayerId(0));
+    for cmd in &available {
+        if let AvailableCommand::SetProduction {
+            city_id: cid,
+            options,
+        } = cmd
+        {
+            if *cid == city_id {
+                assert!(
+                    !options.iter().any(|o| o.name == "galley"),
+                    "galley should not be in production options for inland city"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn test_galley_in_available_commands_for_coastal_city() {
+    let mut engine = Engine::new_game(&test_config()).unwrap();
+    {
+        let mut world = engine.world.borrow_mut();
+        let idx = world.tiles.idx(6, 5);
+        world.tiles.terrain[idx] = crate::tile::Terrain::Coast;
+    }
+    let city_id = found_city(&mut engine, PlayerId(0), TileCoord { x: 5, y: 5 }, "Rome");
+    set_production_warrior(&mut engine, PlayerId(0), city_id);
+
+    let available = engine.available_commands(PlayerId(0));
+    for cmd in &available {
+        if let AvailableCommand::SetProduction {
+            city_id: cid,
+            options,
+        } = cmd
+        {
+            if *cid == city_id {
+                assert!(
+                    options.iter().any(|o| o.name == "galley"),
+                    "galley should be in production options for coastal city"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn test_can_produce_settler_via_lua_callback() {
+    // Verifies the settler pop check now comes from the Lua can_produce callback
+    let mut engine = Engine::new_game(&test_config()).unwrap();
+    let city_id = found_city(&mut engine, PlayerId(0), TileCoord { x: 5, y: 5 }, "Rome");
+
+    let settler_type_id = {
+        let world = engine.world.borrow();
+        world.unit_types.get_by_name("settler").unwrap().id
+    };
+
+    // Pop 1: should be blocked
+    let result = engine.submit_command(
+        PlayerId(0),
+        Command::SetProduction {
+            city_id,
+            item: crate::city::ProductionItem::Unit {
+                unit_type_id: settler_type_id,
+            },
+        },
+    );
+    assert!(!result.is_ok(), "settler should be blocked at pop 1");
+    assert!(result.errors[0].to_string().contains("population"));
+
+    // Pop 2: should still be blocked
+    {
+        let mut world = engine.world.borrow_mut();
+        let idx = world.cities.get(city_id).unwrap();
+        world.cities.population[idx] = 2;
+    }
+    let result = engine.submit_command(
+        PlayerId(0),
+        Command::SetProduction {
+            city_id,
+            item: crate::city::ProductionItem::Unit {
+                unit_type_id: settler_type_id,
+            },
+        },
+    );
+    assert!(!result.is_ok(), "settler should be blocked at pop 2");
+
+    // Pop 3: should succeed
+    {
+        let mut world = engine.world.borrow_mut();
+        let idx = world.cities.get(city_id).unwrap();
+        world.cities.population[idx] = 3;
+    }
+    let result = engine.submit_command(
+        PlayerId(0),
+        Command::SetProduction {
+            city_id,
+            item: crate::city::ProductionItem::Unit {
+                unit_type_id: settler_type_id,
+            },
+        },
+    );
+    assert!(
+        result.is_ok(),
+        "settler should be allowed at pop 3: {:?}",
+        result.errors
+    );
+}
+
+#[test]
+fn test_buildable_options_includes_wealth() {
+    let mut engine = Engine::new_game(&test_config()).unwrap();
+    let city_id = found_city(&mut engine, PlayerId(0), TileCoord { x: 5, y: 5 }, "Rome");
+
+    let options = engine.buildable_options(city_id);
+    assert!(
+        options.iter().any(|o| o.name == "wealth"),
+        "buildable_options should always include wealth"
+    );
+}
+
+#[test]
+fn test_buildable_options_filters_by_can_produce() {
+    let mut engine = Engine::new_game(&test_config()).unwrap();
+    // Inland city: no coast adjacent
+    let city_id = found_city(&mut engine, PlayerId(0), TileCoord { x: 5, y: 5 }, "Rome");
+
+    let options = engine.buildable_options(city_id);
+
+    // Should have warrior, swordsman, scout, worker, wealth
+    assert!(options.iter().any(|o| o.name == "warrior"));
+    assert!(options.iter().any(|o| o.name == "swordsman"));
+    assert!(options.iter().any(|o| o.name == "scout"));
+    assert!(options.iter().any(|o| o.name == "worker"));
+    assert!(options.iter().any(|o| o.name == "wealth"));
+
+    // Should NOT have galley (inland) or settler (pop 1)
+    assert!(
+        !options.iter().any(|o| o.name == "galley"),
+        "galley should be filtered out for inland city"
+    );
+    assert!(
+        !options.iter().any(|o| o.name == "settler"),
+        "settler should be filtered out for pop 1 city"
+    );
+}

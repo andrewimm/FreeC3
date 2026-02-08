@@ -1,14 +1,11 @@
 -- City production rules for the base mod
 
--- on_can_produce: validates if a city can produce the requested item
+-- on_can_produce: global validation hook for city production
+-- Fires after per-unit-type can_produce callbacks.
+-- Context: city_id, city_name, x, y, population, player_id, is_coastal,
+--          unit_type_name, cost, blocked, reason
 register_hook("on_can_produce", function(ctx)
     -- Placeholder: always allow for now (tech requirements not yet implemented)
-    -- Check civ-specific units if requires_civ is set
-    if ctx.requires_civ and ctx.requires_civ ~= "" then
-        -- For now, block civ-specific units since civs aren't implemented
-        ctx.blocked = true
-        ctx.reason = "requires civilization: " .. ctx.requires_civ
-    end
     return ctx
 end, 50)
 

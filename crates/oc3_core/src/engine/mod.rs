@@ -250,6 +250,8 @@ impl Engine {
         let mut commands = Vec::new();
         let mut action_candidates: Vec<(crate::id::UnitId, String, String, Option<String>)> =
             Vec::new();
+        let mut city_ids_for_player: Vec<(crate::id::CityId, bool)> = Vec::new();
+        let has_unhandled_unit;
 
         {
             let world = self.world.borrow();
@@ -356,71 +358,38 @@ impl Engine {
                 }
             }
 
-            // SetProduction: for each city owned by this player
-            // Build the base list of producible unit types (non-settler) + wealth
-            let base_options: Vec<crate::protocol::ProductionOption> = world
-                .unit_types
-                .iter()
-                .filter(|ut| !ut.actions.contains(&"found_city".to_string()))
-                .map(|ut| crate::protocol::ProductionOption {
-                    name: ut.name.clone(),
-                    item: crate::city::ProductionItem::Unit {
-                        unit_type_id: ut.id,
-                    },
-                    cost: ut.cost,
-                })
-                .collect();
-            let settler_options: Vec<crate::protocol::ProductionOption> = world
-                .unit_types
-                .iter()
-                .filter(|ut| ut.actions.contains(&"found_city".to_string()))
-                .map(|ut| crate::protocol::ProductionOption {
-                    name: ut.name.clone(),
-                    item: crate::city::ProductionItem::Unit {
-                        unit_type_id: ut.id,
-                    },
-                    cost: ut.cost,
-                })
-                .collect();
-            let wealth_option = crate::protocol::ProductionOption {
-                name: "wealth".to_string(),
-                item: crate::city::ProductionItem::Wealth,
-                cost: 0,
-            };
+            // Collect city info for production options (built outside borrow)
+            for (cid, idx) in world.cities.iter_alive() {
+                if world.cities.owner[idx] == player {
+                    let has_prod = world.cities.producing[idx].is_some();
+                    city_ids_for_player.push((cid, has_prod));
+                }
+            }
 
             // Check if any unit has movement remaining and hasn't been dealt with
-            let has_unhandled_unit = world.units.iter_alive().any(|(_, idx)| {
+            has_unhandled_unit = world.units.iter_alive().any(|(_, idx)| {
                 world.units.owner[idx] == player
                     && world.units.movement[idx] > 0
                     && !world.units.fortified[idx]
                     && !world.units.skipped[idx]
                     && world.units.current_action[idx].is_none()
             });
+        }
 
-            let mut has_idle_city = false;
-            for (cid, idx) in world.cities.iter_alive() {
-                if world.cities.owner[idx] == player {
-                    if world.cities.producing[idx].is_none() {
-                        has_idle_city = true;
-                    }
-                    let mut options = base_options.clone();
-                    // Only offer settler-type units if this city has pop >= 3
-                    if world.cities.population[idx] >= 3 {
-                        options.extend(settler_options.iter().cloned());
-                    }
-                    options.push(wealth_option.clone());
-                    commands.push(AvailableCommand::SetProduction {
-                        city_id: cid,
-                        options,
-                    });
-                }
-            }
+        // SetProduction: build options per city using can_produce callbacks
+        let has_idle_city = city_ids_for_player.iter().any(|(_, has_prod)| !has_prod);
+        for (city_id, _) in &city_ids_for_player {
+            let options = self.buildable_options(*city_id);
+            commands.push(AvailableCommand::SetProduction {
+                city_id: *city_id,
+                options,
+            });
+        }
 
-            // EndTurn is only available when all cities have production set
-            // and all units have been handled (moved, fortified, or skipped)
-            if !has_idle_city && !has_unhandled_unit {
-                commands.push(AvailableCommand::EndTurn);
-            }
+        // EndTurn is only available when all cities have production set
+        // and all units have been handled (moved, fortified, or skipped)
+        if !has_idle_city && !has_unhandled_unit {
+            commands.push(AvailableCommand::EndTurn);
         }
 
         // UnitAction: check valid_conditions for each action candidate

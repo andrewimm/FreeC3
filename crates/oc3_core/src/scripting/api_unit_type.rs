@@ -12,15 +12,13 @@ use crate::world::World;
 pub fn register(lua: &Lua) -> LuaResult<()> {
     let ut_table = lua.create_table()?;
 
+    // Initialize the __unit_type_handlers global table
+    lua.load("__unit_type_handlers = __unit_type_handlers or {}")
+        .exec()?;
+
     ut_table.set(
         "define",
         lua.create_function(|lua, table: Table| {
-            let world = lua
-                .app_data_ref::<Rc<RefCell<World>>>()
-                .ok_or_else(|| mlua::Error::external("world not initialized"))?
-                .clone();
-            let mut world = world.borrow_mut();
-
             let name: String = table
                 .get("name")
                 .or_else(|_| table.get::<String>("id"))
@@ -66,22 +64,41 @@ pub fn register(lua: &Lua) -> LuaResult<()> {
                 .map(UnitTypeId);
             let requires_civ: Option<String> = table.get("requires_civ").unwrap_or(None);
 
-            let ut = UnitType {
-                id: UnitTypeId(0), // will be overwritten by register()
-                name,
-                attack,
-                defense,
-                movement,
-                max_hp,
-                cost,
-                category,
-                traits,
-                actions,
-                replaces,
-                requires_civ,
-            };
+            // Store can_produce callback in __unit_type_handlers[name]
+            {
+                let handlers: Table = lua.globals().get("__unit_type_handlers")?;
+                let handler_entry = lua.create_table()?;
+                if let Ok(can_produce) = table.get::<mlua::Function>("can_produce") {
+                    handler_entry.set("can_produce", can_produce)?;
+                }
+                handlers.set(name.as_str(), handler_entry)?;
+            }
 
-            let assigned_id = world.unit_types.register(ut);
+            // Register the unit type in the world
+            let assigned_id = {
+                let world = lua
+                    .app_data_ref::<Rc<RefCell<World>>>()
+                    .ok_or_else(|| mlua::Error::external("world not initialized"))?
+                    .clone();
+                let mut world = world.borrow_mut();
+
+                let ut = UnitType {
+                    id: UnitTypeId(0), // will be overwritten by register()
+                    name,
+                    attack,
+                    defense,
+                    movement,
+                    max_hp,
+                    cost,
+                    category,
+                    traits,
+                    actions,
+                    replaces,
+                    requires_civ,
+                };
+
+                world.unit_types.register(ut)
+            };
             Ok(assigned_id.0 as i64)
         })?,
     )?;
@@ -392,5 +409,119 @@ mod tests {
             "settler traits should be empty (found_city moved to actions)"
         );
         assert_eq!(settler.actions, vec!["found_city"]);
+    }
+
+    #[test]
+    fn test_can_produce_callback_stored_in_handlers() {
+        let engine = setup();
+        engine
+            .lua
+            .load(
+                r#"
+                UnitType.define({
+                    name = "galley",
+                    category = "naval",
+                    can_produce = function(ctx)
+                        if not ctx.is_coastal then
+                            ctx.blocked = true
+                            ctx.reason = "requires a coastal city"
+                        end
+                        return ctx
+                    end,
+                })
+                "#,
+            )
+            .exec()
+            .unwrap();
+
+        let has_callback: bool = engine
+            .lua
+            .load(r#"return type(__unit_type_handlers["galley"].can_produce) == "function""#)
+            .eval()
+            .unwrap();
+        assert!(has_callback, "can_produce callback should be stored");
+    }
+
+    #[test]
+    fn test_can_produce_callback_blocks_when_expected() {
+        let engine = setup();
+        engine
+            .lua
+            .load(
+                r#"
+                UnitType.define({
+                    name = "test_unit",
+                    can_produce = function(ctx)
+                        ctx.blocked = true
+                        ctx.reason = "always blocked"
+                        return ctx
+                    end,
+                })
+                "#,
+            )
+            .exec()
+            .unwrap();
+
+        let blocked: bool = engine
+            .lua
+            .load(
+                r#"
+                local ctx = { is_coastal = false, blocked = false, reason = "" }
+                local result = __unit_type_handlers["test_unit"].can_produce(ctx)
+                return result.blocked
+                "#,
+            )
+            .eval()
+            .unwrap();
+        assert!(blocked);
+    }
+
+    #[test]
+    fn test_no_can_produce_means_no_handler_entry() {
+        let engine = setup();
+        engine
+            .lua
+            .load(
+                r#"
+                UnitType.define({
+                    name = "warrior",
+                    category = "melee",
+                })
+                "#,
+            )
+            .exec()
+            .unwrap();
+
+        // Handler entry exists but has no can_produce
+        let has_callback: bool = engine
+            .lua
+            .load(r#"return __unit_type_handlers["warrior"].can_produce ~= nil"#)
+            .eval()
+            .unwrap();
+        assert!(
+            !has_callback,
+            "warrior should not have a can_produce callback"
+        );
+    }
+
+    #[test]
+    fn test_base_mod_settler_has_can_produce() {
+        let engine = setup();
+        let mod_dir = ScriptEngine::find_mod_dir("base");
+        engine.load_mod(&mod_dir).unwrap();
+
+        let has_callback: bool = engine
+            .lua
+            .load(r#"return type(__unit_type_handlers["settler"].can_produce) == "function""#)
+            .eval()
+            .unwrap();
+        assert!(has_callback, "base mod settler should have can_produce");
+
+        let has_galley: bool = engine
+            .lua
+            .load(r#"return type(__unit_type_handlers["galley"].can_produce) == "function""#)
+            .eval()
+            .unwrap();
+        assert!(has_galley, "base mod galley should have can_produce");
     }
 }

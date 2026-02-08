@@ -39,6 +39,13 @@ UnitType.define({
     max_hp = 2,
     cost = 30,
     category = "naval",
+    can_produce = function(ctx)
+        if not ctx.is_coastal then
+            ctx.blocked = true
+            ctx.reason = "requires a coastal city"
+        end
+        return ctx
+    end,
 })
 
 UnitType.define({
@@ -50,6 +57,13 @@ UnitType.define({
     cost = 30,
     category = "civilian",
     actions = {"found_city"},
+    can_produce = function(ctx)
+        if ctx.population < 3 then
+            ctx.blocked = true
+            ctx.reason = "city needs population 3 or more to build a settler"
+        end
+        return ctx
+    end,
 })
 
 UnitType.define({

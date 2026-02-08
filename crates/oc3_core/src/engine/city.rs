@@ -285,6 +285,137 @@ impl Engine {
         }
     }
 
+    /// Checks whether a city can produce a given unit type.
+    /// Returns None if production is allowed, Some(reason) if blocked.
+    /// Calls per-type `can_produce` callback (from UnitType.define), then
+    /// fires the global `on_can_produce` hook.
+    pub(super) fn check_can_produce(
+        &self,
+        city_id: crate::id::CityId,
+        unit_type_name: &str,
+    ) -> Option<String> {
+        // Gather context from world
+        let (city_id_lua, city_name, cx, cy, population, player_id, is_coastal, cost) = {
+            let world = self.world.borrow();
+            let idx = match world.cities.get(city_id) {
+                Some(i) => i,
+                None => return Some("invalid city".to_string()),
+            };
+            let pos = world.cities.position[idx];
+            let owner = world.cities.owner[idx];
+            let pop = world.cities.population[idx];
+            let name = world.cities.name[idx].clone();
+            let cost = world
+                .unit_types
+                .get_by_name(unit_type_name)
+                .map(|ut| ut.cost)
+                .unwrap_or(0);
+
+            // Check if city is coastal (any adjacent tile is coast or ocean)
+            let neighbors = world.tiles.neighbors(pos.x, pos.y);
+            let coastal = neighbors.iter().any(|n| {
+                let tidx = world.tiles.idx(n.x, n.y);
+                matches!(
+                    world.tiles.terrain[tidx],
+                    crate::tile::Terrain::Coast | crate::tile::Terrain::Ocean
+                )
+            });
+
+            let lua_id = (city_id.generation as i64) << 32 | city_id.index as i64;
+            (
+                lua_id,
+                name,
+                pos.x,
+                pos.y,
+                pop,
+                owner.0 as i64,
+                coastal,
+                cost,
+            )
+        };
+
+        let code = format!(
+            r#"
+            local ctx = {{
+                city_id = {city_id_lua},
+                city_name = "{city_name}",
+                x = {cx},
+                y = {cy},
+                population = {population},
+                player_id = {player_id},
+                is_coastal = {is_coastal},
+                unit_type_name = "{unit_type_name}",
+                cost = {cost},
+                blocked = false,
+                reason = ""
+            }}
+            local handlers = __unit_type_handlers["{unit_type_name}"]
+            if handlers and handlers.can_produce then
+                ctx = handlers.can_produce(ctx)
+                if ctx.blocked then
+                    return ctx
+                end
+            end
+            ctx = fire_hook("on_can_produce", ctx)
+            return ctx
+            "#,
+            is_coastal = if is_coastal { "true" } else { "false" },
+        );
+
+        match self.scripts.lua.load(&code).eval::<mlua::Table>() {
+            Ok(table) => {
+                if table.get::<bool>("blocked").unwrap_or(false) {
+                    Some(
+                        table
+                            .get::<String>("reason")
+                            .unwrap_or_else(|_| "cannot produce this item".to_string()),
+                    )
+                } else {
+                    None
+                }
+            }
+            Err(_) => None,
+        }
+    }
+
+    /// Returns the list of buildable production options for a city.
+    /// Calls `check_can_produce` for each unit type and always appends wealth.
+    pub(super) fn buildable_options(
+        &self,
+        city_id: crate::id::CityId,
+    ) -> Vec<crate::protocol::ProductionOption> {
+        let unit_types_info: Vec<(String, crate::types::UnitTypeId, i32)> = {
+            let world = self.world.borrow();
+            world
+                .unit_types
+                .iter()
+                .map(|ut| (ut.name.clone(), ut.id, ut.cost))
+                .collect()
+        };
+
+        let mut options = Vec::new();
+        for (name, type_id, cost) in &unit_types_info {
+            if self.check_can_produce(city_id, name).is_none() {
+                options.push(crate::protocol::ProductionOption {
+                    name: name.clone(),
+                    item: crate::city::ProductionItem::Unit {
+                        unit_type_id: *type_id,
+                    },
+                    cost: *cost,
+                });
+            }
+        }
+
+        // Wealth is always available
+        options.push(crate::protocol::ProductionOption {
+            name: "wealth".to_string(),
+            item: crate::city::ProductionItem::Wealth,
+            cost: 0,
+        });
+
+        options
+    }
+
     /// Sets the production item for a city owned by the player.
     pub(super) fn handle_set_production(
         &mut self,
@@ -293,7 +424,7 @@ impl Engine {
         item: crate::city::ProductionItem,
     ) -> CommandResult {
         // Validate city exists and player owns it
-        let (city_name, current_producing) = {
+        let current_producing = {
             let world = self.world.borrow();
             let idx = match world.cities.get(city_id) {
                 Some(i) => i,
@@ -302,10 +433,7 @@ impl Engine {
             if world.cities.owner[idx] != player {
                 return CommandResult::err(GameError::InvalidUnit);
             }
-            (
-                world.cities.name[idx].clone(),
-                world.cities.producing[idx].clone(),
-            )
+            world.cities.producing[idx].clone()
         };
 
         // Resolve the item to get its name and cost
@@ -324,46 +452,10 @@ impl Engine {
             crate::city::ProductionItem::Wealth => ("wealth".to_string(), 0),
         };
 
-        // Defense-in-depth: reject settler production if city pop < 3
-        if let crate::city::ProductionItem::Unit { unit_type_id } = &item {
-            let world = self.world.borrow();
-            let is_settler = world
-                .unit_types
-                .get(*unit_type_id)
-                .is_some_and(|ut| ut.actions.contains(&"found_city".to_string()));
-            if is_settler {
-                let city_idx = world.cities.get(city_id).unwrap();
-                if world.cities.population[city_idx] < 3 {
-                    return CommandResult::err(GameError::Custom(
-                        "city needs population 3 or more to build a settler".to_string(),
-                    ));
-                }
-            }
-        }
-
-        // Fire on_can_produce hook for validation (skip for wealth — always valid)
+        // Validate via can_produce callbacks and on_can_produce hook (skip for wealth)
         if !matches!(item, crate::city::ProductionItem::Wealth) {
-            let code = format!(
-                r#"
-                local ctx = {{
-                    city_name = "{city_name}",
-                    item_name = "{item_name}",
-                    cost = {cost},
-                    blocked = false,
-                    reason = ""
-                }}
-                ctx = fire_hook("on_can_produce", ctx)
-                return ctx
-                "#,
-            );
-
-            if let Ok(table) = self.scripts.lua.load(&code).eval::<mlua::Table>() {
-                if table.get::<bool>("blocked").unwrap_or(false) {
-                    let reason = table
-                        .get::<String>("reason")
-                        .unwrap_or_else(|_| "cannot produce this item".to_string());
-                    return CommandResult::err(GameError::Custom(reason));
-                }
+            if let Some(reason) = self.check_can_produce(city_id, &item_name) {
+                return CommandResult::err(GameError::Custom(reason));
             }
         }
 
