@@ -336,9 +336,7 @@ pub enum LayerEvent {
         item: ProductionItem,
     },
     /// A technology was selected for research.
-    TechSelected {
-        tech_id: String,
-    },
+    TechSelected { tech_id: String },
 }
 
 /// A UI layer that sits on top of the game screen.

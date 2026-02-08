@@ -42,10 +42,7 @@ fn test_palace_not_in_buildable_options() {
 
     let options = engine.buildable_options(city_id);
     let has_palace = options.iter().any(|o| o.name == "Palace");
-    assert!(
-        !has_palace,
-        "Palace should not appear in buildable options"
-    );
+    assert!(!has_palace, "Palace should not appear in buildable options");
 }
 
 #[test]
@@ -62,10 +59,7 @@ fn test_palace_set_production_rejected() {
             },
         },
     );
-    assert!(
-        !result.is_ok(),
-        "Setting production to Palace should fail"
-    );
+    assert!(!result.is_ok(), "Setting production to Palace should fail");
 }
 
 // ── Building appears in buildable_options ─────────────────────────
@@ -131,7 +125,10 @@ fn test_building_production_completes_and_adds_to_city() {
             },
         },
     );
-    assert!(result.is_ok(), "Setting production to Granary should succeed");
+    assert!(
+        result.is_ok(),
+        "Setting production to Granary should succeed"
+    );
 
     // Give enough shields to complete the building
     {
@@ -141,10 +138,7 @@ fn test_building_production_completes_and_adds_to_city() {
     }
 
     // End turn for player 0 (skip warrior for player 1)
-    engine.submit_command(
-        PlayerId(0),
-        Command::EndTurn,
-    );
+    engine.submit_command(PlayerId(0), Command::EndTurn);
 
     // Player 1 ends turn (skip their units)
     {
@@ -164,10 +158,9 @@ fn test_building_production_completes_and_adds_to_city() {
     let result = engine.submit_command(PlayerId(1), Command::EndTurn);
 
     // Check for BuildingCompleted event
-    let has_building_complete = result
-        .events
-        .iter()
-        .any(|e| matches!(e, Event::BuildingCompleted { building_id, .. } if building_id == "granary"));
+    let has_building_complete = result.events.iter().any(
+        |e| matches!(e, Event::BuildingCompleted { building_id, .. } if building_id == "granary"),
+    );
     assert!(
         has_building_complete,
         "Should have BuildingCompleted event for granary, events: {:?}",
@@ -374,9 +367,7 @@ fn test_city_get_buildings_attr() {
     let first: String = engine
         .scripts()
         .lua
-        .load(format!(
-            r#"return City.get({cid_lua}, "buildings")[1]"#
-        ))
+        .load(format!(r#"return City.get({cid_lua}, "buildings")[1]"#))
         .eval()
         .unwrap();
     assert_eq!(first, "palace");

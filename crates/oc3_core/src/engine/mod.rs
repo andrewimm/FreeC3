@@ -498,16 +498,13 @@ impl Engine {
             }
 
             // Check if research validation is needed
-            needs_research_check = world
-                .players
-                .get(player.0 as usize)
-                .is_some_and(|p| {
-                    p.researching.is_none()
-                        && world
-                            .cities
-                            .iter_alive()
-                            .any(|(_, idx)| world.cities.owner[idx] == player)
-                });
+            needs_research_check = world.players.get(player.0 as usize).is_some_and(|p| {
+                p.researching.is_none()
+                    && world
+                        .cities
+                        .iter_alive()
+                        .any(|(_, idx)| world.cities.owner[idx] == player)
+            });
         }
 
         // Validate research is set (outside borrow since available_techs borrows world)
@@ -551,22 +548,14 @@ impl Engine {
                 .players
                 .get(player.0 as usize)
                 .and_then(|p| p.researching.clone())
-                .and_then(|tech_id| {
-                    world
-                        .tech_registry
-                        .get(&tech_id)
-                        .map(|t| (tech_id, t.cost))
-                });
+                .and_then(|tech_id| world.tech_registry.get(&tech_id).map(|t| (tech_id, t.cost)));
             if let Some((tech_id, tech_cost)) = tech_info {
                 if let Some(p) = world.players.get_mut(player.0 as usize) {
                     if p.science >= tech_cost {
                         p.science -= tech_cost;
                         p.researched_techs.push(tech_id.clone());
                         p.researching = None;
-                        events.push(Event::TechResearched {
-                            player,
-                            tech_id,
-                        });
+                        events.push(Event::TechResearched { player, tech_id });
                     }
                 }
             }
@@ -758,7 +747,11 @@ impl Engine {
                     "already researched: {tech_id}"
                 )));
             }
-            if !tech.requires.iter().all(|req| p.researched_techs.contains(req)) {
+            if !tech
+                .requires
+                .iter()
+                .all(|req| p.researched_techs.contains(req))
+            {
                 return CommandResult::err(GameError::Custom(format!(
                     "prerequisites not met for: {tech_id}"
                 )));
@@ -773,10 +766,7 @@ impl Engine {
             }
         }
 
-        CommandResult::ok(Event::ResearchSet {
-            player,
-            tech_id,
-        })
+        CommandResult::ok(Event::ResearchSet { player, tech_id })
     }
 
     /// Fire a simple hook with key-value pairs as the context table.

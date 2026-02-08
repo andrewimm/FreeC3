@@ -18,7 +18,11 @@ fn test_set_research_command() {
             tech_id: "bronze_working".to_string(),
         },
     );
-    assert!(result.is_ok(), "SetResearch should succeed: {:?}", result.errors);
+    assert!(
+        result.is_ok(),
+        "SetResearch should succeed: {:?}",
+        result.errors
+    );
 
     // Verify event
     let has_event = result.events.iter().any(|e| {
@@ -57,7 +61,9 @@ fn test_set_research_already_researched() {
     // Manually mark a tech as researched
     {
         let mut world = engine.world.borrow_mut();
-        world.players[0].researched_techs.push("alphabet".to_string());
+        world.players[0]
+            .researched_techs
+            .push("alphabet".to_string());
     }
 
     let result = engine.submit_command(
@@ -88,13 +94,18 @@ fn test_science_accumulation_at_end_turn() {
     // Verify research is set (done by found_city helper)
     {
         let world = engine.world.borrow();
-        assert!(world.players[0].researching.is_some(), "research should be set");
+        assert!(
+            world.players[0].researching.is_some(),
+            "research should be set"
+        );
     }
 
     // Skip all units for P0
     let p0_units: Vec<crate::id::UnitId> = {
         let world = engine.world.borrow();
-        world.units.iter_alive()
+        world
+            .units
+            .iter_alive()
             .filter(|(_, idx)| world.units.owner[*idx] == PlayerId(0))
             .map(|(uid, _)| uid)
             .collect()
@@ -105,7 +116,11 @@ fn test_science_accumulation_at_end_turn() {
 
     // End P0's turn
     let result = engine.submit_command(PlayerId(0), Command::EndTurn);
-    assert!(result.is_ok(), "EndTurn should succeed: {:?}", result.errors);
+    assert!(
+        result.is_ok(),
+        "EndTurn should succeed: {:?}",
+        result.errors
+    );
 
     // Check science accumulated
     let world = engine.world.borrow();
@@ -134,7 +149,9 @@ fn test_science_does_not_accumulate_without_research() {
     // Skip all units
     let p0_units: Vec<crate::id::UnitId> = {
         let world = engine.world.borrow();
-        world.units.iter_alive()
+        world
+            .units
+            .iter_alive()
             .filter(|(_, idx)| world.units.owner[*idx] == PlayerId(0))
             .map(|(uid, _)| uid)
             .collect()
@@ -144,7 +161,11 @@ fn test_science_does_not_accumulate_without_research() {
     }
 
     let result = engine.submit_command(PlayerId(0), Command::EndTurn);
-    assert!(result.is_ok(), "EndTurn should succeed: {:?}", result.errors);
+    assert!(
+        result.is_ok(),
+        "EndTurn should succeed: {:?}",
+        result.errors
+    );
 
     let world = engine.world.borrow();
     assert_eq!(
@@ -171,7 +192,9 @@ fn test_tech_completion_with_overflow() {
     // Skip all units and end turn
     let p0_units: Vec<crate::id::UnitId> = {
         let world = engine.world.borrow();
-        world.units.iter_alive()
+        world
+            .units
+            .iter_alive()
             .filter(|(_, idx)| world.units.owner[*idx] == PlayerId(0))
             .map(|(uid, _)| uid)
             .collect()
@@ -181,7 +204,11 @@ fn test_tech_completion_with_overflow() {
     }
 
     let result = engine.submit_command(PlayerId(0), Command::EndTurn);
-    assert!(result.is_ok(), "EndTurn should succeed: {:?}", result.errors);
+    assert!(
+        result.is_ok(),
+        "EndTurn should succeed: {:?}",
+        result.errors
+    );
 
     // Check tech completed (38 + 5 = 43 >= 40)
     let has_tech_researched = result.events.iter().any(|e| {
@@ -197,7 +224,9 @@ fn test_tech_completion_with_overflow() {
         "science overflow should be preserved (38+5-40=3)"
     );
     assert!(
-        world.players[0].researched_techs.contains(&"bronze_working".to_string()),
+        world.players[0]
+            .researched_techs
+            .contains(&"bronze_working".to_string()),
         "bronze_working should be in researched_techs"
     );
     assert!(
@@ -221,7 +250,9 @@ fn test_end_turn_blocked_without_research() {
     // Skip all units
     let p0_units: Vec<crate::id::UnitId> = {
         let world = engine.world.borrow();
-        world.units.iter_alive()
+        world
+            .units
+            .iter_alive()
             .filter(|(_, idx)| world.units.owner[*idx] == PlayerId(0))
             .map(|(uid, _)| uid)
             .collect()
@@ -259,7 +290,9 @@ fn test_end_turn_allowed_when_all_techs_researched() {
     // Skip all units
     let p0_units: Vec<crate::id::UnitId> = {
         let world = engine.world.borrow();
-        world.units.iter_alive()
+        world
+            .units
+            .iter_alive()
             .filter(|(_, idx)| world.units.owner[*idx] == PlayerId(0))
             .map(|(uid, _)| uid)
             .collect()
@@ -302,7 +335,9 @@ fn test_available_techs_prerequisite_filtering() {
     // Research alphabet
     {
         let mut world = engine.world.borrow_mut();
-        world.players[0].researched_techs.push("alphabet".to_string());
+        world.players[0]
+            .researched_techs
+            .push("alphabet".to_string());
     }
 
     // Now writing should be available
@@ -365,7 +400,9 @@ fn test_player_view_includes_tech_info() {
     // Add a completed tech and set commerce
     {
         let mut world = engine.world.borrow_mut();
-        world.players[0].researched_techs.push("masonry".to_string());
+        world.players[0]
+            .researched_techs
+            .push("masonry".to_string());
         let idx = world.cities.get(city_id).unwrap();
         world.cities.commerce_per_turn[idx] = 3;
     }
@@ -373,7 +410,10 @@ fn test_player_view_includes_tech_info() {
     let view = engine.player_view(PlayerId(0));
     assert_eq!(view.researching, Some("pottery".to_string()));
     assert!(view.researched_techs.contains(&"masonry".to_string()));
-    assert_eq!(view.science_per_turn, 3, "science_per_turn should reflect city commerce");
+    assert_eq!(
+        view.science_per_turn, 3,
+        "science_per_turn should reflect city commerce"
+    );
 }
 
 #[test]

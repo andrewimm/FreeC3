@@ -237,10 +237,7 @@ impl Agent for SimpleAgent {
         for cmd in available {
             if let AvailableCommand::SetResearch { options } = cmd {
                 if !options.is_empty() {
-                    let cheapest = options
-                        .iter()
-                        .min_by_key(|o| o.cost)
-                        .unwrap();
+                    let cheapest = options.iter().min_by_key(|o| o.cost).unwrap();
                     return Command::SetResearch {
                         tech_id: cheapest.id.clone(),
                     };
@@ -320,10 +317,7 @@ impl Agent for SimpleAgent {
                             options
                                 .iter()
                                 .filter(|o| {
-                                    matches!(
-                                        o.item,
-                                        crate::city::ProductionItem::Building { .. }
-                                    )
+                                    matches!(o.item, crate::city::ProductionItem::Building { .. })
                                 })
                                 .min_by_key(|o| o.cost)
                         })

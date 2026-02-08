@@ -430,7 +430,16 @@ impl Engine {
             });
 
             let lua_id = (city_id.generation as i64) << 32 | city_id.index as i64;
-            (lua_id, name, pos.x, pos.y, pop, owner.0 as i64, coastal, building_cost)
+            (
+                lua_id,
+                name,
+                pos.x,
+                pos.y,
+                pop,
+                owner.0 as i64,
+                coastal,
+                building_cost,
+            )
         };
 
         // Call optional can_produce callback from __building_handlers
@@ -809,8 +818,7 @@ impl Engine {
                         Some(crate::city::ProductionItem::Unit { unit_type_id }) => {
                             let (unit_id, settler) = {
                                 let mut world = self.world.borrow_mut();
-                                if let Some(template) =
-                                    world.unit_types.get(*unit_type_id).cloned()
+                                if let Some(template) = world.unit_types.get(*unit_type_id).cloned()
                                 {
                                     let is_settler =
                                         template.actions.contains(&"found_city".to_string());

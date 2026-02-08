@@ -71,7 +71,7 @@ pub fn register(lua: &Lua) -> LuaResult<()> {
                         result.set((i + 1) as i64, bid.as_str())?;
                     }
                     Value::Table(result)
-                },
+                }
                 _ => Value::Nil,
             };
             Ok(val)
