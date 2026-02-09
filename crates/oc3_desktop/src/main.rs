@@ -60,6 +60,7 @@ struct TextState {
     atlas: TextAtlas,
     viewport: Viewport,
     text_renderer: TextRenderer,
+    ui_font_family: Option<String>,
 }
 
 struct RenderState {
@@ -585,7 +586,22 @@ impl ApplicationHandler for DesktopApp {
 
         let gpu_renderer = Renderer::new(window.clone(), self.resource_dir.as_deref());
 
-        let font_system = FontSystem::new();
+        let mut font_system = FontSystem::new();
+        let mut ui_font_family = None;
+        if let Some(ref dir) = self.resource_dir {
+            let font_path = dir.join("LSANS.TTF");
+            if font_path.exists() {
+                match font_system.db_mut().load_font_file(&font_path) {
+                    Ok(()) => {
+                        ui_font_family = Some("Lucida Sans".to_string());
+                        log::info!("Loaded UI font from {}", font_path.display());
+                    }
+                    Err(e) => {
+                        log::warn!("Failed to load {}: {}", font_path.display(), e);
+                    }
+                }
+            }
+        }
         let swash_cache = SwashCache::new();
         let glyphon_cache = GlyphonCache::new(&gpu_renderer.device);
         let mut atlas = TextAtlas::new(
@@ -610,6 +626,7 @@ impl ApplicationHandler for DesktopApp {
                 atlas,
                 viewport,
                 text_renderer,
+                ui_font_family,
             },
         });
 
@@ -2336,13 +2353,17 @@ impl DesktopApp {
 
         {
             let ts = &mut rs.text_state;
+            let ui_family = match &ts.ui_font_family {
+                Some(name) => Family::Name(name),
+                None => Family::Monospace,
+            };
 
             let mut hud_buffer = TextBuffer::new(&mut ts.font_system, Metrics::new(18.0, 22.0));
             hud_buffer.set_size(&mut ts.font_system, Some(width_f), Some(30.0));
             hud_buffer.set_text(
                 &mut ts.font_system,
                 &hud_text,
-                &Attrs::new().family(Family::Monospace),
+                &Attrs::new().family(ui_family),
                 Shaping::Basic,
                 None,
             );
@@ -2353,7 +2374,7 @@ impl DesktopApp {
             unit_buffer.set_text(
                 &mut ts.font_system,
                 &unit_hud_text,
-                &Attrs::new().family(Family::Monospace),
+                &Attrs::new().family(ui_family),
                 Shaping::Basic,
                 None,
             );
@@ -2366,7 +2387,7 @@ impl DesktopApp {
             tile_info_buffer.set_text(
                 &mut ts.font_system,
                 &hovered_tile_info,
-                &Attrs::new().family(Family::Monospace),
+                &Attrs::new().family(ui_family),
                 Shaping::Basic,
                 None,
             );
@@ -2437,7 +2458,7 @@ impl DesktopApp {
                 buf.set_text(
                     &mut ts.font_system,
                     &label,
-                    &Attrs::new().family(Family::Monospace),
+                    &Attrs::new().family(ui_family),
                     Shaping::Basic,
                     None,
                 );
@@ -2474,7 +2495,7 @@ impl DesktopApp {
                 buf.set_text(
                     &mut ts.font_system,
                     label,
-                    &Attrs::new().family(Family::Monospace),
+                    &Attrs::new().family(ui_family),
                     Shaping::Basic,
                     None,
                 );
@@ -2515,7 +2536,7 @@ impl DesktopApp {
                 buf.set_text(
                     &mut ts.font_system,
                     &te.text,
-                    &Attrs::new().family(Family::Monospace),
+                    &Attrs::new().family(ui_family),
                     Shaping::Basic,
                     None,
                 );
@@ -2670,6 +2691,10 @@ impl DesktopApp {
         // Build menu text overlay
         {
             let ts = &mut rs.text_state;
+            let ui_family = match &ts.ui_font_family {
+                Some(name) => Family::Name(name),
+                None => Family::Monospace,
+            };
             let mut all_text_areas = Vec::new();
 
             // Title
@@ -2679,7 +2704,7 @@ impl DesktopApp {
             title_buf.set_text(
                 &mut ts.font_system,
                 title,
-                &Attrs::new().family(Family::Monospace),
+                &Attrs::new().family(ui_family),
                 Shaping::Basic,
                 None,
             );
@@ -2710,7 +2735,7 @@ impl DesktopApp {
                 buf.set_text(
                     &mut ts.font_system,
                     &text,
-                    &Attrs::new().family(Family::Monospace),
+                    &Attrs::new().family(ui_family),
                     Shaping::Basic,
                     None,
                 );
@@ -2746,7 +2771,7 @@ impl DesktopApp {
             close_buf.set_text(
                 &mut ts.font_system,
                 "[X]",
-                &Attrs::new().family(Family::Monospace),
+                &Attrs::new().family(ui_family),
                 Shaping::Basic,
                 None,
             );
@@ -2773,7 +2798,7 @@ impl DesktopApp {
             hint_buf.set_text(
                 &mut ts.font_system,
                 "Arrow keys to navigate, Enter to select, Escape to close",
-                &Attrs::new().family(Family::Monospace),
+                &Attrs::new().family(ui_family),
                 Shaping::Basic,
                 None,
             );
@@ -2994,6 +3019,10 @@ impl DesktopApp {
 
         {
             let ts = &mut rs.text_state;
+            let ui_family = match &ts.ui_font_family {
+                Some(name) => Family::Name(name),
+                None => Family::Monospace,
+            };
             let mut all_text_areas = Vec::new();
 
             // Yield annotations on tiles (top half)
@@ -3017,7 +3046,7 @@ impl DesktopApp {
                 buf.set_text(
                     &mut ts.font_system,
                     &yield_text,
-                    &Attrs::new().family(Family::Monospace),
+                    &Attrs::new().family(ui_family),
                     Shaping::Basic,
                     None,
                 );
@@ -3054,7 +3083,7 @@ impl DesktopApp {
                 buf.set_text(
                     &mut ts.font_system,
                     line,
-                    &Attrs::new().family(Family::Monospace),
+                    &Attrs::new().family(ui_family),
                     Shaping::Basic,
                     None,
                 );
@@ -3092,7 +3121,7 @@ impl DesktopApp {
             close_buf.set_text(
                 &mut ts.font_system,
                 "[X]",
-                &Attrs::new().family(Family::Monospace),
+                &Attrs::new().family(ui_family),
                 Shaping::Basic,
                 None,
             );
@@ -3128,7 +3157,7 @@ impl DesktopApp {
                 buf.set_text(
                     &mut ts.font_system,
                     &te.text,
-                    &Attrs::new().family(Family::Monospace),
+                    &Attrs::new().family(ui_family),
                     Shaping::Basic,
                     None,
                 );
