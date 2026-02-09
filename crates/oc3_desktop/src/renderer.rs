@@ -58,7 +58,9 @@ pub struct Renderer {
     pub ui_rect_pipeline: wgpu::RenderPipeline,
 
     // UI textured rect pipeline (bind group 0 = ui_atlas texture + sampler)
+    // The atlas stacks NormButtons / RollOverButtons / HighlightedButtons vertically.
     pub ui_atlas: UIAtlas,
+    pub ui_atlas_layer_height: u32,
     pub ui_textured_rect_pipeline: wgpu::RenderPipeline,
 
     // Instance buffers (rebuilt each frame)
@@ -236,13 +238,20 @@ impl Renderer {
 
         let ui_rect_pipeline = Self::create_ui_rect_pipeline(&device, surface_format);
 
-        // UI texture atlas (NormButtons.pcx)
-        let ui_atlas = match resource_dir {
+        // UI texture atlas: stack NormButtons / RollOverButtons / HighlightedButtons
+        let (ui_atlas, ui_atlas_layer_height) = match resource_dir {
             Some(dir) => {
-                let pcx_path = dir.join("Art").join("interface").join("NormButtons.pcx");
-                UIAtlas::from_pcx(&device, &queue, &pcx_path)
+                let iface = dir.join("Art").join("interface");
+                let norm = iface.join("NormButtons.pcx");
+                let hover = iface.join("RollOverButtons.pcx");
+                let active = iface.join("HighlightedButtons.pcx");
+                UIAtlas::from_pcx_stacked(
+                    &device,
+                    &queue,
+                    &[norm.as_path(), hover.as_path(), active.as_path()],
+                )
             }
-            None => UIAtlas::fallback(&device, &queue),
+            None => (UIAtlas::fallback(&device, &queue), 1),
         };
         let ui_textured_rect_pipeline = Self::create_ui_textured_rect_pipeline(
             &device,
@@ -269,6 +278,7 @@ impl Renderer {
             path_line_pipeline,
             ui_rect_pipeline,
             ui_atlas,
+            ui_atlas_layer_height,
             ui_textured_rect_pipeline,
             tile_buffer: None,
             tile_count: 0,

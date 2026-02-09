@@ -2440,6 +2440,7 @@ impl DesktopApp {
         let mut action_hints = String::new();
         let ui_atlas_w = rs.renderer.ui_atlas.width;
         let ui_atlas_h = rs.renderer.ui_atlas.height;
+        let ui_layer_h = rs.renderer.ui_atlas_layer_height;
         game.action_boxes.clear();
         if let Some(uid) = game.input.selected_unit {
             if !game.auto_play && !game.game_over {
@@ -2479,10 +2480,8 @@ impl DesktopApp {
                             game.action_boxes.push((
                                 build_action_uibox(
                                     0.0,
-                                    0.0, // positioned below
-                                    icon_uv_from_pos(col, row, ui_atlas_w, ui_atlas_h),
-                                    None,
-                                    None,
+                                    0.0,
+                                    icon_uvs_from_pos(col, row, ui_atlas_w, ui_atlas_h, ui_layer_h),
                                 ),
                                 action_id.clone(),
                             ));
@@ -2498,9 +2497,7 @@ impl DesktopApp {
                             build_action_uibox(
                                 0.0,
                                 0.0,
-                                icon_uv_from_pos(0, 0, ui_atlas_w, ui_atlas_h),
-                                None,
-                                None,
+                                icon_uvs_from_pos(0, 0, ui_atlas_w, ui_atlas_h, ui_layer_h),
                             ),
                             "__skip".to_string(),
                         ),
@@ -2513,9 +2510,7 @@ impl DesktopApp {
                             build_action_uibox(
                                 0.0,
                                 0.0,
-                                icon_uv_from_pos(2, 0, ui_atlas_w, ui_atlas_h),
-                                None,
-                                None,
+                                icon_uvs_from_pos(2, 0, ui_atlas_w, ui_atlas_h, ui_layer_h),
                             ),
                             "__fortify".to_string(),
                         ),
@@ -2528,9 +2523,7 @@ impl DesktopApp {
                             build_action_uibox(
                                 0.0,
                                 0.0,
-                                icon_uv_from_pos(4, 0, ui_atlas_w, ui_atlas_h),
-                                None,
-                                None,
+                                icon_uvs_from_pos(4, 0, ui_atlas_w, ui_atlas_h, ui_layer_h),
                             ),
                             "__goto".to_string(),
                         ),
@@ -2542,7 +2535,7 @@ impl DesktopApp {
         {
             let vw = rs.renderer.config.width as f32;
             let vh = rs.renderer.config.height as f32;
-            let btn_size = 32.0;
+            let btn_size = 64.0;
             let gap = 4.0;
             let total_w = game.action_boxes.len() as f32 * (btn_size + gap) - gap;
             let start_x = (vw - total_w) / 2.0;
@@ -3721,46 +3714,54 @@ fn is_adjacent(
     dx <= 1 && (dx + dy) > 0
 }
 
-/// Returns normalized UV rect [u, v, w, h] for a grid position in NormButtons.pcx.
-/// The PCX is an 8-column x 5-row grid of 32x32 pixel icons.
-fn icon_uv_from_pos(col: i32, row: i32, atlas_w: u32, atlas_h: u32) -> [f32; 4] {
-    let px_x = col * 32;
-    let px_y = row * 32;
+/// Returns normalized UV rects [default, hover, active] for a grid position.
+/// The atlas stacks NormButtons / RollOverButtons / HighlightedButtons vertically.
+fn icon_uvs_from_pos(
+    col: i32,
+    row: i32,
+    atlas_w: u32,
+    atlas_h: u32,
+    layer_h: u32,
+) -> [[f32; 4]; 3] {
     let aw = atlas_w.max(1) as f32;
     let ah = atlas_h.max(1) as f32;
-    [px_x as f32 / aw, px_y as f32 / ah, 32.0 / aw, 32.0 / ah]
+    let px_x = col as f32 * 32.0;
+    let px_y = row as f32 * 32.0;
+    let lh = layer_h as f32;
+    let u = px_x / aw;
+    let w = 32.0 / aw;
+    let h = 32.0 / ah;
+    [
+        [u, px_y / ah, w, h],
+        [u, (px_y + lh) / ah, w, h],
+        [u, (px_y + lh * 2.0) / ah, w, h],
+    ]
 }
 
-/// Build a UIBox for an action button with the given UV rect.
-fn build_action_uibox(
-    x: f32,
-    y: f32,
-    default_uv: [f32; 4],
-    hover_uv: Option<[f32; 4]>,
-    active_uv: Option<[f32; 4]>,
-) -> UIBox {
+/// Build a UIBox for an action button from default/hover/active UV rects.
+fn build_action_uibox(x: f32, y: f32, uvs: [[f32; 4]; 3]) -> UIBox {
     UIBox {
         x,
         y,
-        width: 32.0,
-        height: 32.0,
+        width: 64.0,
+        height: 64.0,
         default_image: BoxImage::Atlas {
-            u: default_uv[0],
-            v: default_uv[1],
-            w: default_uv[2],
-            h: default_uv[3],
+            u: uvs[0][0],
+            v: uvs[0][1],
+            w: uvs[0][2],
+            h: uvs[0][3],
         },
-        hover_image: hover_uv.map(|uv| BoxImage::Atlas {
-            u: uv[0],
-            v: uv[1],
-            w: uv[2],
-            h: uv[3],
+        hover_image: Some(BoxImage::Atlas {
+            u: uvs[1][0],
+            v: uvs[1][1],
+            w: uvs[1][2],
+            h: uvs[1][3],
         }),
-        active_image: active_uv.map(|uv| BoxImage::Atlas {
-            u: uv[0],
-            v: uv[1],
-            w: uv[2],
-            h: uv[3],
+        active_image: Some(BoxImage::Atlas {
+            u: uvs[2][0],
+            v: uvs[2][1],
+            w: uvs[2][2],
+            h: uvs[2][3],
         }),
     }
 }

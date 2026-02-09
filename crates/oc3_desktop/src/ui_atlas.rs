@@ -9,32 +9,58 @@ pub struct UIAtlas {
 }
 
 impl UIAtlas {
-    /// Load a PCX file as a UI atlas texture.
-    pub fn from_pcx(device: &wgpu::Device, queue: &wgpu::Queue, pcx_path: &Path) -> Self {
-        match std::fs::read(pcx_path) {
-            Ok(file_data) => match oc3_pcx::read_pcx(&file_data) {
-                Ok(image) => {
-                    let w = image.width as u32;
-                    let h = image.height as u32;
-                    let (layout, bg) = create_atlas_texture(device, queue, w, h, &image.data);
-                    log::info!("Loaded UI atlas: {} ({}x{})", pcx_path.display(), w, h);
-                    UIAtlas {
-                        bind_group_layout: layout,
-                        bind_group: bg,
-                        width: w,
-                        height: h,
+    /// Load multiple PCX files and stack them vertically into one atlas.
+    /// All PCX files must have the same width. The combined height is the sum.
+    /// Returns the atlas plus the height of each individual layer (for UV offsets).
+    pub fn from_pcx_stacked(
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        pcx_paths: &[&Path],
+    ) -> (Self, u32) {
+        let mut images: Vec<(u32, u32, Vec<u8>)> = Vec::new();
+        for path in pcx_paths {
+            match std::fs::read(path) {
+                Ok(file_data) => match oc3_pcx::read_pcx(&file_data) {
+                    Ok(image) => {
+                        images.push((image.width as u32, image.height as u32, image.data));
                     }
-                }
+                    Err(e) => {
+                        log::warn!("Failed to decode PCX {}: {}", path.display(), e);
+                        return (Self::fallback(device, queue), 1);
+                    }
+                },
                 Err(e) => {
-                    log::warn!("Failed to decode UI PCX {}: {}", pcx_path.display(), e);
-                    Self::fallback(device, queue)
+                    log::warn!("Failed to read PCX {}: {}", path.display(), e);
+                    return (Self::fallback(device, queue), 1);
                 }
-            },
-            Err(e) => {
-                log::warn!("Failed to read UI PCX {}: {}", pcx_path.display(), e);
-                Self::fallback(device, queue)
             }
         }
+        if images.is_empty() {
+            return (Self::fallback(device, queue), 1);
+        }
+        let w = images[0].0;
+        let layer_h = images[0].1;
+        let total_h: u32 = images.iter().map(|(_, h, _)| *h).sum();
+        let mut combined = Vec::with_capacity((w * total_h * 4) as usize);
+        for (_, _, data) in &images {
+            combined.extend_from_slice(data);
+        }
+        let (layout, bg) = create_atlas_texture(device, queue, w, total_h, &combined);
+        log::info!(
+            "Loaded stacked UI atlas: {}x{} ({} layers)",
+            w,
+            total_h,
+            images.len()
+        );
+        (
+            UIAtlas {
+                bind_group_layout: layout,
+                bind_group: bg,
+                width: w,
+                height: total_h,
+            },
+            layer_h,
+        )
     }
 
     /// Create a 1x1 white fallback texture.
