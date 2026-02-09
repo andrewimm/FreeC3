@@ -109,6 +109,19 @@ impl PcxHeader {
 
 /// Reads a PCX image from a byte buffer
 pub fn read_pcx(data: &[u8]) -> Result<PcxImage, PcxError> {
+    read_pcx_impl(data, |idx| idx >= 254)
+}
+
+/// Reads a PCX image, treating palette indices where `is_transparent(index)` returns true
+/// as fully transparent pixels (alpha = 0).
+pub fn read_pcx_with_transparency(
+    data: &[u8],
+    is_transparent: impl Fn(u8) -> bool,
+) -> Result<PcxImage, PcxError> {
+    read_pcx_impl(data, is_transparent)
+}
+
+fn read_pcx_impl(data: &[u8], is_transparent: impl Fn(u8) -> bool) -> Result<PcxImage, PcxError> {
     if data.len() < PCX_HEADER_SIZE {
         return Err(PcxError::InvalidHeader);
     }
@@ -143,6 +156,7 @@ pub fn read_pcx(data: &[u8]) -> Result<PcxImage, PcxError> {
         header.bytes_per_line,
         width,
         height,
+        &is_transparent,
     )?;
 
     Ok(image)
@@ -156,6 +170,7 @@ fn decode_pcx_data(
     bytes_per_line: u16,
     width: u16,
     height: u16,
+    is_transparent: &dyn Fn(u8) -> bool,
 ) -> Result<(), PcxError> {
     let mut data_index = 0;
     let mut output_index = 0;
@@ -188,10 +203,7 @@ fn decode_pcx_data(
                         // Only write pixels within image width
                         let palette_index = pixel_value as usize;
 
-                        // Handle transparency for last two palette entries (254 and 255)
-                        let is_transparent = palette_index >= 254;
-
-                        if is_transparent {
+                        if is_transparent(pixel_value) {
                             // Transparent pixel
                             image.data[output_index] = 0;
                             image.data[output_index + 1] = 0;
@@ -215,10 +227,7 @@ fn decode_pcx_data(
                     // Only write pixels within image width
                     let palette_index = byte as usize;
 
-                    // Handle transparency for last two palette entries (254 and 255)
-                    let is_transparent = palette_index >= 254;
-
-                    if is_transparent {
+                    if is_transparent(byte) {
                         // Transparent pixel
                         image.data[output_index] = 0;
                         image.data[output_index + 1] = 0;

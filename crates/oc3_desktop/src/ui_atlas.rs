@@ -20,7 +20,9 @@ impl UIAtlas {
         let mut images: Vec<(u32, u32, Vec<u8>)> = Vec::new();
         for path in pcx_paths {
             match std::fs::read(path) {
-                Ok(file_data) => match oc3_pcx::read_pcx(&file_data) {
+                Ok(file_data) => match oc3_pcx::read_pcx_with_transparency(&file_data, |idx| {
+                    idx >= 254 || idx == 70
+                }) {
                     Ok(image) => {
                         images.push((image.width as u32, image.height as u32, image.data));
                     }
