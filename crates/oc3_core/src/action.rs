@@ -14,6 +14,8 @@ pub struct ActionDef {
     pub consumes_unit: bool,
     /// Optional INI animation key to play when the action starts (e.g. "ROAD", "MINE").
     pub animation_name: Option<String>,
+    /// Optional icon position (col, row) in the UI atlas grid.
+    pub icon_atlas_pos: Option<(i32, i32)>,
 }
 
 /// Registry of all defined actions.
@@ -67,6 +69,7 @@ mod tests {
             turns: 0,
             consumes_unit: true,
             animation_name: None,
+            icon_atlas_pos: None,
         };
         assert!(reg.register(action));
         let a = reg.get("build_city").unwrap();
@@ -91,6 +94,7 @@ mod tests {
             turns: 0,
             consumes_unit: false,
             animation_name: None,
+            icon_atlas_pos: None,
         });
         let replaced = reg.register(ActionDef {
             id: "test".to_string(),
@@ -99,6 +103,7 @@ mod tests {
             turns: 1,
             consumes_unit: true,
             animation_name: None,
+            icon_atlas_pos: None,
         });
         assert!(!replaced);
         assert_eq!(reg.get("test").unwrap().name, "Test V2");
@@ -115,6 +120,7 @@ mod tests {
             turns: 0,
             consumes_unit: false,
             animation_name: None,
+            icon_atlas_pos: None,
         });
         reg.register(ActionDef {
             id: "b".to_string(),
@@ -123,6 +129,7 @@ mod tests {
             turns: 1,
             consumes_unit: true,
             animation_name: None,
+            icon_atlas_pos: None,
         });
         assert_eq!(reg.get_all().len(), 2);
     }

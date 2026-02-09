@@ -288,6 +288,7 @@ pub enum AvailableCommand {
         name: String,
         hotkey: Option<String>,
         animation_name: Option<String>,
+        icon_atlas_pos: Option<(i32, i32)>,
     },
     SetProduction {
         city_id: CityId,

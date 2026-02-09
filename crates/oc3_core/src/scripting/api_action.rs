@@ -26,6 +26,18 @@ pub fn register(lua: &Lua) -> LuaResult<()> {
             let turns: i32 = table.get("turns").unwrap_or(0);
             let consumes_unit: bool = table.get("consumes_unit").unwrap_or(false);
             let animation_name: Option<String> = table.get("animation_name").unwrap_or(None);
+            let icon_atlas_pos: Option<(i32, i32)> =
+                if let Ok(icon_table) = table.get::<Table>("icon") {
+                    let col: i32 = icon_table.get(1).map_err(|_| {
+                        mlua::Error::external("Action.define: 'icon' must be a table {col, row}")
+                    })?;
+                    let row: i32 = icon_table.get(2).map_err(|_| {
+                        mlua::Error::external("Action.define: 'icon' must be a table {col, row}")
+                    })?;
+                    Some((col, row))
+                } else {
+                    None
+                };
 
             // Store metadata in ActionRegistry via World
             {
@@ -41,6 +53,7 @@ pub fn register(lua: &Lua) -> LuaResult<()> {
                     turns,
                     consumes_unit,
                     animation_name,
+                    icon_atlas_pos,
                 });
             }
 
@@ -82,6 +95,12 @@ pub fn register(lua: &Lua) -> LuaResult<()> {
                     result.set("consumes_unit", def.consumes_unit)?;
                     if let Some(ref anim) = def.animation_name {
                         result.set("animation_name", anim.as_str())?;
+                    }
+                    if let Some((col, row)) = def.icon_atlas_pos {
+                        let icon = lua.create_table()?;
+                        icon.set(1, col)?;
+                        icon.set(2, row)?;
+                        result.set("icon", icon)?;
                     }
                     Ok(Value::Table(result))
                 }

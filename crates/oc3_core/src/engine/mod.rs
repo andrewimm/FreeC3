@@ -309,6 +309,7 @@ impl Engine {
             String,
             Option<String>,
             Option<String>,
+            Option<(i32, i32)>,
         )> = Vec::new();
         let mut city_ids_for_player: Vec<(crate::id::CityId, bool)> = Vec::new();
         let has_unhandled_unit;
@@ -414,6 +415,7 @@ impl Engine {
                                 def.name.clone(),
                                 def.hotkey.clone(),
                                 def.animation_name.clone(),
+                                def.icon_atlas_pos,
                             ));
                         }
                     }
@@ -479,7 +481,7 @@ impl Engine {
         }
 
         // UnitAction: check valid_conditions for each action candidate
-        for (uid, action_id, name, hotkey, animation_name) in action_candidates {
+        for (uid, action_id, name, hotkey, animation_name, icon_atlas_pos) in action_candidates {
             if self.check_action_valid(uid, &action_id).is_none() {
                 commands.push(AvailableCommand::UnitAction {
                     unit_id: uid,
@@ -487,6 +489,7 @@ impl Engine {
                     name,
                     hotkey,
                     animation_name,
+                    icon_atlas_pos,
                 });
             }
         }

@@ -2456,16 +2456,18 @@ impl DesktopApp {
                             name,
                             hotkey,
                             action_id,
+                            icon_atlas_pos,
                             ..
                         } if *unit_id == uid => {
                             if let Some(key) = hotkey {
                                 action_hints.push_str(&format!(" {}={}", key.to_uppercase(), name));
                             }
+                            let (col, row) = icon_atlas_pos.unwrap_or((7, 4));
                             game.action_boxes.push((
                                 build_action_uibox(
                                     0.0,
                                     0.0, // positioned below
-                                    action_icon_uv(action_id, ui_atlas_w, ui_atlas_h),
+                                    icon_uv_from_pos(col, row, ui_atlas_w, ui_atlas_h),
                                     None,
                                     None,
                                 ),
@@ -2483,7 +2485,7 @@ impl DesktopApp {
                             build_action_uibox(
                                 0.0,
                                 0.0,
-                                action_icon_uv("__skip", ui_atlas_w, ui_atlas_h),
+                                icon_uv_from_pos(0, 0, ui_atlas_w, ui_atlas_h),
                                 None,
                                 None,
                             ),
@@ -2498,7 +2500,7 @@ impl DesktopApp {
                             build_action_uibox(
                                 0.0,
                                 0.0,
-                                action_icon_uv("__fortify", ui_atlas_w, ui_atlas_h),
+                                icon_uv_from_pos(2, 0, ui_atlas_w, ui_atlas_h),
                                 None,
                                 None,
                             ),
@@ -3691,23 +3693,9 @@ fn is_adjacent(
     dx <= 1 && (dx + dy) > 0
 }
 
-/// Returns normalized UV rect [u, v, w, h] for an action icon in NormButtons.pcx.
+/// Returns normalized UV rect [u, v, w, h] for a grid position in NormButtons.pcx.
 /// The PCX is an 8-column x 5-row grid of 32x32 pixel icons.
-/// Known icon positions:
-///   __fortify  -> col 2, row 0
-///   __skip     -> col 1, row 0
-///   build_city -> col 0, row 3
-/// Unknown actions get col 7, row 4 (last icon) as a default.
-fn action_icon_uv(action_id: &str, atlas_w: u32, atlas_h: u32) -> [f32; 4] {
-    let (col, row) = match action_id {
-        "__fortify" => (2, 0),
-        "__skip" => (1, 0),
-        "build_city" => (0, 3),
-        "build_road" => (5, 0),
-        "build_mine" => (6, 0),
-        "build_irrigation" => (7, 0),
-        _ => (7, 4), // default/unknown
-    };
+fn icon_uv_from_pos(col: i32, row: i32, atlas_w: u32, atlas_h: u32) -> [f32; 4] {
     let px_x = col * 32;
     let px_y = row * 32;
     let aw = atlas_w.max(1) as f32;
