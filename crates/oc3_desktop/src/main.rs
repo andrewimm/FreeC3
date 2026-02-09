@@ -97,6 +97,8 @@ struct GameState {
     ui_layers: Vec<UILayer>,
     /// Debug: when true, all tiles shown as fully visible (no fog of war).
     debug_reveal: bool,
+    /// When true, select next moveable unit once all queued animations finish.
+    pending_auto_cycle: bool,
 }
 
 impl GameState {
@@ -185,6 +187,7 @@ impl DesktopApp {
             city_view_data: None,
             ui_layers: Vec::new(),
             debug_reveal: false,
+            pending_auto_cycle: false,
         });
 
         // On game start in human mode, select first moveable unit and center camera
@@ -471,10 +474,13 @@ fn build_unit_instances(
                 atlas.frames_per_dir(&unit.unit_type_name, "DEFAULT"),
             )
         };
+        let direction = animations
+            .direction_override(unit.id)
+            .unwrap_or(unit.direction);
         let sprite = atlas.sprite_info(
             &unit.unit_type_name,
             anim_name,
-            unit.direction.flic_index(),
+            direction.flic_index(),
             frame,
         );
 
@@ -1038,6 +1044,12 @@ impl DesktopApp {
     }
 
     fn handle_mouse_click_overworld(&mut self, button: winit::event::MouseButton) {
+        // Freeze game input during animations
+        if let Some(game) = &self.game_state {
+            if game.animations.is_busy() {
+                return;
+            }
+        }
         // Goto mode: left-click commits the move and exits goto mode
         if button == winit::event::MouseButton::Left {
             let goto_commit = self.game_state.as_ref().is_some_and(|g| {
@@ -1334,6 +1346,11 @@ impl DesktopApp {
             None => return,
         };
 
+        // Freeze game input during animations
+        if game.animations.is_busy() {
+            return;
+        }
+
         let unit_id = match game.input.selected_unit {
             Some(uid) => uid,
             None => return,
@@ -1403,22 +1420,22 @@ impl DesktopApp {
         let result = game.engine.submit_command(game.viewing_player, cmd);
         game.cached_view = None;
 
-        // Process events into animations
+        // Process events into queued animations
         for event in &result.events {
             match event {
                 Event::UnitMoved {
                     unit_id, from, to, ..
                 } => {
                     let ut = lookup_unit_type_name(&game.engine, *unit_id);
-                    game.animations.start_move(*unit_id, *from, *to, &ut);
+                    game.animations.queue_move(*unit_id, *from, *to, &ut);
                 }
                 Event::CombatStarted { tile, .. } => {
-                    game.animations.start_combat_flash(*tile);
+                    game.animations.queue_combat_flash(*tile);
                 }
                 Event::UnitDestroyed {
                     unit_id: uid, at, ..
                 } => {
-                    game.animations.start_combat_flash(*at);
+                    game.animations.queue_combat_flash(*at);
                     // If our selected unit was destroyed, deselect
                     if *uid == unit_id {
                         game.input.selected_unit = None;
@@ -1426,7 +1443,7 @@ impl DesktopApp {
                     }
                 }
                 Event::MoveInterrupted { unit_id: _, at, .. } => {
-                    game.animations.start_combat_flash(*at);
+                    game.animations.queue_combat_flash(*at);
                 }
                 _ => {}
             }
@@ -1434,10 +1451,10 @@ impl DesktopApp {
 
         // If there were errors, flash the target tile red
         if !result.errors.is_empty() {
-            game.animations.start_combat_flash(target);
+            game.animations.queue_combat_flash(target);
         }
 
-        // Auto-cycle: if unit's movement is exhausted, select next moveable unit
+        // Defer auto-cycle until animations finish
         if let Some(uid) = game.input.selected_unit {
             let view = game.get_view();
             let unit_still_moveable = view
@@ -1448,23 +1465,7 @@ impl DesktopApp {
                 .unwrap_or(false);
 
             if !unit_still_moveable {
-                // Find next moveable unit (excluding fortified, skipped, acting, and with destination)
-                let next = view.known_units.iter().find(|u| {
-                    u.owner == game.viewing_player
-                        && u.movement > 0
-                        && !u.fortified
-                        && !u.skipped
-                        && u.current_action.is_none()
-                        && u.destination.is_none()
-                        && u.id != uid
-                });
-                if let Some(next_unit) = next {
-                    game.input.selected_unit = Some(next_unit.id);
-                    game.camera.center_on(next_unit.position);
-                } else {
-                    game.input.selected_unit = None;
-                }
-                game.input.goto_mode = false;
+                game.pending_auto_cycle = true;
             }
             game.cached_view = Some(view);
         }
@@ -1513,6 +1514,14 @@ impl DesktopApp {
     }
 
     fn handle_key_overworld(&mut self, key: KeyCode) {
+        // Freeze game input during animations (allow Escape to cancel)
+        if key != KeyCode::Escape {
+            if let Some(game) = &self.game_state {
+                if game.animations.is_busy() {
+                    return;
+                }
+            }
+        }
         match key {
             KeyCode::Escape => {
                 if let Some(game) = &mut self.game_state {
@@ -1743,24 +1752,9 @@ impl DesktopApp {
             .submit_command(game.viewing_player, Command::FortifyUnit { unit_id });
         game.cached_view = None;
 
-        // Select next moveable unit (excluding fortified, skipped, and acting)
-        let view = game.get_view();
-        let next = view.known_units.iter().find(|u| {
-            u.owner == game.viewing_player
-                && u.movement > 0
-                && !u.fortified
-                && !u.skipped
-                && u.current_action.is_none()
-                && u.id != unit_id
-        });
-        if let Some(next_unit) = next {
-            game.input.selected_unit = Some(next_unit.id);
-            game.camera.center_on(next_unit.position);
-        } else {
-            game.input.selected_unit = None;
-        }
-        game.input.goto_mode = false;
-        game.cached_view = Some(view);
+        // Queue a brief pause animation and defer auto-cycle
+        game.animations.queue_action_pause(unit_id, 0.4);
+        game.pending_auto_cycle = true;
     }
 
     fn handle_skip(&mut self) {
@@ -1783,24 +1777,9 @@ impl DesktopApp {
             .submit_command(game.viewing_player, Command::SkipUnit { unit_id });
         game.cached_view = None;
 
-        // Select next moveable unit (excluding skipped and acting)
-        let view = game.get_view();
-        let next = view.known_units.iter().find(|u| {
-            u.owner == game.viewing_player
-                && u.movement > 0
-                && !u.fortified
-                && !u.skipped
-                && u.current_action.is_none()
-                && u.id != unit_id
-        });
-        if let Some(next_unit) = next {
-            game.input.selected_unit = Some(next_unit.id);
-            game.camera.center_on(next_unit.position);
-        } else {
-            game.input.selected_unit = None;
-        }
-        game.input.goto_mode = false;
-        game.cached_view = Some(view);
+        // Queue a brief pause animation and defer auto-cycle
+        game.animations.queue_action_pause(unit_id, 0.3);
+        game.pending_auto_cycle = true;
     }
 
     fn keycode_to_letter(key: KeyCode) -> Option<char> {
@@ -1887,7 +1866,8 @@ impl DesktopApp {
                     );
                     game.cached_view = None;
                     if result.errors.is_empty() {
-                        Self::select_first_moveable_unit(game);
+                        game.animations.queue_action_pause(unit_id, 0.3);
+                        game.pending_auto_cycle = true;
                     }
                     return;
                 }
@@ -2220,6 +2200,12 @@ impl DesktopApp {
         }
 
         game.animations.update(dt);
+
+        // Auto-cycle when queued animations finish
+        if !game.animations.is_busy() && game.pending_auto_cycle {
+            game.pending_auto_cycle = false;
+            Self::select_first_moveable_unit(game);
+        }
 
         // --- Screen-specific rendering ---
         let screen = game.active_screen.clone();

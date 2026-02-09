@@ -1,7 +1,7 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 
 use oc3_core::id::UnitId;
-use oc3_core::types::TileCoord;
+use oc3_core::types::{Direction, TileCoord};
 
 /// Default move duration when no RUN timing data is available.
 const DEFAULT_MOVE_DURATION: f32 = 0.3;
@@ -30,10 +30,40 @@ struct CombatFlash {
     pub duration: f32,
 }
 
+/// A timed pause animation (e.g. for fortify/skip visual feedback).
+#[derive(Debug)]
+struct ActionAnim {
+    elapsed: f32,
+    duration: f32,
+}
+
+/// A queued animation event for sequential playback.
+#[derive(Debug)]
+enum AnimEvent {
+    Move {
+        unit_id: UnitId,
+        from: TileCoord,
+        to: TileCoord,
+        unit_type: String,
+    },
+    CombatFlash {
+        tile: TileCoord,
+    },
+    ActionPause {
+        unit_id: UnitId,
+        duration: f32,
+    },
+}
+
 /// Manages all visual animations.
 pub struct AnimationState {
     move_anims: HashMap<UnitId, MoveAnim>,
     combat_flashes: Vec<CombatFlash>,
+    action_anims: HashMap<UnitId, ActionAnim>,
+    /// Direction overrides for units with active/queued move animations.
+    direction_overrides: HashMap<UnitId, Direction>,
+    /// Queue of animation events for sequential playback (player commands).
+    event_queue: VecDeque<AnimEvent>,
     /// Accumulated real time (seconds) used as a global animation clock.
     anim_time: f32,
     /// Per-unit-type RUN cycle durations (unit_type_name → seconds).
@@ -45,6 +75,9 @@ impl AnimationState {
         AnimationState {
             move_anims: HashMap::new(),
             combat_flashes: Vec::new(),
+            action_anims: HashMap::new(),
+            direction_overrides: HashMap::new(),
+            event_queue: VecDeque::new(),
             anim_time: 0.0,
             run_durations: HashMap::new(),
         }
@@ -55,9 +88,20 @@ impl AnimationState {
         self.run_durations = durations;
     }
 
-    /// Start a movement animation for a unit.
+    /// Start a movement animation for a unit directly (used for AI animations).
     /// Duration is looked up from run_durations for the unit type, falling back to default.
     pub fn start_move(
+        &mut self,
+        unit_id: UnitId,
+        from: TileCoord,
+        to: TileCoord,
+        unit_type: &str,
+    ) {
+        self.start_move_internal(unit_id, from, to, unit_type);
+    }
+
+    /// Internal: actually insert a move animation and set direction override.
+    fn start_move_internal(
         &mut self,
         unit_id: UnitId,
         from: TileCoord,
@@ -69,6 +113,14 @@ impl AnimationState {
             .get(unit_type)
             .copied()
             .unwrap_or(DEFAULT_MOVE_DURATION);
+
+        // Compute facing direction for this step
+        let dx = to.x as i32 - from.x as i32;
+        let dy = to.y as i32 - from.y as i32;
+        if let Some(dir) = Direction::from_delta(dx, dy) {
+            self.direction_overrides.insert(unit_id, dir);
+        }
+
         self.move_anims.insert(
             unit_id,
             MoveAnim {
@@ -86,13 +138,50 @@ impl AnimationState {
         );
     }
 
-    /// Start a combat flash on a tile.
+    /// Start a combat flash on a tile directly (used for AI animations).
     pub fn start_combat_flash(&mut self, tile: TileCoord) {
         self.combat_flashes.push(CombatFlash {
             tile,
             elapsed: 0.0,
             duration: 0.3,
         });
+    }
+
+    /// Queue a movement animation for sequential playback.
+    pub fn queue_move(
+        &mut self,
+        unit_id: UnitId,
+        from: TileCoord,
+        to: TileCoord,
+        unit_type: &str,
+    ) {
+        self.event_queue.push_back(AnimEvent::Move {
+            unit_id,
+            from,
+            to,
+            unit_type: unit_type.to_string(),
+        });
+    }
+
+    /// Queue a combat flash for sequential playback.
+    pub fn queue_combat_flash(&mut self, tile: TileCoord) {
+        self.event_queue
+            .push_back(AnimEvent::CombatFlash { tile });
+    }
+
+    /// Queue an action pause for sequential playback.
+    pub fn queue_action_pause(&mut self, unit_id: UnitId, duration: f32) {
+        self.event_queue.push_back(AnimEvent::ActionPause {
+            unit_id,
+            duration,
+        });
+    }
+
+    /// Returns true if any blocking animation is active or queued.
+    pub fn is_busy(&self) -> bool {
+        !self.event_queue.is_empty()
+            || !self.move_anims.is_empty()
+            || !self.action_anims.is_empty()
     }
 
     /// Advance all animations by dt seconds. Returns true if any animation is active.
@@ -124,6 +213,61 @@ impl AnimationState {
         });
         for flash in &mut self.combat_flashes {
             flash.elapsed += dt;
+        }
+
+        // Update action animations
+        self.action_anims.retain(|_, anim| {
+            anim.elapsed += dt;
+            if anim.elapsed < anim.duration {
+                any_active = true;
+                true
+            } else {
+                false
+            }
+        });
+
+        // Process the event queue: pop events while no blocking animation is active
+        loop {
+            if self.event_queue.is_empty() {
+                break;
+            }
+            // A blocking animation is active — wait for it to finish
+            if !self.move_anims.is_empty() || !self.action_anims.is_empty() {
+                break;
+            }
+            let event = self.event_queue.pop_front().unwrap();
+            match event {
+                AnimEvent::Move {
+                    unit_id,
+                    from,
+                    to,
+                    ref unit_type,
+                } => {
+                    self.start_move_internal(unit_id, from, to, unit_type);
+                    any_active = true;
+                    break; // Move blocks further pops
+                }
+                AnimEvent::CombatFlash { tile } => {
+                    self.start_combat_flash(tile);
+                    any_active = true;
+                    // Non-blocking — continue popping
+                }
+                AnimEvent::ActionPause { unit_id, duration } => {
+                    self.action_anims
+                        .insert(unit_id, ActionAnim { elapsed: 0.0, duration });
+                    any_active = true;
+                    break; // Pause blocks further pops
+                }
+            }
+        }
+
+        if !self.event_queue.is_empty() {
+            any_active = true;
+        }
+
+        // Clean up direction overrides when all animations finish
+        if !any_active {
+            self.direction_overrides.clear();
         }
 
         any_active
@@ -159,6 +303,12 @@ impl AnimationState {
             let frame = (progress * frames_per_dir as f32) as u32;
             frame.min(frames_per_dir - 1)
         })
+    }
+
+    /// Returns the direction override for a unit with an active/queued move animation,
+    /// or None if the unit should use its logical direction from PlayerView.
+    pub fn direction_override(&self, unit_id: UnitId) -> Option<Direction> {
+        self.direction_overrides.get(&unit_id).copied()
     }
 
     /// Returns true if a unit is currently in a move animation.
