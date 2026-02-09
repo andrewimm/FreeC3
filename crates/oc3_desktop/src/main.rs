@@ -11,7 +11,7 @@ use glyphon::{
 use rand::SeedableRng;
 use rand_chacha::ChaCha8Rng;
 use winit::application::ApplicationHandler;
-use winit::event::WindowEvent;
+use winit::event::{MouseButton, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, EventLoop};
 use winit::keyboard::{KeyCode, PhysicalKey};
 use winit::window::{WindowAttributes, WindowId};
@@ -672,7 +672,35 @@ impl ApplicationHandler for DesktopApp {
             }
             WindowEvent::MouseInput { state, button, .. } => {
                 if state.is_pressed() {
-                    self.handle_mouse_click(button);
+                    if button == winit::event::MouseButton::Right {
+                        // Right-click down: just record the hold, don't fire move yet
+                        if let Some(game) = &mut self.game_state {
+                            game.input.mouse_buttons_held.insert(button);
+                        }
+                    } else {
+                        self.handle_mouse_click(button);
+                    }
+                } else {
+                    // Button released
+                    if button == winit::event::MouseButton::Right {
+                        if let Some(game) = &mut self.game_state {
+                            game.input.mouse_buttons_held.remove(&button);
+                        }
+                        // Fire the move on release (if in overworld with selected unit)
+                        let should_move = self.game_state.as_ref().is_some_and(|g| {
+                            matches!(g.active_screen, UIScreen::Overworld)
+                                && g.input.selected_unit.is_some()
+                                && g.input.hovered_tile.is_some()
+                                && !g.auto_play
+                        });
+                        if should_move {
+                            let hovered = self.game_state.as_ref().unwrap().input.hovered_tile.unwrap();
+                            self.handle_right_click(hovered);
+                            if let Some(game) = &mut self.game_state {
+                                game.input.goto_mode = false;
+                            }
+                        }
+                    }
                 }
             }
             WindowEvent::CursorMoved { position, .. } => {
@@ -762,6 +790,16 @@ impl DesktopApp {
     /// Computes path preview as line segments between consecutive path tiles,
     /// plus the number of turns to reach the destination.
     fn compute_path_preview(game: &mut GameState) -> (Vec<PathLineInstance>, Option<(TileCoord, i32)>) {
+        // Only show path preview in goto mode or while right mouse button is held
+        if !game.input.goto_mode
+            && !game
+                .input
+                .mouse_buttons_held
+                .contains(&MouseButton::Right)
+        {
+            return (Vec::new(), None);
+        }
+
         let unit_id = match game.input.selected_unit {
             Some(uid) => uid,
             None => return (Vec::new(), None),
@@ -862,6 +900,23 @@ impl DesktopApp {
     }
 
     fn handle_mouse_click_overworld(&mut self, button: winit::event::MouseButton) {
+        // Goto mode: left-click commits the move and exits goto mode
+        if button == winit::event::MouseButton::Left {
+            let goto_commit = self.game_state.as_ref().is_some_and(|g| {
+                g.input.goto_mode
+                    && g.input.selected_unit.is_some()
+                    && g.input.hovered_tile.is_some()
+            });
+            if goto_commit {
+                let hovered = self.game_state.as_ref().unwrap().input.hovered_tile.unwrap();
+                self.handle_right_click(hovered);
+                if let Some(game) = &mut self.game_state {
+                    game.input.goto_mode = false;
+                }
+                return;
+            }
+        }
+
         let game = match &mut self.game_state {
             Some(g) => g,
             None => return,
@@ -881,31 +936,27 @@ impl DesktopApp {
         }
         let view = game.cached_view.as_ref().unwrap();
 
-        match button {
-            winit::event::MouseButton::Left => {
-                // Check for friendly unit on the hovered tile
-                let found_unit = view
-                    .known_units
-                    .iter()
-                    .find(|u| u.position == hovered && u.owner == game.viewing_player);
+        if button == winit::event::MouseButton::Left {
+            // Check for friendly unit on the hovered tile
+            let found_unit = view
+                .known_units
+                .iter()
+                .find(|u| u.position == hovered && u.owner == game.viewing_player);
 
-                if let Some(u) = found_unit {
-                    game.input.selected_unit = Some(u.id);
+            if let Some(u) = found_unit {
+                game.input.selected_unit = Some(u.id);
+                game.input.goto_mode = false;
+            } else {
+                // No friendly unit — check for own city to open city view
+                let found_city = view.own_cities.iter().find(|c| c.position == hovered);
+                if let Some(city) = found_city {
+                    let city_id = city.id;
+                    self.open_city_view(city_id);
                 } else {
-                    // No friendly unit — check for own city to open city view
-                    let found_city = view.own_cities.iter().find(|c| c.position == hovered);
-                    if let Some(city) = found_city {
-                        let city_id = city.id;
-                        self.open_city_view(city_id);
-                    } else {
-                        game.input.selected_unit = None;
-                    }
+                    game.input.selected_unit = None;
+                    game.input.goto_mode = false;
                 }
             }
-            winit::event::MouseButton::Right => {
-                self.handle_right_click(hovered);
-            }
-            _ => {}
         }
     }
 
@@ -1171,6 +1222,7 @@ impl DesktopApp {
             Some(p) => p,
             None => {
                 game.input.selected_unit = None;
+                game.input.goto_mode = false;
                 return;
             }
         };
@@ -1231,6 +1283,7 @@ impl DesktopApp {
                     // If our selected unit was destroyed, deselect
                     if *uid == unit_id {
                         game.input.selected_unit = None;
+                        game.input.goto_mode = false;
                     }
                 }
                 Event::MoveInterrupted { unit_id: _, at, .. } => {
@@ -1272,6 +1325,7 @@ impl DesktopApp {
                 } else {
                     game.input.selected_unit = None;
                 }
+                game.input.goto_mode = false;
             }
             game.cached_view = Some(view);
         }
@@ -1323,7 +1377,10 @@ impl DesktopApp {
         match key {
             KeyCode::Escape => {
                 if let Some(game) = &mut self.game_state {
-                    if game.input.selected_unit.is_some() {
+                    if game.input.goto_mode {
+                        // Cancel goto mode without deselecting the unit
+                        game.input.goto_mode = false;
+                    } else if game.input.selected_unit.is_some() {
                         game.input.selected_unit = None;
                     } else {
                         // Nothing selected — open main menu
@@ -1352,13 +1409,19 @@ impl DesktopApp {
             KeyCode::KeyX => {
                 self.handle_fortify();
             }
+            KeyCode::KeyG => {
+                if let Some(game) = &mut self.game_state {
+                    if game.input.selected_unit.is_some() {
+                        game.input.goto_mode = true;
+                    }
+                }
+            }
             key @ (KeyCode::KeyA
             | KeyCode::KeyB
             | KeyCode::KeyC
             | KeyCode::KeyD
             | KeyCode::KeyE
             | KeyCode::KeyF
-            | KeyCode::KeyG
             | KeyCode::KeyH
             | KeyCode::KeyI
             | KeyCode::KeyJ
@@ -1478,6 +1541,7 @@ impl DesktopApp {
             );
             game.cached_view = None;
             game.input.selected_unit = None;
+            game.input.goto_mode = false;
 
             if result.errors.is_empty() {
                 // Set cheapest unit production on the new idle city
@@ -1556,6 +1620,7 @@ impl DesktopApp {
         } else {
             game.input.selected_unit = None;
         }
+        game.input.goto_mode = false;
         game.cached_view = Some(view);
     }
 
@@ -1595,6 +1660,7 @@ impl DesktopApp {
         } else {
             game.input.selected_unit = None;
         }
+        game.input.goto_mode = false;
         game.cached_view = Some(view);
     }
 
@@ -1751,6 +1817,7 @@ impl DesktopApp {
 
         // Submit EndTurn for the human player
         game.input.selected_unit = None;
+        game.input.goto_mode = false;
         let result = game
             .engine
             .submit_command(game.viewing_player, Command::EndTurn);
@@ -1949,6 +2016,7 @@ impl DesktopApp {
         } else {
             game.input.selected_unit = None;
         }
+        game.input.goto_mode = false;
         game.cached_view = Some(view);
     }
 

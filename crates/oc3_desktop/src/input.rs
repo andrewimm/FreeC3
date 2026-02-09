@@ -15,9 +15,10 @@ pub struct InputState {
     pub mouse_screen_pos: (f32, f32),
     /// Currently held keyboard keys (for continuous pan).
     pub keys_held: HashSet<KeyCode>,
-    /// Currently held mouse buttons (for future drag detection).
-    #[allow(dead_code)]
+    /// Currently held mouse buttons.
     pub mouse_buttons_held: HashSet<MouseButton>,
+    /// Goto mode: press G to enter, left-click to commit move, Escape to cancel.
+    pub goto_mode: bool,
 }
 
 impl InputState {
@@ -28,6 +29,7 @@ impl InputState {
             mouse_screen_pos: (0.0, 0.0),
             keys_held: HashSet::new(),
             mouse_buttons_held: HashSet::new(),
+            goto_mode: false,
         }
     }
 }
