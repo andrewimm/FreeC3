@@ -25,6 +25,7 @@ use oc3_core::world::WorldConfig;
 
 mod animation;
 mod camera;
+mod city_atlas;
 mod city_view;
 mod colors;
 mod input;
@@ -439,7 +440,7 @@ fn build_unit_instances(view: &PlayerView, animations: &AnimationState) -> Vec<U
     instances
 }
 
-fn build_city_instances(view: &PlayerView) -> Vec<CityInstance> {
+fn build_city_instances(view: &PlayerView, city_sprite_rect: [f32; 4]) -> Vec<CityInstance> {
     view.own_cities
         .iter()
         .chain(view.known_cities.iter())
@@ -447,6 +448,7 @@ fn build_city_instances(view: &PlayerView) -> Vec<CityInstance> {
             position: [city.position.x as f32, city.position.y as f32],
             color: player_color(city.owner),
             population: city.population as f32,
+            atlas_rect: city_sprite_rect,
         })
         .collect()
 }
@@ -2136,7 +2138,9 @@ impl DesktopApp {
         let path_line_instances = apply_wrap_path_line(&path_lines, &wrap_offsets);
         let unit_instances =
             apply_wrap_unit(&build_unit_instances(view, &game.animations), &wrap_offsets);
-        let city_instances = apply_wrap_city(&build_city_instances(view), &wrap_offsets);
+        let city_rect = rs.renderer.city_atlas.get_rect(0, 0); // ancient era town
+        let city_instances =
+            apply_wrap_city(&build_city_instances(view, city_rect), &wrap_offsets);
 
         let camera_uniform = game.camera.to_uniform();
         let turn = game.engine.current_turn();
@@ -2599,7 +2603,9 @@ impl DesktopApp {
         );
         let unit_instances =
             apply_wrap_unit(&build_unit_instances(view, &game.animations), &wrap_offsets);
-        let city_instances = apply_wrap_city(&build_city_instances(view), &wrap_offsets);
+        let city_rect = rs.renderer.city_atlas.get_rect(0, 0); // ancient era town
+        let city_instances =
+            apply_wrap_city(&build_city_instances(view, city_rect), &wrap_offsets);
 
         let camera_uniform = game.camera.to_uniform();
         let turn = game.engine.current_turn();

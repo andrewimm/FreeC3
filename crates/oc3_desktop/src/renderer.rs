@@ -5,6 +5,7 @@ use wgpu::util::DeviceExt;
 use winit::window::Window;
 
 use crate::camera::CameraUniform;
+use crate::city_atlas::CityAtlas;
 use crate::instances::{CityInstance, PathLineInstance, TileInstance, UIRectInstance, UnitInstance};
 use crate::terrain_atlas::TerrainAtlas;
 
@@ -25,6 +26,9 @@ pub struct Renderer {
 
     // Terrain texture atlas
     pub terrain_atlas: TerrainAtlas,
+
+    // City sprite atlas
+    pub city_atlas: CityAtlas,
 
     // Pipelines
     pub tile_pipeline: wgpu::RenderPipeline,
@@ -159,6 +163,12 @@ impl Renderer {
             None => TerrainAtlas::fallback(&device, &queue),
         };
 
+        // City sprite atlas
+        let city_atlas = match resource_dir {
+            Some(dir) => CityAtlas::from_resource_dir(&device, &queue, dir),
+            None => CityAtlas::fallback(&device, &queue),
+        };
+
         // Create pipelines — tile pipeline uses two bind group layouts (camera + atlas)
         let tile_pipeline = Self::create_tile_pipeline(
             &device,
@@ -175,14 +185,14 @@ impl Renderer {
             UnitInstance::desc(),
             true,
         );
-        let city_pipeline = Self::create_pipeline(
+        let city_pipeline = Self::create_textured_pipeline(
             &device,
             &camera_bind_group_layout,
+            &city_atlas.bind_group_layout,
             surface_format,
             "city",
             include_str!("shaders/city.wgsl"),
             CityInstance::desc(),
-            true,
         );
 
         let path_line_pipeline = Self::create_pipeline(
@@ -208,6 +218,7 @@ impl Renderer {
             minimap_camera_buffer,
             minimap_camera_bind_group,
             terrain_atlas,
+            city_atlas,
             tile_pipeline,
             unit_pipeline,
             city_pipeline,
@@ -261,6 +272,57 @@ impl Renderer {
                 targets: &[Some(wgpu::ColorTargetState {
                     format,
                     blend: None,
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+                compilation_options: Default::default(),
+            }),
+            primitive: wgpu::PrimitiveState {
+                topology: wgpu::PrimitiveTopology::TriangleList,
+                ..Default::default()
+            },
+            depth_stencil: None,
+            multisample: wgpu::MultisampleState::default(),
+            multiview_mask: None,
+            cache: None,
+        })
+    }
+
+    /// Create a pipeline with camera (group 0) and texture atlas (group 1), with alpha blending.
+    fn create_textured_pipeline(
+        device: &wgpu::Device,
+        camera_layout: &wgpu::BindGroupLayout,
+        atlas_layout: &wgpu::BindGroupLayout,
+        format: wgpu::TextureFormat,
+        name: &str,
+        wgsl_source: &str,
+        instance_layout: wgpu::VertexBufferLayout<'static>,
+    ) -> wgpu::RenderPipeline {
+        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some(name),
+            source: wgpu::ShaderSource::Wgsl(wgsl_source.into()),
+        });
+
+        let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some(name),
+            bind_group_layouts: &[camera_layout, atlas_layout],
+            ..Default::default()
+        });
+
+        device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some(name),
+            layout: Some(&layout),
+            vertex: wgpu::VertexState {
+                module: &shader,
+                entry_point: Some("vs_main"),
+                buffers: &[instance_layout],
+                compilation_options: Default::default(),
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &shader,
+                entry_point: Some("fs_main"),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format,
+                    blend: Some(wgpu::BlendState::ALPHA_BLENDING),
                     write_mask: wgpu::ColorWrites::ALL,
                 })],
                 compilation_options: Default::default(),
@@ -544,6 +606,7 @@ impl Renderer {
             if let Some(ref buf) = self.city_buffer {
                 render_pass.set_pipeline(&self.city_pipeline);
                 render_pass.set_bind_group(0, &self.camera_bind_group, &[]);
+                render_pass.set_bind_group(1, &self.city_atlas.bind_group, &[]);
                 render_pass.set_vertex_buffer(0, buf.slice(..));
                 render_pass.draw(0..6, 0..self.city_count);
             }

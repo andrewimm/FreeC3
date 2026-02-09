@@ -67,13 +67,15 @@ pub struct CityInstance {
     pub position: [f32; 2],
     pub color: [f32; 3],
     pub population: f32,
+    pub atlas_rect: [f32; 4], // [u, v, w, h] in atlas UV space; [0,0,0,0] = color-only fallback
 }
 
 impl CityInstance {
-    pub const ATTRIBS: [wgpu::VertexAttribute; 3] = wgpu::vertex_attr_array![
+    pub const ATTRIBS: [wgpu::VertexAttribute; 4] = wgpu::vertex_attr_array![
         0 => Float32x2,  // position
         1 => Float32x3,  // color
         2 => Float32,    // population
+        3 => Float32x4,  // atlas_rect
     ];
 
     pub fn desc() -> wgpu::VertexBufferLayout<'static> {
