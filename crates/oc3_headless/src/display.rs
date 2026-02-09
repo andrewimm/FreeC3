@@ -453,6 +453,8 @@ mod tests {
             researching: None,
             researched_techs: Vec::new(),
             science_per_turn: 0,
+            civilization: None,
+            civ_adjective: None,
             map_width: 5,
             map_height: 5,
             wrap_x: false,

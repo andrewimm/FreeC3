@@ -115,19 +115,11 @@ impl TerrainAtlas {
                         });
                     }
                     Err(e) => {
-                        log::warn!(
-                            "Failed to decode PCX {}: {}",
-                            pcx_path.display(),
-                            e
-                        );
+                        log::warn!("Failed to decode PCX {}: {}", pcx_path.display(), e);
                     }
                 },
                 Err(e) => {
-                    log::warn!(
-                        "Failed to read {}: {}",
-                        pcx_path.display(),
-                        e
-                    );
+                    log::warn!("Failed to read {}: {}", pcx_path.display(), e);
                 }
             }
         }
@@ -203,8 +195,7 @@ impl TerrainAtlas {
                 let dst_start = ((y_cursor + row) * atlas_w * 4) as usize;
                 let dst_end = dst_start + (copy_w * 4) as usize;
                 if src_end <= raw.data.len() && dst_end <= atlas_data.len() {
-                    atlas_data[dst_start..dst_end]
-                        .copy_from_slice(&raw.data[src_start..src_end]);
+                    atlas_data[dst_start..dst_end].copy_from_slice(&raw.data[src_start..src_end]);
                 }
             }
             y_cursor += raw.height;
@@ -219,8 +210,7 @@ impl TerrainAtlas {
                 let dst_start = ((y_cursor + row) * atlas_w * 4) as usize;
                 let dst_end = dst_start + (copy_w * 4) as usize;
                 if src_end <= h.data.len() && dst_end <= atlas_data.len() {
-                    atlas_data[dst_start..dst_end]
-                        .copy_from_slice(&h.data[src_start..src_end]);
+                    atlas_data[dst_start..dst_end].copy_from_slice(&h.data[src_start..src_end]);
                 }
             }
         }
@@ -346,7 +336,7 @@ impl TerrainAtlas {
         let mask = diag_elevated[0] as u32       // NW = 1
             | (diag_elevated[1] as u32) << 1     // NE = 2
             | (diag_elevated[2] as u32) << 2     // SE = 4
-            | (diag_elevated[3] as u32) << 3;    // SW = 8
+            | (diag_elevated[3] as u32) << 3; // SW = 8
 
         let col = mask % hill.grid_cols;
         let row = mask / hill.grid_cols;

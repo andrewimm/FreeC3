@@ -1,6 +1,7 @@
 pub mod api_action;
 pub mod api_building;
 pub mod api_city;
+pub mod api_civilization;
 pub mod api_engine;
 pub mod api_tech;
 pub mod api_tile;
@@ -369,6 +370,7 @@ mod tests {
         crate::scripting::api_action::register(&engine.lua).unwrap();
         crate::scripting::api_tech::register(&engine.lua).unwrap();
         crate::scripting::api_building::register(&engine.lua).unwrap();
+        crate::scripting::api_civilization::register(&engine.lua).unwrap();
         engine
     }
 

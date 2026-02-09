@@ -92,6 +92,7 @@ impl Engine {
         crate::scripting::api_action::register(&scripts.lua)?;
         crate::scripting::api_tech::register(&scripts.lua)?;
         crate::scripting::api_building::register(&scripts.lua)?;
+        crate::scripting::api_civilization::register(&scripts.lua)?;
 
         // Load mods
         for mod_path in &config.mod_paths {
@@ -101,6 +102,34 @@ impl Engine {
             } else {
                 let resolved = ScriptEngine::find_mod_dir(mod_path);
                 scripts.load_mod(&resolved)?;
+            }
+        }
+
+        // Assign civilizations to players (after mods define civs)
+        {
+            use rand::seq::SliceRandom;
+            let mut w = world.borrow_mut();
+            let mut civ_ids: Vec<String> = w
+                .civilization_registry
+                .all()
+                .iter()
+                .map(|c| c.id.clone())
+                .collect();
+            civ_ids.shuffle(&mut w.rng);
+            // Pre-lookup ruler names to avoid borrow conflict
+            let assignments: Vec<(String, String)> = civ_ids
+                .iter()
+                .filter_map(|cid| {
+                    w.civilization_registry
+                        .get(cid)
+                        .map(|def| (cid.clone(), def.ruler_name.clone()))
+                })
+                .collect();
+            for (i, player) in w.players.iter_mut().enumerate() {
+                if let Some((civ_id, ruler_name)) = assignments.get(i) {
+                    player.civilization = Some(civ_id.clone());
+                    player.name = ruler_name.clone();
+                }
             }
         }
 

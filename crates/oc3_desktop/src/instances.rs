@@ -7,7 +7,7 @@ pub struct TileInstance {
     pub visibility: f32,
     pub border_color: [f32; 3],
     pub border_mask: f32,
-    pub atlas_rect: [f32; 4],   // [u, v, w, h] in atlas UV space; [0,0,0,0] = color-only
+    pub atlas_rect: [f32; 4], // [u, v, w, h] in atlas UV space; [0,0,0,0] = color-only
     pub overlay_rect: [f32; 4], // second atlas layer blended on top; [0,0,0,0] = none
 }
 

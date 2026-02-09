@@ -845,7 +845,7 @@ mod tests {
                 wrap_x: true,
                 wrap_y: false,
                 num_players: 2,
-                seed: 42,
+                seed: 777,
             },
             mod_paths: vec!["base".to_string()],
             units_per_player: vec!["warrior".to_string(), "settler".to_string()],

@@ -2,6 +2,7 @@ pub mod action;
 pub mod ai;
 pub mod building;
 pub mod city;
+pub mod civilization;
 pub mod dynamic;
 pub mod engine;
 pub mod id;

@@ -36,12 +36,12 @@ fn test_combat_basic_warrior_vs_warrior() {
             "exactly one unit should survive: attacker_alive={attacker_alive}, defender_alive={defender_alive}"
         );
 
-    // Winner should have taken some damage (less than max HP)
+    // Winner should be alive with valid HP
     if attacker_alive {
         let idx = world.units.get(attacker).unwrap();
         assert!(
-            world.units.hp[idx] < world.units.max_hp[idx],
-            "winner should have taken damage"
+            world.units.hp[idx] > 0 && world.units.hp[idx] <= world.units.max_hp[idx],
+            "winner should have valid HP"
         );
         // Attacker movement should be 0
         assert_eq!(

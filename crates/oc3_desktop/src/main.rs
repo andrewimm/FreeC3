@@ -353,12 +353,15 @@ fn build_tile_instances(
 
         // For hills: render grassland base + hill overlay
         let (atlas_rect, overlay_rect) = if tile.terrain == Terrain::Hill {
-            let base = terrain_atlas.get_rect(Terrain::Grassland, [
-                neighbor_terrain(tile.coord, 0, -1, Terrain::Grassland),
-                neighbor_terrain(tile.coord, -1, 0, Terrain::Grassland),
-                neighbor_terrain(tile.coord, 1, 0, Terrain::Grassland),
-                neighbor_terrain(tile.coord, 0, 1, Terrain::Grassland),
-            ]);
+            let base = terrain_atlas.get_rect(
+                Terrain::Grassland,
+                [
+                    neighbor_terrain(tile.coord, 0, -1, Terrain::Grassland),
+                    neighbor_terrain(tile.coord, -1, 0, Terrain::Grassland),
+                    neighbor_terrain(tile.coord, 1, 0, Terrain::Grassland),
+                    neighbor_terrain(tile.coord, 0, 1, Terrain::Grassland),
+                ],
+            );
             let is_elevated = |dx: i32, dy: i32| -> bool {
                 let t = neighbor_terrain(tile.coord, dx, dy, tile.terrain);
                 matches!(t, Terrain::Hill | Terrain::Mountain)
@@ -373,12 +376,15 @@ fn build_tile_instances(
             let overlay = terrain_atlas.get_hill_rect(diag);
             (base, overlay)
         } else {
-            let base = terrain_atlas.get_rect(tile.terrain, [
-                neighbor_terrain(tile.coord, 0, -1, tile.terrain),
-                neighbor_terrain(tile.coord, -1, 0, tile.terrain),
-                neighbor_terrain(tile.coord, 1, 0, tile.terrain),
-                neighbor_terrain(tile.coord, 0, 1, tile.terrain),
-            ]);
+            let base = terrain_atlas.get_rect(
+                tile.terrain,
+                [
+                    neighbor_terrain(tile.coord, 0, -1, tile.terrain),
+                    neighbor_terrain(tile.coord, -1, 0, tile.terrain),
+                    neighbor_terrain(tile.coord, 1, 0, tile.terrain),
+                    neighbor_terrain(tile.coord, 0, 1, tile.terrain),
+                ],
+            );
             (base, [0.0; 4])
         };
 

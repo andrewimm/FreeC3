@@ -375,6 +375,8 @@ pub struct PlayerView {
     pub researching: Option<String>,
     pub researched_techs: Vec<String>,
     pub science_per_turn: i32,
+    pub civilization: Option<String>,
+    pub civ_adjective: Option<String>,
     pub map_width: u32,
     pub map_height: u32,
     pub wrap_x: bool,

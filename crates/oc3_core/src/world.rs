@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 use crate::action::ActionRegistry;
 use crate::building::BuildingRegistry;
 use crate::city::CityStore;
+use crate::civilization::CivRegistry;
 use crate::id::{CityId, UnitId};
 use crate::protocol::{CitySnapshot, Event, PlayerView, TileSnapshot, UnitSnapshot};
 use crate::tech::TechRegistry;
@@ -42,6 +43,7 @@ pub struct Player {
     pub culture: i32,
     pub researching: Option<String>,
     pub researched_techs: Vec<String>,
+    pub civilization: Option<String>,
 }
 
 /// All game state in one struct.
@@ -54,6 +56,7 @@ pub struct World {
     pub action_registry: ActionRegistry,
     pub tech_registry: TechRegistry,
     pub building_registry: BuildingRegistry,
+    pub civilization_registry: CivRegistry,
     pub players: Vec<Player>,
     pub turn: u32,
     pub current_player: PlayerId,
@@ -220,7 +223,7 @@ impl World {
             }
         }
 
-        let (gold, science, culture, researching, researched_techs) = self
+        let (gold, science, culture, researching, researched_techs, civilization) = self
             .players
             .get(player.0 as usize)
             .map(|p| {
@@ -230,9 +233,15 @@ impl World {
                     p.culture,
                     p.researching.clone(),
                     p.researched_techs.clone(),
+                    p.civilization.clone(),
                 )
             })
-            .unwrap_or((0, 0, 0, None, Vec::new()));
+            .unwrap_or((0, 0, 0, None, Vec::new(), None));
+
+        let civ_adjective = civilization
+            .as_ref()
+            .and_then(|cid| self.civilization_registry.get(cid))
+            .map(|def| def.adjective.clone());
 
         // Calculate science per turn from owned city commerce
         let mut science_per_turn = 0i32;
@@ -251,6 +260,8 @@ impl World {
             researching,
             researched_techs,
             science_per_turn,
+            civilization,
+            civ_adjective,
             map_width: self.tiles.width,
             map_height: self.tiles.height,
             wrap_x: self.tiles.wrap_x,
@@ -357,6 +368,7 @@ impl World {
                 culture: 0,
                 researching: None,
                 researched_techs: Vec::new(),
+                civilization: None,
             })
             .collect();
 
@@ -368,6 +380,7 @@ impl World {
             action_registry: ActionRegistry::new(),
             tech_registry: TechRegistry::new(),
             building_registry: BuildingRegistry::new(),
+            civilization_registry: CivRegistry::new(),
             players,
             turn: 1,
             current_player: PlayerId(0),
@@ -402,6 +415,7 @@ impl World {
                 culture: 0,
                 researching: None,
                 researched_techs: Vec::new(),
+                civilization: None,
             })
             .collect();
 
@@ -420,6 +434,7 @@ impl World {
             action_registry: ActionRegistry::new(),
             tech_registry: TechRegistry::new(),
             building_registry: BuildingRegistry::new(),
+            civilization_registry: CivRegistry::new(),
             players,
             turn: 1,
             current_player: PlayerId(0),

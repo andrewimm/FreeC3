@@ -9,6 +9,7 @@ use std::rc::Rc;
 use oc3_core::scripting::api_action;
 use oc3_core::scripting::api_building;
 use oc3_core::scripting::api_city;
+use oc3_core::scripting::api_civilization;
 use oc3_core::scripting::api_engine;
 use oc3_core::scripting::api_tech;
 use oc3_core::scripting::api_tile;
@@ -41,6 +42,7 @@ fn full_setup() -> (ScriptEngine, Rc<RefCell<World>>) {
     api_action::register(&engine.lua).unwrap();
     api_tech::register(&engine.lua).unwrap();
     api_building::register(&engine.lua).unwrap();
+    api_civilization::register(&engine.lua).unwrap();
     api_city::register(&engine.lua).unwrap();
 
     // Load the base mod
