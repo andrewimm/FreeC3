@@ -1848,6 +1848,13 @@ impl DesktopApp {
         match action_id {
             "__fortify" => self.handle_fortify(),
             "__skip" => self.handle_skip(),
+            "__goto" => {
+                if let Some(game) = &mut self.game_state {
+                    if game.input.selected_unit.is_some() {
+                        game.input.goto_mode = true;
+                    }
+                }
+            }
             "build_city" => self.handle_build_city(),
             other => {
                 let action_id = other.to_string();
@@ -2439,8 +2446,14 @@ impl DesktopApp {
                 let available = game.engine.available_commands(viewing_player);
                 let mut has_fortify = false;
                 let mut has_skip = false;
+                let mut has_move = false;
                 for cmd in &available {
                     match cmd {
+                        oc3_core::protocol::AvailableCommand::Move { unit_id, .. }
+                            if *unit_id == uid =>
+                        {
+                            has_move = true;
+                        }
                         oc3_core::protocol::AvailableCommand::Fortify { unit_id }
                             if *unit_id == uid =>
                         {
@@ -2505,6 +2518,21 @@ impl DesktopApp {
                                 None,
                             ),
                             "__fortify".to_string(),
+                        ),
+                    );
+                }
+                if has_move {
+                    game.action_boxes.insert(
+                        0,
+                        (
+                            build_action_uibox(
+                                0.0,
+                                0.0,
+                                icon_uv_from_pos(4, 0, ui_atlas_w, ui_atlas_h),
+                                None,
+                                None,
+                            ),
+                            "__goto".to_string(),
                         ),
                     );
                 }
