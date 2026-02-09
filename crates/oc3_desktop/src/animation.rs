@@ -37,6 +37,13 @@ struct ActionAnim {
     duration: f32,
 }
 
+/// A fortify transition animation (plays once through the FORTIFY FLIC).
+#[derive(Debug)]
+struct FortifyAnim {
+    elapsed: f32,
+    duration: f32,
+}
+
 /// A queued animation event for sequential playback.
 #[derive(Debug)]
 enum AnimEvent {
@@ -53,6 +60,10 @@ enum AnimEvent {
         unit_id: UnitId,
         duration: f32,
     },
+    Fortify {
+        unit_id: UnitId,
+        unit_type: String,
+    },
 }
 
 /// Manages all visual animations.
@@ -60,6 +71,7 @@ pub struct AnimationState {
     move_anims: HashMap<UnitId, MoveAnim>,
     combat_flashes: Vec<CombatFlash>,
     action_anims: HashMap<UnitId, ActionAnim>,
+    fortify_anims: HashMap<UnitId, FortifyAnim>,
     /// Direction overrides for units with active/queued move animations.
     direction_overrides: HashMap<UnitId, Direction>,
     /// Queue of animation events for sequential playback (player commands).
@@ -68,6 +80,8 @@ pub struct AnimationState {
     anim_time: f32,
     /// Per-unit-type RUN cycle durations (unit_type_name → seconds).
     run_durations: HashMap<String, f32>,
+    /// Per-unit-type FORTIFY cycle durations (unit_type_name → seconds).
+    fortify_durations: HashMap<String, f32>,
 }
 
 impl AnimationState {
@@ -76,16 +90,23 @@ impl AnimationState {
             move_anims: HashMap::new(),
             combat_flashes: Vec::new(),
             action_anims: HashMap::new(),
+            fortify_anims: HashMap::new(),
             direction_overrides: HashMap::new(),
             event_queue: VecDeque::new(),
             anim_time: 0.0,
             run_durations: HashMap::new(),
+            fortify_durations: HashMap::new(),
         }
     }
 
     /// Set per-unit-type RUN cycle durations (from INI [Timing] data).
     pub fn set_run_durations(&mut self, durations: HashMap<String, f32>) {
         self.run_durations = durations;
+    }
+
+    /// Set per-unit-type FORTIFY cycle durations (from INI [Timing] data).
+    pub fn set_fortify_durations(&mut self, durations: HashMap<String, f32>) {
+        self.fortify_durations = durations;
     }
 
     /// Start a movement animation for a unit directly (used for AI animations).
@@ -177,11 +198,25 @@ impl AnimationState {
         });
     }
 
+    /// Queue a fortify animation. Falls back to a 0.4s action pause if the unit type
+    /// has no FORTIFY animation in its INI.
+    pub fn queue_fortify(&mut self, unit_id: UnitId, unit_type: &str) {
+        if self.fortify_durations.contains_key(unit_type) {
+            self.event_queue.push_back(AnimEvent::Fortify {
+                unit_id,
+                unit_type: unit_type.to_string(),
+            });
+        } else {
+            self.queue_action_pause(unit_id, 0.4);
+        }
+    }
+
     /// Returns true if any blocking animation is active or queued.
     pub fn is_busy(&self) -> bool {
         !self.event_queue.is_empty()
             || !self.move_anims.is_empty()
             || !self.action_anims.is_empty()
+            || !self.fortify_anims.is_empty()
     }
 
     /// Advance all animations by dt seconds. Returns true if any animation is active.
@@ -226,13 +261,27 @@ impl AnimationState {
             }
         });
 
+        // Update fortify animations
+        self.fortify_anims.retain(|_, anim| {
+            anim.elapsed += dt;
+            if anim.elapsed < anim.duration {
+                any_active = true;
+                true
+            } else {
+                false
+            }
+        });
+
         // Process the event queue: pop events while no blocking animation is active
         loop {
             if self.event_queue.is_empty() {
                 break;
             }
             // A blocking animation is active — wait for it to finish
-            if !self.move_anims.is_empty() || !self.action_anims.is_empty() {
+            if !self.move_anims.is_empty()
+                || !self.action_anims.is_empty()
+                || !self.fortify_anims.is_empty()
+            {
                 break;
             }
             let event = self.event_queue.pop_front().unwrap();
@@ -257,6 +306,20 @@ impl AnimationState {
                         .insert(unit_id, ActionAnim { elapsed: 0.0, duration });
                     any_active = true;
                     break; // Pause blocks further pops
+                }
+                AnimEvent::Fortify {
+                    unit_id,
+                    ref unit_type,
+                } => {
+                    let duration = self
+                        .fortify_durations
+                        .get(unit_type)
+                        .copied()
+                        .unwrap_or(0.4);
+                    self.fortify_anims
+                        .insert(unit_id, FortifyAnim { elapsed: 0.0, duration });
+                    any_active = true;
+                    break; // Fortify blocks further pops
                 }
             }
         }
@@ -314,6 +377,18 @@ impl AnimationState {
     /// Returns true if a unit is currently in a move animation.
     pub fn is_moving(&self, unit_id: UnitId) -> bool {
         self.move_anims.contains_key(&unit_id)
+    }
+
+    /// Returns true if a unit is currently playing a fortify transition animation.
+    pub fn is_fortifying(&self, unit_id: UnitId) -> bool {
+        self.fortify_anims.contains_key(&unit_id)
+    }
+
+    /// Returns the fortify animation progress (0.0 to 1.0), or None if not fortifying.
+    pub fn fortify_progress(&self, unit_id: UnitId) -> Option<f32> {
+        self.fortify_anims
+            .get(&unit_id)
+            .map(|anim| (anim.elapsed / anim.duration).min(1.0))
     }
 
     /// Get the visual position for a unit (animated or logical).

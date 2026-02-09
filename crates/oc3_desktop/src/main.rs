@@ -454,10 +454,14 @@ fn build_unit_instances(
         };
         *idx += 1;
 
-        // Choose animation: RUN while moving (if available), DEFAULT otherwise
+        // Choose animation: RUN while moving, FORTIFY while fortifying/fortified, DEFAULT otherwise
         let is_moving = animations.is_moving(unit.id);
+        let is_fortifying = animations.is_fortifying(unit.id);
+        let has_fortify_anim = atlas.has_anim(&unit.unit_type_name, "FORTIFY");
         let anim_name = if is_moving && atlas.has_anim(&unit.unit_type_name, "RUN") {
             "RUN"
+        } else if (is_fortifying || unit.fortified) && has_fortify_anim {
+            "FORTIFY"
         } else {
             "DEFAULT"
         };
@@ -467,6 +471,20 @@ fn build_unit_instances(
             animations
                 .run_frame(unit.id, atlas.frames_per_dir(&unit.unit_type_name, anim_name))
                 .unwrap_or(0)
+        } else if is_fortifying && has_fortify_anim {
+            // Sync frame to fortify progress (play once through)
+            let frames = atlas.frames_per_dir(&unit.unit_type_name, "FORTIFY");
+            if frames <= 1 {
+                0
+            } else {
+                let progress = animations.fortify_progress(unit.id).unwrap_or(0.0);
+                let f = (progress * frames as f32) as u32;
+                f.min(frames - 1)
+            }
+        } else if unit.fortified && has_fortify_anim {
+            // Show last frame of FORTIFY as static pose
+            let frames = atlas.frames_per_dir(&unit.unit_type_name, "FORTIFY");
+            frames.saturating_sub(1)
         } else {
             // Idle animation from global clock
             animations.idle_frame(
@@ -746,6 +764,8 @@ impl ApplicationHandler for DesktopApp {
                 rs.renderer.load_unit_art(dir, &unit_art);
                 game.animations
                     .set_run_durations(rs.renderer.unit_atlas.run_durations());
+                game.animations
+                    .set_fortify_durations(rs.renderer.unit_atlas.fortify_durations());
             }
         }
 
@@ -1748,12 +1768,14 @@ impl DesktopApp {
             return;
         }
 
+        let unit_type = lookup_unit_type_name(&game.engine, unit_id);
+
         game.engine
             .submit_command(game.viewing_player, Command::FortifyUnit { unit_id });
         game.cached_view = None;
 
-        // Queue a brief pause animation and defer auto-cycle
-        game.animations.queue_action_pause(unit_id, 0.4);
+        // Queue fortify animation (or fallback pause) and defer auto-cycle
+        game.animations.queue_fortify(unit_id, &unit_type);
         game.pending_auto_cycle = true;
     }
 

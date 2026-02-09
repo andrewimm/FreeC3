@@ -218,6 +218,19 @@ impl UnitAtlasSet {
         }
         result
     }
+
+    /// Returns per-unit-type FORTIFY cycle durations for all unit types that have a FORTIFY animation.
+    pub fn fortify_durations(&self) -> HashMap<String, f32> {
+        let mut result = HashMap::new();
+        for (name, type_anims) in &self.entries {
+            if let Some(entry) = type_anims.anims.get("FORTIFY") {
+                if entry.cycle_duration > 0.0 {
+                    result.insert(name.clone(), entry.cycle_duration);
+                }
+            }
+        }
+        result
+    }
 }
 
 /// Load a unit type's animations from an INI file (DEFAULT, RUN, etc.).
@@ -246,7 +259,7 @@ fn load_unit_from_ini(
     let ini_dir = ini_path.parent()?;
     let mut anims = HashMap::new();
 
-    for anim_name in &["DEFAULT", "RUN"] {
+    for anim_name in &["DEFAULT", "RUN", "FORTIFY"] {
         let flc_filename = match animations.get(*anim_name) {
             Some(f) if !f.is_empty() => f,
             _ => continue,
