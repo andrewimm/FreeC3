@@ -403,22 +403,25 @@ pub fn read_flic(data: &[u8]) -> Result<FlicAnimation, FlicError> {
         // Convert indexed frame to RGBA
         for (i, &pixel) in indexed_frame.iter().enumerate() {
             let palette_index = pixel as usize;
-            if palette_index >= 248 {
-                // shadow values
-                let shadow_level = 7 - (palette_index - 248);
-                animation.frame_data[current_frame * bytes_per_frame + i * 4] = 0;
-                animation.frame_data[current_frame * bytes_per_frame + i * 4 + 1] = 0;
-                animation.frame_data[current_frame * bytes_per_frame + i * 4 + 2] = 0;
-                animation.frame_data[current_frame * bytes_per_frame + i * 4 + 3] =
-                    (shadow_level * 255 / 7) as u8;
+            let base = current_frame * bytes_per_frame + i * 4;
+            if palette_index >= 254 {
+                // Fully transparent (background)
+                animation.frame_data[base] = 0;
+                animation.frame_data[base + 1] = 0;
+                animation.frame_data[base + 2] = 0;
+                animation.frame_data[base + 3] = 0;
+            } else if palette_index >= 248 {
+                // Shadow values (248-253): semi-transparent black
+                let shadow_level = 5 - (palette_index - 248);
+                animation.frame_data[base] = 0;
+                animation.frame_data[base + 1] = 0;
+                animation.frame_data[base + 2] = 0;
+                animation.frame_data[base + 3] = (shadow_level * 255 / 5) as u8;
             } else {
-                animation.frame_data[current_frame * bytes_per_frame + i * 4] =
-                    palette[palette_index * 4];
-                animation.frame_data[current_frame * bytes_per_frame + i * 4 + 1] =
-                    palette[palette_index * 4 + 1];
-                animation.frame_data[current_frame * bytes_per_frame + i * 4 + 2] =
-                    palette[palette_index * 4 + 2];
-                animation.frame_data[current_frame * bytes_per_frame + i * 4 + 3] = 255;
+                animation.frame_data[base] = palette[palette_index * 4];
+                animation.frame_data[base + 1] = palette[palette_index * 4 + 1];
+                animation.frame_data[base + 2] = palette[palette_index * 4 + 2];
+                animation.frame_data[base + 3] = 255;
             }
         }
 
