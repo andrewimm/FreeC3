@@ -1,5 +1,5 @@
 // Unit instanced rendering shader — isometric projection
-// Renders circle (military) and diamond (civilian) shapes using SDF
+// Renders textured unit sprites from a FLIC atlas, with SDF fallback
 
 struct CameraUniform {
     center: vec2<f32>,
@@ -14,12 +14,16 @@ struct CameraUniform {
 @group(0) @binding(0)
 var<uniform> camera: CameraUniform;
 
+@group(1) @binding(0) var unit_texture: texture_2d<f32>;
+@group(1) @binding(1) var unit_sampler: sampler;
+
 struct UnitInstance {
     @location(0) position: vec2<f32>,  // tile center
     @location(1) color: vec3<f32>,     // player color
     @location(2) shape: f32,           // 0=circle, 1=diamond
     @location(3) hp_frac: f32,         // 0.0-1.0 HP fraction
     @location(4) offset: vec2<f32>,    // stacking offset
+    @location(5) atlas_rect: vec4<f32>, // [u, v, w, h]; z==0 means SDF fallback
 };
 
 struct VertexOutput {
@@ -28,6 +32,7 @@ struct VertexOutput {
     @location(1) local_uv: vec2<f32>,
     @location(2) shape: f32,
     @location(3) hp_frac: f32,
+    @location(4) atlas_rect: vec4<f32>,
 };
 
 var<private> QUAD_VERTICES: array<vec2<f32>, 6> = array<vec2<f32>, 6>(
@@ -53,20 +58,37 @@ fn vs_main(
     }
 
     // Compute iso center of the tile
-    let unit_size = 0.6;
     let tile_pos = vec2<f32>(instance.position.x, adj_y) + instance.offset + vec2<f32>(0.5, 0.5);
     let iso_center = vec2<f32>(
         tile_pos.x - tile_pos.y,
         (tile_pos.x + tile_pos.y) * 0.5
     );
 
-    // Unit quad: axis-aligned rectangle in iso space centered at iso_center
-    // Width proportional to iso tile width (2.0), height to tile height (1.0)
-    let half_w = unit_size;       // half of iso tile width * unit_size
-    let half_h = unit_size * 0.5; // half of iso tile height * unit_size
+    var half_w: f32;
+    var half_h: f32;
+    var vert_offset: f32;
+
+    if instance.atlas_rect.z > 0.0 {
+        // Textured sprite: use sprite-like sizing
+        // Make the sprite about the same width as an iso tile (2.0 iso units)
+        let sprite_w = 1.6;
+        // Sprite aspect from atlas_rect: w/h in UV is proportional to pixel w/h
+        let sprite_h = sprite_w * (instance.atlas_rect.w / instance.atlas_rect.z);
+        half_w = sprite_w * 0.5;
+        half_h = sprite_h * 0.5;
+        // Shift sprite up so it sits on the tile center
+        vert_offset = -half_h * 0.3;
+    } else {
+        // SDF fallback: original fixed-size quad
+        let unit_size = 0.6;
+        half_w = unit_size;
+        half_h = unit_size * 0.5;
+        vert_offset = 0.0;
+    }
+
     let world_pos = iso_center + vec2<f32>(
         (local.x - 0.5) * half_w * 2.0,
-        (local.y - 0.5) * half_h * 2.0
+        (local.y - 0.5) * half_h * 2.0 + vert_offset
     );
 
     let offset = (world_pos - camera.center) * camera.zoom;
@@ -79,11 +101,38 @@ fn vs_main(
     out.local_uv = local;
     out.shape = instance.shape;
     out.hp_frac = instance.hp_frac;
+    out.atlas_rect = instance.atlas_rect;
     return out;
 }
 
 @fragment
 fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
+    // Textured path: sample from atlas
+    if in.atlas_rect.z > 0.0 {
+        let atlas_uv = in.atlas_rect.xy + in.local_uv * in.atlas_rect.zw;
+        let texel = textureSample(unit_texture, unit_sampler, atlas_uv);
+
+        // Discard transparent pixels
+        if texel.a < 0.1 {
+            discard;
+        }
+
+        // HP bar at bottom of sprite
+        let bar_y = in.local_uv.y;
+        if bar_y > 0.92 && in.local_uv.x > 0.2 && in.local_uv.x < 0.8 {
+            let bar_frac = (in.local_uv.x - 0.2) / 0.6;
+            if bar_frac <= in.hp_frac {
+                let hp_color = mix(vec3<f32>(1.0, 0.0, 0.0), vec3<f32>(0.0, 1.0, 0.0), in.hp_frac);
+                return vec4<f32>(hp_color, 1.0);
+            } else {
+                return vec4<f32>(0.2, 0.2, 0.2, 1.0);
+            }
+        }
+
+        return texel;
+    }
+
+    // SDF fallback (original rendering)
     let uv = in.local_uv * 2.0 - 1.0; // [-1, 1]
 
     var dist: f32;

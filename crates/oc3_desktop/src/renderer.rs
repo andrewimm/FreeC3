@@ -8,6 +8,7 @@ use crate::camera::CameraUniform;
 use crate::city_atlas::CityAtlas;
 use crate::instances::{CityInstance, PathLineInstance, TileInstance, UIRectInstance, UnitInstance};
 use crate::terrain_atlas::TerrainAtlas;
+use crate::unit_atlas::UnitAtlas;
 
 pub struct Renderer {
     pub surface: wgpu::Surface<'static>,
@@ -29,6 +30,9 @@ pub struct Renderer {
 
     // City sprite atlas
     pub city_atlas: CityAtlas,
+
+    // Unit sprite atlas
+    pub unit_atlas: UnitAtlas,
 
     // Pipelines
     pub tile_pipeline: wgpu::RenderPipeline,
@@ -169,6 +173,12 @@ impl Renderer {
             None => CityAtlas::fallback(&device, &queue),
         };
 
+        // Unit sprite atlas
+        let unit_atlas = match resource_dir {
+            Some(dir) => UnitAtlas::from_resource_dir(&device, &queue, dir),
+            None => UnitAtlas::fallback(&device, &queue),
+        };
+
         // Create pipelines — tile pipeline uses two bind group layouts (camera + atlas)
         let tile_pipeline = Self::create_tile_pipeline(
             &device,
@@ -176,14 +186,14 @@ impl Renderer {
             &terrain_atlas.bind_group_layout,
             surface_format,
         );
-        let unit_pipeline = Self::create_pipeline(
+        let unit_pipeline = Self::create_textured_pipeline(
             &device,
             &camera_bind_group_layout,
+            &unit_atlas.bind_group_layout,
             surface_format,
             "unit",
             include_str!("shaders/unit.wgsl"),
             UnitInstance::desc(),
-            true,
         );
         let city_pipeline = Self::create_textured_pipeline(
             &device,
@@ -219,6 +229,7 @@ impl Renderer {
             minimap_camera_bind_group,
             terrain_atlas,
             city_atlas,
+            unit_atlas,
             tile_pipeline,
             unit_pipeline,
             city_pipeline,
@@ -623,6 +634,7 @@ impl Renderer {
             if let Some(ref buf) = self.unit_buffer {
                 render_pass.set_pipeline(&self.unit_pipeline);
                 render_pass.set_bind_group(0, &self.camera_bind_group, &[]);
+                render_pass.set_bind_group(1, &self.unit_atlas.bind_group, &[]);
                 render_pass.set_vertex_buffer(0, buf.slice(..));
                 render_pass.draw(0..6, 0..self.unit_count);
             }

@@ -1508,6 +1508,7 @@ dependencies = [
  "glyphon",
  "log",
  "oc3_core",
+ "oc3_flic",
  "oc3_pcx",
  "pollster",
  "rand",

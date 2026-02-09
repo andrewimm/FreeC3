@@ -35,6 +35,7 @@ mod renderer;
 mod screen;
 mod terrain_atlas;
 mod ui_layer;
+mod unit_atlas;
 
 use animation::AnimationState;
 use camera::{logical_to_iso, Camera, CameraUniform};
@@ -391,7 +392,11 @@ fn build_tile_instances(
     instances
 }
 
-fn build_unit_instances(view: &PlayerView, animations: &AnimationState) -> Vec<UnitInstance> {
+fn build_unit_instances(
+    view: &PlayerView,
+    animations: &AnimationState,
+    unit_sprite_rect: [f32; 4],
+) -> Vec<UnitInstance> {
     let mut units_per_tile: HashMap<(u32, u32), u32> = HashMap::new();
     let mut tile_counter: HashMap<(u32, u32), u32> = HashMap::new();
 
@@ -434,6 +439,7 @@ fn build_unit_instances(view: &PlayerView, animations: &AnimationState) -> Vec<U
             shape,
             hp_frac,
             offset,
+            atlas_rect: unit_sprite_rect,
         });
     }
 
@@ -2136,8 +2142,9 @@ impl DesktopApp {
             &wrap_offsets,
         );
         let path_line_instances = apply_wrap_path_line(&path_lines, &wrap_offsets);
+        let unit_rect = rs.renderer.unit_atlas.get_rect(3, 0); // direction=East, frame=0
         let unit_instances =
-            apply_wrap_unit(&build_unit_instances(view, &game.animations), &wrap_offsets);
+            apply_wrap_unit(&build_unit_instances(view, &game.animations, unit_rect), &wrap_offsets);
         let city_rect = rs.renderer.city_atlas.get_rect(0, 0); // ancient era town
         let city_instances =
             apply_wrap_city(&build_city_instances(view, city_rect), &wrap_offsets);
@@ -2601,8 +2608,9 @@ impl DesktopApp {
             &build_tile_instances(view, &[], &overlays, &rs.renderer.terrain_atlas),
             &wrap_offsets,
         );
+        let unit_rect = rs.renderer.unit_atlas.get_rect(3, 0); // direction=East, frame=0
         let unit_instances =
-            apply_wrap_unit(&build_unit_instances(view, &game.animations), &wrap_offsets);
+            apply_wrap_unit(&build_unit_instances(view, &game.animations, unit_rect), &wrap_offsets);
         let city_rect = rs.renderer.city_atlas.get_rect(0, 0); // ancient era town
         let city_instances =
             apply_wrap_city(&build_city_instances(view, city_rect), &wrap_offsets);

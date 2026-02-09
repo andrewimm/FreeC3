@@ -10,6 +10,10 @@ pub struct FlicAnimation {
     pub frame_count: u16,
     /// Delay between frames in milliseconds
     pub frame_delay: u32,
+    /// Number of direction sequences (e.g. 8 for N/NE/E/SE/S/SW/W/NW)
+    pub num_animations: u16,
+    /// Frames per direction (excluding the ring frame)
+    pub animation_length: u16,
     /// RGBA data for all frames stored as one continuous buffer
     pub frame_data: Vec<u8>,
 }
@@ -207,6 +211,8 @@ pub fn read_flic(data: &[u8]) -> Result<FlicAnimation, FlicError> {
         height,
         frame_count,
         frame_delay: header.delay,
+        num_animations: header.num_animations,
+        animation_length: header.animation_length,
         frame_data: vec![0; data_length],
     };
 

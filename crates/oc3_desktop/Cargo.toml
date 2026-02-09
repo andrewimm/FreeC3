@@ -5,6 +5,7 @@ edition = "2021"
 
 [dependencies]
 oc3_core = { path = "../oc3_core" }
+oc3_flic = { path = "../oc3_flic" }
 oc3_pcx = { path = "../oc3_pcx" }
 wgpu = "28.0"
 winit = "0.30"
