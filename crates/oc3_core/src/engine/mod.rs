@@ -589,7 +589,13 @@ impl Engine {
                 .players
                 .get(player.0 as usize)
                 .and_then(|p| p.researching.clone())
-                .and_then(|tech_id| world.tech_registry.get(&tech_id).map(|t| (tech_id, t.cost)));
+                .and_then(|tech_id| {
+                    if tech_id.starts_with("future_tech_") {
+                        Some((tech_id, Self::FUTURE_TECH_COST))
+                    } else {
+                        world.tech_registry.get(&tech_id).map(|t| (tech_id, t.cost))
+                    }
+                });
             if let Some((tech_id, tech_cost)) = tech_info {
                 if let Some(p) = world.players.get_mut(player.0 as usize) {
                     if p.science >= tech_cost {
@@ -747,6 +753,9 @@ impl Engine {
         CommandResult::ok(Event::UnitSkipped { unit_id })
     }
 
+    /// Cost of each Future Tech level.
+    const FUTURE_TECH_COST: i32 = 300;
+
     /// Returns the list of technologies available for a player to research.
     pub(super) fn available_techs(&self, player: PlayerId) -> Vec<TechOption> {
         let world = self.world.borrow();
@@ -755,7 +764,7 @@ impl Engine {
             None => return Vec::new(),
         };
         let researched = &p.researched_techs;
-        world
+        let techs: Vec<TechOption> = world
             .tech_registry
             .all()
             .iter()
@@ -770,12 +779,37 @@ impl Engine {
                 name: tech.name.clone(),
                 cost: tech.cost,
             })
-            .collect()
+            .collect();
+
+        // If no regular techs available but player has researched at least one,
+        // inject a synthetic Future Tech.
+        if techs.is_empty() && !researched.is_empty() {
+            let n = researched
+                .iter()
+                .filter(|t| t.starts_with("future_tech_"))
+                .count()
+                + 1;
+            vec![TechOption {
+                id: format!("future_tech_{n}"),
+                name: format!("Future Tech {n}"),
+                cost: Self::FUTURE_TECH_COST,
+            }]
+        } else {
+            techs
+        }
     }
 
     fn handle_set_research(&mut self, player: PlayerId, tech_id: String) -> CommandResult {
-        // Validate tech exists and is available
-        {
+        // Future techs are synthetic — validate via available_techs instead of registry
+        if tech_id.starts_with("future_tech_") {
+            let available = self.available_techs(player);
+            if !available.iter().any(|t| t.id == tech_id) {
+                return CommandResult::err(GameError::Custom(format!(
+                    "future tech not available: {tech_id}"
+                )));
+            }
+        } else {
+            // Validate tech exists and is available
             let world = self.world.borrow();
             let p = match world.players.get(player.0 as usize) {
                 Some(p) => p,

@@ -131,47 +131,26 @@ fn test_science_accumulation_at_end_turn() {
 }
 
 #[test]
-fn test_science_does_not_accumulate_without_research() {
-    let mut engine = Engine::new_game(&test_config()).unwrap();
-    let city_id = found_city(&mut engine, PlayerId(0), TileCoord { x: 5, y: 5 }, "Rome");
-    set_production_warrior(&mut engine, PlayerId(0), city_id);
+fn test_future_tech_offered_when_all_techs_researched() {
+    let engine = Engine::new_game(&test_config()).unwrap();
 
-    // Clear research
+    // Mark all registry techs as researched
     {
         let mut world = engine.world.borrow_mut();
-        world.players[0].researching = None;
-        // Also clear all available techs so EndTurn isn't blocked
-        for tech in world.tech_registry.all().to_vec() {
-            world.players[0].researched_techs.push(tech.id.clone());
-        }
+        let tech_ids: Vec<String> = world
+            .tech_registry
+            .all()
+            .iter()
+            .map(|t| t.id.clone())
+            .collect();
+        world.players[0].researched_techs = tech_ids;
     }
 
-    // Skip all units
-    let p0_units: Vec<crate::id::UnitId> = {
-        let world = engine.world.borrow();
-        world
-            .units
-            .iter_alive()
-            .filter(|(_, idx)| world.units.owner[*idx] == PlayerId(0))
-            .map(|(uid, _)| uid)
-            .collect()
-    };
-    for uid in p0_units {
-        engine.submit_command(PlayerId(0), Command::SkipUnit { unit_id: uid });
-    }
-
-    let result = engine.submit_command(PlayerId(0), Command::EndTurn);
-    assert!(
-        result.is_ok(),
-        "EndTurn should succeed: {:?}",
-        result.errors
-    );
-
-    let world = engine.world.borrow();
-    assert_eq!(
-        world.players[0].science, 0,
-        "science should NOT accumulate without research set"
-    );
+    let techs = engine.available_techs(PlayerId(0));
+    assert_eq!(techs.len(), 1, "should offer exactly one future tech");
+    assert_eq!(techs[0].id, "future_tech_1");
+    assert_eq!(techs[0].name, "Future Tech 1");
+    assert_eq!(techs[0].cost, 300);
 }
 
 #[test]
@@ -269,15 +248,14 @@ fn test_end_turn_blocked_without_research() {
 }
 
 #[test]
-fn test_end_turn_allowed_when_all_techs_researched() {
+fn test_end_turn_allowed_when_researching_future_tech() {
     let mut engine = Engine::new_game(&test_config()).unwrap();
     let city_id = found_city(&mut engine, PlayerId(0), TileCoord { x: 5, y: 5 }, "Rome");
     set_production_warrior(&mut engine, PlayerId(0), city_id);
 
-    // Mark all techs as researched so no research is required
+    // Mark all registry techs as researched, then set research to future tech
     {
         let mut world = engine.world.borrow_mut();
-        world.players[0].researching = None;
         let tech_ids: Vec<String> = world
             .tech_registry
             .all()
@@ -286,6 +264,14 @@ fn test_end_turn_allowed_when_all_techs_researched() {
             .collect();
         world.players[0].researched_techs = tech_ids;
     }
+
+    let result = engine.submit_command(
+        PlayerId(0),
+        Command::SetResearch {
+            tech_id: "future_tech_1".to_string(),
+        },
+    );
+    assert!(result.is_ok(), "SetResearch for future tech should succeed");
 
     // Skip all units
     let p0_units: Vec<crate::id::UnitId> = {
@@ -304,7 +290,7 @@ fn test_end_turn_allowed_when_all_techs_researched() {
     let result = engine.submit_command(PlayerId(0), Command::EndTurn);
     assert!(
         result.is_ok(),
-        "EndTurn should succeed when all techs researched: {:?}",
+        "EndTurn should succeed when researching future tech: {:?}",
         result.errors
     );
 }
@@ -441,4 +427,82 @@ fn test_set_research_prerequisites_not_met() {
         !result.is_ok(),
         "SetResearch should fail when prerequisites not met"
     );
+}
+
+#[test]
+fn test_future_tech_completion_increments_number() {
+    let mut engine = Engine::new_game(&test_config()).unwrap();
+    let city_id = found_city(&mut engine, PlayerId(0), TileCoord { x: 5, y: 5 }, "Rome");
+    set_production_warrior(&mut engine, PlayerId(0), city_id);
+
+    // Mark all registry techs as researched
+    {
+        let mut world = engine.world.borrow_mut();
+        let tech_ids: Vec<String> = world
+            .tech_registry
+            .all()
+            .iter()
+            .map(|t| t.id.clone())
+            .collect();
+        world.players[0].researched_techs = tech_ids;
+    }
+
+    // Set research to Future Tech 1
+    let result = engine.submit_command(
+        PlayerId(0),
+        Command::SetResearch {
+            tech_id: "future_tech_1".to_string(),
+        },
+    );
+    assert!(result.is_ok(), "should be able to research future_tech_1");
+
+    // Give enough science to complete it and end turn
+    {
+        let mut world = engine.world.borrow_mut();
+        world.players[0].science = 300;
+        let idx = world.cities.get(city_id).unwrap();
+        world.cities.commerce_per_turn[idx] = 1;
+    }
+
+    let p0_units: Vec<crate::id::UnitId> = {
+        let world = engine.world.borrow();
+        world
+            .units
+            .iter_alive()
+            .filter(|(_, idx)| world.units.owner[*idx] == PlayerId(0))
+            .map(|(uid, _)| uid)
+            .collect()
+    };
+    for uid in &p0_units {
+        engine.submit_command(PlayerId(0), Command::SkipUnit { unit_id: *uid });
+    }
+
+    let result = engine.submit_command(PlayerId(0), Command::EndTurn);
+    assert!(result.is_ok(), "EndTurn should succeed: {:?}", result.errors);
+
+    // Verify future_tech_1 completed
+    let has_event = result.events.iter().any(|e| {
+        matches!(e, Event::TechResearched { tech_id, .. } if tech_id == "future_tech_1")
+    });
+    assert!(has_event, "TechResearched event for future_tech_1");
+
+    {
+        let world = engine.world.borrow();
+        assert!(
+            world.players[0]
+                .researched_techs
+                .contains(&"future_tech_1".to_string()),
+            "future_tech_1 should be in researched_techs"
+        );
+        assert!(
+            world.players[0].researching.is_none(),
+            "researching should be None after completion"
+        );
+    }
+
+    // Now available_techs should offer Future Tech 2
+    let techs = engine.available_techs(PlayerId(0));
+    assert_eq!(techs.len(), 1);
+    assert_eq!(techs[0].id, "future_tech_2");
+    assert_eq!(techs[0].name, "Future Tech 2");
 }
