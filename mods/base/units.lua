@@ -19,6 +19,7 @@ UnitType.define({
     max_hp = 3,
     cost = 20,
     category = "melee",
+    art_ini = "Art/Units/Spearman/Spearman.INI",
     can_produce = function(ctx)
         if not Tech.has_researched(ctx.player_id, "bronze_working") then
             ctx.blocked = true
@@ -36,6 +37,7 @@ UnitType.define({
     max_hp = 3,
     cost = 30,
     category = "melee",
+    art_ini = "Art/Units/Swordsman/Swordsman.INI",
     -- TODO: requires Iron Working tech + iron strategic resource
 })
 
@@ -48,6 +50,7 @@ UnitType.define({
     cost = 15,
     category = "melee",
     traits = {"ignore_terrain_cost"},
+    art_ini = "Art/Units/Scout/Scout.INI",
 })
 
 UnitType.define({
@@ -58,6 +61,7 @@ UnitType.define({
     max_hp = 2,
     cost = 30,
     category = "naval",
+    art_ini = "Art/Units/Galley/Galley.INI",
     can_produce = function(ctx)
         if not ctx.is_coastal then
             ctx.blocked = true
@@ -76,6 +80,7 @@ UnitType.define({
     cost = 30,
     category = "civilian",
     actions = {"found_city"},
+    art_ini = "Art/Units/Settler/settler.INI",
     can_produce = function(ctx)
         if ctx.population < 3 then
             ctx.blocked = true
@@ -94,4 +99,5 @@ UnitType.define({
     cost = 15,
     category = "civilian",
     actions = {"build_road", "build_mine", "build_irrigation"},
+    art_ini = "Art/Units/Worker/Worker.INI",
 })
