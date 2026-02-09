@@ -144,6 +144,15 @@ impl UnitAtlasSet {
         }
     }
 
+    /// Get the number of animation frames per direction for a unit type.
+    /// Returns 1 for unknown unit types (SDF fallback, no animation).
+    pub fn frames_per_dir(&self, unit_type_name: &str) -> u32 {
+        match self.entries.get(unit_type_name) {
+            Some(entry) => entry.frames_per_dir.max(1),
+            None => 1,
+        }
+    }
+
     /// Get the bind group for a given unit type, or the fallback.
     pub fn bind_group(&self, unit_type_name: &str) -> &wgpu::BindGroup {
         match self.entries.get(unit_type_name) {

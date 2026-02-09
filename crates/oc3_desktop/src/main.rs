@@ -437,7 +437,11 @@ fn build_unit_instances(
         };
         *idx += 1;
 
-        let sprite = atlas.sprite_info(&unit.unit_type_name, unit.direction.flic_index(), 0);
+        let frame = animations.idle_frame(
+            unit.id,
+            atlas.frames_per_dir(&unit.unit_type_name),
+        );
+        let sprite = atlas.sprite_info(&unit.unit_type_name, unit.direction.flic_index(), frame);
 
         let instance = UnitInstance {
             position: [visual_pos.x, visual_pos.y],

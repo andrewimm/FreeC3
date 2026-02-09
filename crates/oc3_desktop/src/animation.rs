@@ -31,6 +31,8 @@ struct CombatFlash {
 pub struct AnimationState {
     move_anims: HashMap<UnitId, MoveAnim>,
     combat_flashes: Vec<CombatFlash>,
+    /// Accumulated real time (seconds) used as a global animation clock.
+    anim_time: f32,
 }
 
 impl AnimationState {
@@ -38,6 +40,7 @@ impl AnimationState {
         AnimationState {
             move_anims: HashMap::new(),
             combat_flashes: Vec::new(),
+            anim_time: 0.0,
         }
     }
 
@@ -73,6 +76,9 @@ impl AnimationState {
     pub fn update(&mut self, dt: f32) -> bool {
         let mut any_active = false;
 
+        // Advance the global animation clock
+        self.anim_time += dt;
+
         // Update move animations
         self.move_anims.retain(|_, anim| {
             anim.elapsed += dt;
@@ -98,6 +104,20 @@ impl AnimationState {
         }
 
         any_active
+    }
+
+    /// Returns the current idle animation frame for a unit, desynchronized per unit.
+    /// `frames_per_dir` is the total frame count for this unit type's animation.
+    pub fn idle_frame(&self, unit_id: UnitId, frames_per_dir: u32) -> u32 {
+        if frames_per_dir <= 1 {
+            return 0;
+        }
+        // ~150ms per frame (~6.67 fps) for a relaxed idle animation
+        const FRAME_DURATION: f32 = 0.15;
+        let global_frame = (self.anim_time / FRAME_DURATION) as u32;
+        // Offset by unit index + generation to desynchronize different units
+        let offset = unit_id.index.wrapping_mul(7).wrapping_add(unit_id.generation);
+        (global_frame.wrapping_add(offset)) % frames_per_dir
     }
 
     /// Get the visual position for a unit (animated or logical).
