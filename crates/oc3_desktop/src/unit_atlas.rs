@@ -3,12 +3,12 @@ use std::path::{Path, PathBuf};
 
 use crate::ini::parse_ini;
 
-/// A single unit type's sprite atlas loaded from a Civ3 FLIC animation file.
+/// A single animation entry for a unit type (e.g. DEFAULT, RUN).
 ///
 /// The atlas is a grid of `num_directions` columns x `frames_per_dir` rows.
 /// Column = direction index (0=SW, 1=S, 2=SE, 3=E, 4=NE, 5=N, 6=NW, 7=W)
 /// Row = frame index within that direction.
-struct UnitAtlasEntry {
+struct UnitAnimEntry {
     bind_group: wgpu::BindGroup,
     num_directions: u32,
     frames_per_dir: u32,
@@ -16,9 +16,11 @@ struct UnitAtlasEntry {
     sprite_h: u32,
     atlas_w: u32,
     atlas_h: u32,
+    /// Duration of one full animation cycle in seconds (from INI [Timing] section).
+    cycle_duration: f32,
 }
 
-impl UnitAtlasEntry {
+impl UnitAnimEntry {
     /// Returns the sprite iso-space dimensions [width, height].
     /// Uses 64 px per iso unit to match terrain tile density (128x64 px = 2x1 iso).
     fn sprite_iso_size(&self) -> [f32; 2] {
@@ -50,13 +52,30 @@ impl UnitAtlasEntry {
     }
 }
 
+/// All animations for a single unit type (e.g. DEFAULT + RUN).
+struct UnitTypeAnims {
+    anims: HashMap<String, UnitAnimEntry>,
+}
+
+impl UnitTypeAnims {
+    fn get_anim(&self, anim: &str) -> Option<&UnitAnimEntry> {
+        self.anims.get(anim).or_else(|| {
+            if anim != "DEFAULT" {
+                self.anims.get("DEFAULT")
+            } else {
+                None
+            }
+        })
+    }
+}
+
 /// Holds per-unit-type GPU texture atlases loaded from Civ3 FLIC animation files.
 ///
-/// Each unit type can have its own sprite atlas. Unit types without art fall back
-/// to a 1x1 transparent texture (triggering SDF rendering in the shader).
+/// Each unit type can have multiple animations (DEFAULT, RUN, etc.).
+/// Unit types without art fall back to a 1x1 transparent texture (SDF rendering).
 pub struct UnitAtlasSet {
     pub bind_group_layout: wgpu::BindGroupLayout,
-    entries: HashMap<String, UnitAtlasEntry>,
+    entries: HashMap<String, UnitTypeAnims>,
     fallback_bind_group: wgpu::BindGroup,
 }
 
@@ -99,18 +118,14 @@ impl UnitAtlasSet {
 
         for (unit_type_name, art_ini_rel) in unit_art {
             match load_unit_from_ini(device, queue, &bind_group_layout, resource_dir, art_ini_rel) {
-                Some(entry) => {
+                Some(type_anims) => {
+                    let anim_names: Vec<&str> = type_anims.anims.keys().map(|s| s.as_str()).collect();
                     log::info!(
-                        "Loaded unit sprites for '{}': {}x{} ({}dirs x {}frames, sprite {}x{})",
+                        "Loaded unit sprites for '{}': animations {:?}",
                         unit_type_name,
-                        entry.atlas_w,
-                        entry.atlas_h,
-                        entry.num_directions,
-                        entry.frames_per_dir,
-                        entry.sprite_w,
-                        entry.sprite_h,
+                        anim_names,
                     );
-                    entries.insert(unit_type_name.clone(), entry);
+                    entries.insert(unit_type_name.clone(), type_anims);
                 }
                 None => {
                     log::warn!(
@@ -129,48 +144,90 @@ impl UnitAtlasSet {
         }
     }
 
-    /// Get sprite info (atlas rect and size) for a unit type.
-    /// Returns SDF-fallback values for unknown unit types.
-    pub fn sprite_info(&self, unit_type_name: &str, direction: u32, frame: u32) -> SpriteInfo {
-        match self.entries.get(unit_type_name) {
-            Some(entry) => SpriteInfo {
-                atlas_rect: entry.get_rect(direction, frame),
-                sprite_size: entry.sprite_iso_size(),
-            },
-            None => SpriteInfo {
-                atlas_rect: [0.0; 4],
-                sprite_size: [0.0, 0.0],
-            },
+    /// Get sprite info (atlas rect and size) for a unit type and animation.
+    /// Falls back: requested anim → DEFAULT → SDF fallback.
+    pub fn sprite_info(
+        &self,
+        unit_type_name: &str,
+        anim: &str,
+        direction: u32,
+        frame: u32,
+    ) -> SpriteInfo {
+        if let Some(type_anims) = self.entries.get(unit_type_name) {
+            if let Some(entry) = type_anims.get_anim(anim) {
+                return SpriteInfo {
+                    atlas_rect: entry.get_rect(direction, frame),
+                    sprite_size: entry.sprite_iso_size(),
+                };
+            }
+        }
+        SpriteInfo {
+            atlas_rect: [0.0; 4],
+            sprite_size: [0.0, 0.0],
         }
     }
 
-    /// Get the number of animation frames per direction for a unit type.
-    /// Returns 1 for unknown unit types (SDF fallback, no animation).
-    pub fn frames_per_dir(&self, unit_type_name: &str) -> u32 {
-        match self.entries.get(unit_type_name) {
-            Some(entry) => entry.frames_per_dir.max(1),
-            None => 1,
+    /// Get the number of animation frames per direction for a unit type and animation.
+    /// Falls back: requested anim → DEFAULT → 1 (SDF fallback).
+    pub fn frames_per_dir(&self, unit_type_name: &str, anim: &str) -> u32 {
+        if let Some(type_anims) = self.entries.get(unit_type_name) {
+            if let Some(entry) = type_anims.get_anim(anim) {
+                return entry.frames_per_dir.max(1);
+            }
         }
+        1
     }
 
-    /// Get the bind group for a given unit type, or the fallback.
-    pub fn bind_group(&self, unit_type_name: &str) -> &wgpu::BindGroup {
-        match self.entries.get(unit_type_name) {
-            Some(entry) => &entry.bind_group,
-            None => &self.fallback_bind_group,
+    /// Get the bind group for a given unit type and animation, or the fallback.
+    /// Falls back: requested anim → DEFAULT → SDF fallback.
+    pub fn bind_group(&self, unit_type_name: &str, anim: &str) -> &wgpu::BindGroup {
+        if let Some(type_anims) = self.entries.get(unit_type_name) {
+            if let Some(entry) = type_anims.get_anim(anim) {
+                return &entry.bind_group;
+            }
         }
+        &self.fallback_bind_group
     }
 
+    /// Check if a unit type has a specific animation loaded.
+    pub fn has_anim(&self, unit_type_name: &str, anim: &str) -> bool {
+        self.entries
+            .get(unit_type_name)
+            .is_some_and(|ta| ta.anims.contains_key(anim))
+    }
+
+    /// Get the cycle duration for a unit type's animation (from INI [Timing]).
+    /// Returns 0.0 if not found.
+    #[allow(dead_code)]
+    pub fn cycle_duration(&self, unit_type_name: &str, anim: &str) -> f32 {
+        self.entries
+            .get(unit_type_name)
+            .and_then(|ta| ta.anims.get(anim))
+            .map_or(0.0, |e| e.cycle_duration)
+    }
+
+    /// Returns per-unit-type RUN cycle durations for all unit types that have a RUN animation.
+    pub fn run_durations(&self) -> HashMap<String, f32> {
+        let mut result = HashMap::new();
+        for (name, type_anims) in &self.entries {
+            if let Some(entry) = type_anims.anims.get("RUN") {
+                if entry.cycle_duration > 0.0 {
+                    result.insert(name.clone(), entry.cycle_duration);
+                }
+            }
+        }
+        result
+    }
 }
 
-/// Load a unit type's atlas entry from an INI file.
+/// Load a unit type's animations from an INI file (DEFAULT, RUN, etc.).
 fn load_unit_from_ini(
     device: &wgpu::Device,
     queue: &wgpu::Queue,
     layout: &wgpu::BindGroupLayout,
     resource_dir: &Path,
     art_ini_rel: &str,
-) -> Option<UnitAtlasEntry> {
+) -> Option<UnitTypeAnims> {
     // Resolve the INI file path case-insensitively
     let ini_path = resolve_case_insensitive(resource_dir, art_ini_rel)?;
 
@@ -184,18 +241,50 @@ fn load_unit_from_ini(
 
     let sections = parse_ini(&ini_content);
     let animations = sections.get("Animations")?;
-    let default_flc = animations.get("DEFAULT")?;
+    let timing = sections.get("Timing");
 
-    if default_flc.is_empty() {
-        log::warn!("DEFAULT animation is empty in {}", ini_path.display());
+    let ini_dir = ini_path.parent()?;
+    let mut anims = HashMap::new();
+
+    for anim_name in &["DEFAULT", "RUN"] {
+        let flc_filename = match animations.get(*anim_name) {
+            Some(f) if !f.is_empty() => f,
+            _ => continue,
+        };
+
+        let flc_path = match find_file_case_insensitive(ini_dir, flc_filename) {
+            Some(p) => p,
+            None => continue,
+        };
+
+        if let Some(mut entry) = load_flic_atlas(device, queue, layout, &flc_path) {
+            // Fill in cycle_duration from [Timing] section
+            if let Some(timing_section) = timing {
+                if let Some(duration_str) = timing_section.get(*anim_name) {
+                    entry.cycle_duration = duration_str.parse::<f32>().unwrap_or(0.0);
+                }
+            }
+
+            log::info!(
+                "  Loaded {} animation: {}x{} ({}dirs x {}frames, sprite {}x{}, duration {:.3}s)",
+                anim_name,
+                entry.atlas_w,
+                entry.atlas_h,
+                entry.num_directions,
+                entry.frames_per_dir,
+                entry.sprite_w,
+                entry.sprite_h,
+                entry.cycle_duration,
+            );
+            anims.insert(anim_name.to_string(), entry);
+        }
+    }
+
+    if anims.is_empty() {
         return None;
     }
 
-    // Resolve the FLIC file relative to the INI directory, case-insensitively
-    let ini_dir = ini_path.parent()?;
-    let flc_path = find_file_case_insensitive(ini_dir, default_flc)?;
-
-    load_flic_atlas(device, queue, layout, &flc_path)
+    Some(UnitTypeAnims { anims })
 }
 
 /// Load a FLIC file and create a GPU atlas entry from it.
@@ -204,7 +293,7 @@ fn load_flic_atlas(
     queue: &wgpu::Queue,
     layout: &wgpu::BindGroupLayout,
     flc_path: &Path,
-) -> Option<UnitAtlasEntry> {
+) -> Option<UnitAnimEntry> {
     let file_data = match std::fs::read(flc_path) {
         Ok(data) => data,
         Err(e) => {
@@ -277,7 +366,7 @@ fn load_flic_atlas(
     let (bind_group, _) =
         create_unit_bind_group(device, queue, layout, atlas_w, atlas_h, &atlas_data);
 
-    Some(UnitAtlasEntry {
+    Some(UnitAnimEntry {
         bind_group,
         num_directions,
         frames_per_dir,
@@ -285,6 +374,7 @@ fn load_flic_atlas(
         sprite_h,
         atlas_w,
         atlas_h,
+        cycle_duration: 0.0,
     })
 }
 
@@ -446,4 +536,3 @@ fn create_unit_bind_group(
 
     (bind_group, texture)
 }
-

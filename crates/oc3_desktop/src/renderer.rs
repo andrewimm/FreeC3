@@ -10,9 +10,10 @@ use crate::instances::{CityInstance, PathLineInstance, TileInstance, UIRectInsta
 use crate::terrain_atlas::TerrainAtlas;
 use crate::unit_atlas::UnitAtlasSet;
 
-/// A batch of unit instances sharing the same texture atlas (same unit type).
+/// A batch of unit instances sharing the same texture atlas (same unit type + animation).
 pub struct UnitDrawBatch {
     pub unit_type: String,
+    pub anim_name: String,
     pub start: u32,
     pub count: u32,
 }
@@ -676,7 +677,7 @@ impl Renderer {
                 render_pass.set_bind_group(0, &self.camera_bind_group, &[]);
                 render_pass.set_vertex_buffer(0, buf.slice(..));
                 for batch in &self.unit_batches {
-                    let bg = self.unit_atlas.bind_group(&batch.unit_type);
+                    let bg = self.unit_atlas.bind_group(&batch.unit_type, &batch.anim_name);
                     render_pass.set_bind_group(1, bg, &[]);
                     render_pass.draw(0..6, batch.start..batch.start + batch.count);
                 }

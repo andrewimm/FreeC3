@@ -228,7 +228,8 @@ impl DesktopApp {
                 Event::UnitMoved {
                     unit_id, from, to, ..
                 } => {
-                    game.animations.start_move(*unit_id, *from, *to);
+                    let ut = lookup_unit_type_name(&game.engine, *unit_id);
+                    game.animations.start_move(*unit_id, *from, *to, &ut);
                 }
                 Event::CombatStarted { tile, .. } => {
                     game.animations.start_combat_flash(*tile);
@@ -394,6 +395,19 @@ fn build_tile_instances(
     instances
 }
 
+/// Look up a unit's type name from the engine (for animation duration lookup).
+fn lookup_unit_type_name(engine: &oc3_core::engine::Engine, unit_id: oc3_core::id::UnitId) -> String {
+    let world = engine.world().borrow();
+    world
+        .units
+        .get(unit_id)
+        .and_then(|idx| {
+            let tid = world.units.unit_type[idx];
+            world.unit_types.get(tid).map(|ut| ut.name.clone())
+        })
+        .unwrap_or_default()
+}
+
 fn build_unit_instances(
     view: &PlayerView,
     animations: &AnimationState,
@@ -408,9 +422,9 @@ fn build_unit_instances(
             .or_insert(0) += 1;
     }
 
-    // Group units by type name, preserving order within each group
-    let mut groups: Vec<(String, Vec<UnitInstance>)> = Vec::new();
-    let mut group_index: HashMap<String, usize> = HashMap::new();
+    // Group units by (type_name, anim_name), preserving order within each group
+    let mut groups: Vec<((String, String), Vec<UnitInstance>)> = Vec::new();
+    let mut group_index: HashMap<(String, String), usize> = HashMap::new();
 
     for unit in &view.known_units {
         let visual_pos = animations.visual_position(unit.id, unit.position);
@@ -437,11 +451,32 @@ fn build_unit_instances(
         };
         *idx += 1;
 
-        let frame = animations.idle_frame(
-            unit.id,
-            atlas.frames_per_dir(&unit.unit_type_name),
+        // Choose animation: RUN while moving (if available), DEFAULT otherwise
+        let is_moving = animations.is_moving(unit.id);
+        let anim_name = if is_moving && atlas.has_anim(&unit.unit_type_name, "RUN") {
+            "RUN"
+        } else {
+            "DEFAULT"
+        };
+
+        let frame = if is_moving {
+            // Sync frame to movement progress
+            animations
+                .run_frame(unit.id, atlas.frames_per_dir(&unit.unit_type_name, anim_name))
+                .unwrap_or(0)
+        } else {
+            // Idle animation from global clock
+            animations.idle_frame(
+                unit.id,
+                atlas.frames_per_dir(&unit.unit_type_name, "DEFAULT"),
+            )
+        };
+        let sprite = atlas.sprite_info(
+            &unit.unit_type_name,
+            anim_name,
+            unit.direction.flic_index(),
+            frame,
         );
-        let sprite = atlas.sprite_info(&unit.unit_type_name, unit.direction.flic_index(), frame);
 
         let instance = UnitInstance {
             position: [visual_pos.x, visual_pos.y],
@@ -453,12 +488,13 @@ fn build_unit_instances(
             sprite_size: sprite.sprite_size,
         };
 
-        match group_index.get(&unit.unit_type_name) {
+        let batch_key = (unit.unit_type_name.clone(), anim_name.to_string());
+        match group_index.get(&batch_key) {
             Some(&gi) => groups[gi].1.push(instance),
             None => {
                 let gi = groups.len();
-                group_index.insert(unit.unit_type_name.clone(), gi);
-                groups.push((unit.unit_type_name.clone(), vec![instance]));
+                group_index.insert(batch_key.clone(), gi);
+                groups.push((batch_key, vec![instance]));
             }
         }
     }
@@ -467,12 +503,13 @@ fn build_unit_instances(
     let mut all_instances = Vec::with_capacity(view.known_units.len());
     let mut batches = Vec::with_capacity(groups.len());
 
-    for (type_name, instances) in groups {
+    for ((type_name, anim_name), instances) in groups {
         let start = all_instances.len() as u32;
         let count = instances.len() as u32;
         all_instances.extend(instances);
         batches.push(UnitDrawBatch {
             unit_type: type_name,
+            anim_name,
             start,
             count,
         });
@@ -568,6 +605,7 @@ fn apply_wrap_unit_batched(
                 .iter()
                 .map(|b| UnitDrawBatch {
                     unit_type: b.unit_type.clone(),
+                    anim_name: b.anim_name.clone(),
                     start: b.start,
                     count: b.count,
                 })
@@ -591,6 +629,7 @@ fn apply_wrap_unit_batched(
         }
         new_batches.push(UnitDrawBatch {
             unit_type: batch.unit_type.clone(),
+            anim_name: batch.anim_name.clone(),
             start,
             count: all_instances.len() as u32 - start,
         });
@@ -693,12 +732,14 @@ impl ApplicationHandler for DesktopApp {
         self.init_game();
 
         // Load per-unit-type sprite atlases now that the engine knows which unit types exist
-        if let (Some(ref dir), Some(ref mut rs), Some(ref game)) =
-            (&self.resource_dir, &mut self.render_state, &self.game_state)
+        if let (Some(ref dir), Some(ref mut rs), Some(ref mut game)) =
+            (&self.resource_dir, &mut self.render_state, &mut self.game_state)
         {
             let unit_art = game.engine.unit_art_paths();
             if !unit_art.is_empty() {
                 rs.renderer.load_unit_art(dir, &unit_art);
+                game.animations
+                    .set_run_durations(rs.renderer.unit_atlas.run_durations());
             }
         }
 
@@ -1368,7 +1409,8 @@ impl DesktopApp {
                 Event::UnitMoved {
                     unit_id, from, to, ..
                 } => {
-                    game.animations.start_move(*unit_id, *from, *to);
+                    let ut = lookup_unit_type_name(&game.engine, *unit_id);
+                    game.animations.start_move(*unit_id, *from, *to, &ut);
                 }
                 Event::CombatStarted { tile, .. } => {
                     game.animations.start_combat_flash(*tile);
@@ -1976,7 +2018,8 @@ impl DesktopApp {
                                 && t.visibility == Visibility::Visible
                         });
                         if visible {
-                            game.animations.start_move(*unit_id, *from, *to);
+                            let ut = lookup_unit_type_name(&game.engine, *unit_id);
+                            game.animations.start_move(*unit_id, *from, *to, &ut);
                         }
                     }
                     Event::CombatStarted { tile, .. } => {
