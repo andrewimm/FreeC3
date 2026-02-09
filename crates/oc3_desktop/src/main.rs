@@ -28,6 +28,7 @@ mod camera;
 mod city_atlas;
 mod city_view;
 mod colors;
+mod ini;
 mod input;
 mod instances;
 mod menu;
