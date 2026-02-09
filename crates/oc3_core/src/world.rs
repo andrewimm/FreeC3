@@ -150,6 +150,7 @@ impl World {
                 skipped: self.units.skipped[idx],
                 current_action: self.units.current_action[idx].clone(),
                 destination,
+                direction: self.units.direction[idx],
                 art_ini,
             });
         }
@@ -318,6 +319,7 @@ impl World {
                 skipped: self.units.skipped[idx],
                 current_action: self.units.current_action[idx].clone(),
                 destination: self.units.destination[idx],
+                direction: self.units.direction[idx],
                 art_ini,
             });
         }

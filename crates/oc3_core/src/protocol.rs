@@ -2,7 +2,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::id::{CityId, UnitId};
 use crate::tile::{Terrain, Visibility};
-use crate::types::{ImprovementId, PlayerId, TileCoord};
+use crate::types::{Direction, ImprovementId, PlayerId, TileCoord};
 
 /// A command submitted by a player to the engine.
 ///
@@ -341,6 +341,7 @@ pub struct UnitSnapshot {
     pub skipped: bool,
     pub current_action: Option<String>,
     pub destination: Option<TileCoord>,
+    pub direction: Direction,
     pub art_ini: Option<String>,
 }
 

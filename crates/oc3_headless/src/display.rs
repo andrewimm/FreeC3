@@ -376,7 +376,7 @@ mod tests {
     use super::*;
     use oc3_core::id::GenId;
     use oc3_core::protocol::TileSnapshot;
-    use oc3_core::types::TileCoord;
+    use oc3_core::types::{Direction, TileCoord};
 
     fn make_view() -> PlayerView {
         // 5x3 map with a mix of terrain
@@ -423,6 +423,7 @@ mod tests {
                 skipped: false,
                 current_action: None,
                 destination: None,
+                direction: Direction::default(),
                 art_ini: None,
             },
             UnitSnapshot {
@@ -442,6 +443,7 @@ mod tests {
                 skipped: false,
                 current_action: None,
                 destination: None,
+                direction: Direction::default(),
                 art_ini: None,
             },
         ];

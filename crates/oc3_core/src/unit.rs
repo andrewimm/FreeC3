@@ -2,7 +2,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::dynamic::DynamicColumns;
 use crate::id::{GenId, UnitId};
-use crate::types::{PlayerId, TileCoord, UnitTypeId};
+use crate::types::{Direction, PlayerId, TileCoord, UnitTypeId};
 use crate::unit_type::UnitType;
 
 /// Movement values are stored as integer-thirds internally.
@@ -52,6 +52,9 @@ pub struct UnitStore {
     // Navigation
     pub destination: Vec<Option<TileCoord>>,
 
+    // Visual
+    pub direction: Vec<Direction>,
+
     // Mod-defined attributes
     pub dynamic: DynamicColumns,
 }
@@ -77,6 +80,7 @@ impl UnitStore {
             current_action: Vec::new(),
             action_turns_left: Vec::new(),
             destination: Vec::new(),
+            direction: Vec::new(),
             dynamic: DynamicColumns::new(),
         }
     }
@@ -112,6 +116,7 @@ impl UnitStore {
             self.current_action[i] = None;
             self.action_turns_left[i] = 0;
             self.destination[i] = None;
+            self.direction[i] = Direction::default();
             i
         } else {
             let i = self.generation.len();
@@ -130,6 +135,7 @@ impl UnitStore {
             self.current_action.push(None);
             self.action_turns_left.push(0);
             self.destination.push(None);
+            self.direction.push(Direction::default());
             self.dynamic.grow(i + 1);
             i
         };

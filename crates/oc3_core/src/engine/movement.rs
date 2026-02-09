@@ -1,8 +1,29 @@
 use crate::pathfinding::{self, IMPASSABLE};
 use crate::protocol::{CommandResult, Event, GameError};
-use crate::types::PlayerId;
+use crate::types::{Direction, PlayerId, TileCoord};
 
 use super::{terrain_to_str, Engine};
+
+/// Computes the shortest-path delta between two tiles, accounting for wrapping.
+/// Returns (dx, dy) where each component is in [-w/2, w/2] (or [-h/2, h/2]).
+fn wrapped_delta(from: TileCoord, to: TileCoord, width: u32, height: u32, wrap_x: bool, wrap_y: bool) -> (i32, i32) {
+    let w = width as i32;
+    let h = height as i32;
+
+    let mut dx = to.x as i32 - from.x as i32;
+    if wrap_x {
+        if dx > w / 2 { dx -= w; }
+        if dx < -w / 2 { dx += w; }
+    }
+
+    let mut dy = to.y as i32 - from.y as i32;
+    if wrap_y {
+        if dy > h / 2 { dy -= h; }
+        if dy < -h / 2 { dy += h; }
+    }
+
+    (dx, dy)
+}
 
 impl Engine {
     pub(super) fn handle_move_unit(
@@ -133,6 +154,15 @@ impl Engine {
                 world.units.position[idx] = step_tile;
                 world.units.movement[idx] = (world.units.movement[idx] - step_cost).max(0);
                 world.units.has_moved[idx] = true;
+                // Update facing direction
+                let (dx, dy) = wrapped_delta(
+                    step_from, step_tile,
+                    world.tiles.width, world.tiles.height,
+                    world.tiles.wrap_x, world.tiles.wrap_y,
+                );
+                if let Some(dir) = Direction::from_delta(dx, dy) {
+                    world.units.direction[idx] = dir;
+                }
             }
 
             remaining_movement = {
@@ -576,6 +606,15 @@ impl Engine {
                 world.units.position[idx] = step_tile;
                 world.units.movement[idx] = (world.units.movement[idx] - step_cost).max(0);
                 world.units.has_moved[idx] = true;
+                // Update facing direction
+                let (dx, dy) = wrapped_delta(
+                    step_from, step_tile,
+                    world.tiles.width, world.tiles.height,
+                    world.tiles.wrap_x, world.tiles.wrap_y,
+                );
+                if let Some(dir) = Direction::from_delta(dx, dy) {
+                    world.units.direction[idx] = dir;
+                }
             }
 
             remaining_movement = {
