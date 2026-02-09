@@ -251,12 +251,12 @@ impl Agent for SimpleAgent {
                 unit_id, action_id, ..
             } = cmd
             {
-                if action_id == "found_city" {
+                if action_id == "build_city" {
                     if let Some(unit) = self.find_unit(view, *unit_id) {
                         if !self.has_nearby_city(view, unit.position, 4) {
                             return Command::PerformAction {
                                 unit_id: *unit_id,
-                                action_id: "found_city".to_string(),
+                                action_id: "build_city".to_string(),
                             };
                         }
                     }
@@ -745,7 +745,7 @@ mod tests {
         let cmd = agent.decide(&view, &available);
 
         assert!(
-            matches!(cmd, Command::PerformAction { ref action_id, .. } if action_id == "found_city"),
+            matches!(cmd, Command::PerformAction { ref action_id, .. } if action_id == "build_city"),
             "AI should found a city with settler, got: {:?}",
             cmd
         );
@@ -761,7 +761,7 @@ mod tests {
             PlayerId(0),
             Command::PerformAction {
                 unit_id: settler1,
-                action_id: "found_city".to_string(),
+                action_id: "build_city".to_string(),
             },
         );
 
@@ -795,7 +795,7 @@ mod tests {
             PlayerId(0),
             Command::PerformAction {
                 unit_id: settler,
-                action_id: "found_city".to_string(),
+                action_id: "build_city".to_string(),
             },
         );
 

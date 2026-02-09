@@ -1611,7 +1611,7 @@ impl DesktopApp {
             KeyCode::Enter | KeyCode::NumpadEnter => {
                 self.handle_end_turn();
             }
-            KeyCode::KeyX => {
+            KeyCode::KeyF => {
                 self.handle_fortify();
             }
             KeyCode::KeyG => {
@@ -1626,7 +1626,6 @@ impl DesktopApp {
             | KeyCode::KeyC
             | KeyCode::KeyD
             | KeyCode::KeyE
-            | KeyCode::KeyF
             | KeyCode::KeyH
             | KeyCode::KeyI
             | KeyCode::KeyJ
@@ -1711,7 +1710,7 @@ impl DesktopApp {
         }
     }
 
-    fn handle_found_city(&mut self) {
+    fn handle_build_city(&mut self) {
         let founded_city_id = {
             let game = match &mut self.game_state {
                 Some(g) => g,
@@ -1728,11 +1727,11 @@ impl DesktopApp {
                 return;
             }
 
-            // Check if found_city action is available for this unit
+            // Check if build_city action is available for this unit
             let available = game.engine.available_commands(game.viewing_player);
             let can_found = available
                 .iter()
-                .any(|cmd| matches!(cmd, oc3_core::protocol::AvailableCommand::UnitAction { unit_id: uid, action_id, .. } if *uid == unit_id && action_id == "found_city"));
+                .any(|cmd| matches!(cmd, oc3_core::protocol::AvailableCommand::UnitAction { unit_id: uid, action_id, .. } if *uid == unit_id && action_id == "build_city"));
             if !can_found {
                 return;
             }
@@ -1741,7 +1740,7 @@ impl DesktopApp {
                 game.viewing_player,
                 Command::PerformAction {
                     unit_id,
-                    action_id: "found_city".to_string(),
+                    action_id: "build_city".to_string(),
                 },
             );
             game.cached_view = None;
@@ -1878,8 +1877,8 @@ impl DesktopApp {
             None => return,
         };
 
-        // Check for a found_city action first (needs special handling for city view)
-        let is_found_city = {
+        // Check for a build_city action first (needs special handling for city view)
+        let is_build_city = {
             let game = match &mut self.game_state {
                 Some(g) => g,
                 None => return,
@@ -1917,7 +1916,7 @@ impl DesktopApp {
             });
 
             match matching_action {
-                Some(ref id) if id == "found_city" => true,
+                Some(ref id) if id == "build_city" => true,
                 Some(action_id) => {
                     let result = game.engine.submit_command(
                         game.viewing_player,
@@ -1934,8 +1933,8 @@ impl DesktopApp {
             }
         };
 
-        if is_found_city {
-            self.handle_found_city();
+        if is_build_city {
+            self.handle_build_city();
         }
     }
 
@@ -2502,7 +2501,7 @@ impl DesktopApp {
         } else {
             let end_hint = if can_end_turn { " Enter=End" } else { "" };
             format!(
-                "Turn {} | Gold: {}{research_info} | LClick=Select RClick=Move/Attack{end_hint} Space=Skip X=Fortify{action_hints}",
+                "Turn {} | Gold: {}{research_info} | LClick=Select RClick=Move/Attack{end_hint} Space=Skip F=Fortify{action_hints}",
                 turn, gold
             )
         };

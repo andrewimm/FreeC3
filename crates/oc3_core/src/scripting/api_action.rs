@@ -124,9 +124,9 @@ mod tests {
             .load(
                 r#"
                 Action.define({
-                    id = "found_city",
-                    name = "Found City",
-                    hotkey = "F",
+                    id = "build_city",
+                    name = "Build City",
+                    hotkey = "B",
                     turns = 0,
                     consumes_unit = true,
                     valid_conditions = function(ctx) return ctx end,
@@ -143,9 +143,9 @@ mod tests {
             .unwrap()
             .clone();
         let world = world.borrow();
-        let action = world.action_registry.get("found_city").unwrap();
-        assert_eq!(action.name, "Found City");
-        assert_eq!(action.hotkey.as_deref(), Some("F"));
+        let action = world.action_registry.get("build_city").unwrap();
+        assert_eq!(action.name, "Build City");
+        assert_eq!(action.hotkey.as_deref(), Some("B"));
         assert_eq!(action.turns, 0);
         assert!(action.consumes_unit);
     }

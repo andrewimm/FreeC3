@@ -834,7 +834,7 @@ impl Engine {
                                 if let Some(template) = world.unit_types.get(*unit_type_id).cloned()
                                 {
                                     let is_settler =
-                                        template.actions.contains(&"found_city".to_string());
+                                        template.actions.contains(&"build_city".to_string());
                                     let uid = world.units.spawn(
                                         *unit_type_id,
                                         player,

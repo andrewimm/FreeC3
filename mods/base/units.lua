@@ -79,7 +79,7 @@ UnitType.define({
     max_hp = 1,
     cost = 30,
     category = "civilian",
-    actions = {"found_city"},
+    actions = {"build_city"},
     art_ini = "Art/Units/Settler/settler.INI",
     can_produce = function(ctx)
         if ctx.population < 3 then

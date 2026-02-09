@@ -5,9 +5,9 @@ IMPROVEMENT_MINE = 1
 IMPROVEMENT_IRRIGATION = 2
 
 Action.define({
-    id = "found_city",
-    name = "Found City",
-    hotkey = "F",
+    id = "build_city",
+    name = "Build City",
+    hotkey = "B",
     turns = 0,
     consumes_unit = true,
     valid_conditions = function(ctx)

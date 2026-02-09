@@ -2,7 +2,7 @@ use std::collections::HashMap;
 
 use serde::{Deserialize, Serialize};
 
-/// Definition of an action that units can perform (e.g. "found_city").
+/// Definition of an action that units can perform (e.g. "build_city").
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ActionDef {
     pub id: String,
@@ -61,16 +61,16 @@ mod tests {
     fn test_register_and_get() {
         let mut reg = ActionRegistry::new();
         let action = ActionDef {
-            id: "found_city".to_string(),
-            name: "Found City".to_string(),
-            hotkey: Some("F".to_string()),
+            id: "build_city".to_string(),
+            name: "Build City".to_string(),
+            hotkey: Some("B".to_string()),
             turns: 0,
             consumes_unit: true,
             animation_name: None,
         };
         assert!(reg.register(action));
-        let a = reg.get("found_city").unwrap();
-        assert_eq!(a.name, "Found City");
+        let a = reg.get("build_city").unwrap();
+        assert_eq!(a.name, "Build City");
         assert_eq!(a.turns, 0);
         assert!(a.consumes_unit);
     }

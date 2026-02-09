@@ -94,7 +94,7 @@ fn found_city(
         player,
         Command::PerformAction {
             unit_id: settler_id,
-            action_id: "found_city".to_string(),
+            action_id: "build_city".to_string(),
         },
     );
     assert!(

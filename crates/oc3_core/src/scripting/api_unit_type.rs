@@ -338,12 +338,12 @@ mod tests {
     }
 
     #[test]
-    fn test_settler_has_found_city_action() {
+    fn test_settler_has_build_city_action() {
         let engine = setup();
         let mod_dir = ScriptEngine::find_mod_dir("base");
         engine.load_mod(&mod_dir).unwrap();
 
-        // Verify settler has found_city in its actions list (not traits)
+        // Verify settler has build_city in its actions list (not traits)
         let world = engine
             .lua
             .app_data_ref::<Rc<RefCell<World>>>()
@@ -352,12 +352,12 @@ mod tests {
         let world = world.borrow();
         let settler = world.unit_types.get_by_name("settler").unwrap();
         assert!(
-            settler.actions.contains(&"found_city".to_string()),
-            "settler should have found_city in actions"
+            settler.actions.contains(&"build_city".to_string()),
+            "settler should have build_city in actions"
         );
         assert!(
             settler.traits.is_empty(),
-            "settler should have no traits (found_city moved to actions)"
+            "settler should have no traits (build_city moved to actions)"
         );
     }
 
@@ -416,9 +416,9 @@ mod tests {
         assert_eq!(settler.cost, 30);
         assert!(
             settler.traits.is_empty(),
-            "settler traits should be empty (found_city moved to actions)"
+            "settler traits should be empty (build_city moved to actions)"
         );
-        assert_eq!(settler.actions, vec!["found_city"]);
+        assert_eq!(settler.actions, vec!["build_city"]);
     }
 
     #[test]

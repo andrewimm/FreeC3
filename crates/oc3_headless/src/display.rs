@@ -817,7 +817,7 @@ mod tests {
             },
             Event::ActionCompleted {
                 unit_id: id0,
-                action_id: "found_city".to_string(),
+                action_id: "build_city".to_string(),
                 at: TileCoord { x: 5, y: 5 },
             },
             Event::ActionStarted {

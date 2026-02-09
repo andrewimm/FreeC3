@@ -10,7 +10,7 @@ fn test_found_city_settler_on_grassland() {
         PlayerId(0),
         Command::PerformAction {
             unit_id: settler_id,
-            action_id: "found_city".to_string(),
+            action_id: "build_city".to_string(),
         },
     );
     assert!(
@@ -58,7 +58,7 @@ fn test_found_city_on_ocean_blocked() {
         PlayerId(0),
         Command::PerformAction {
             unit_id: settler_id,
-            action_id: "found_city".to_string(),
+            action_id: "build_city".to_string(),
         },
     );
     assert!(!result.is_ok());
@@ -79,7 +79,7 @@ fn test_found_city_on_mountain_blocked() {
         PlayerId(0),
         Command::PerformAction {
             unit_id: settler_id,
-            action_id: "found_city".to_string(),
+            action_id: "build_city".to_string(),
         },
     );
     assert!(!result.is_ok());
@@ -95,7 +95,7 @@ fn test_found_city_too_close_to_existing_blocked() {
         PlayerId(0),
         Command::PerformAction {
             unit_id: settler1,
-            action_id: "found_city".to_string(),
+            action_id: "build_city".to_string(),
         },
     );
     assert!(result.is_ok());
@@ -106,7 +106,7 @@ fn test_found_city_too_close_to_existing_blocked() {
         PlayerId(0),
         Command::PerformAction {
             unit_id: settler2,
-            action_id: "found_city".to_string(),
+            action_id: "build_city".to_string(),
         },
     );
     assert!(!result.is_ok());
@@ -122,11 +122,11 @@ fn test_found_city_warrior_cannot_found() {
         PlayerId(0),
         Command::PerformAction {
             unit_id: warrior_id,
-            action_id: "found_city".to_string(),
+            action_id: "build_city".to_string(),
         },
     );
     assert!(!result.is_ok());
-    assert!(result.errors[0].to_string().contains("found_city"));
+    assert!(result.errors[0].to_string().contains("build_city"));
 }
 
 #[test]
@@ -138,7 +138,7 @@ fn test_found_city_sets_tile_ownership() {
         PlayerId(0),
         Command::PerformAction {
             unit_id: settler_id,
-            action_id: "found_city".to_string(),
+            action_id: "build_city".to_string(),
         },
     );
 
@@ -160,7 +160,7 @@ fn test_found_city_appears_in_own_player_view() {
         PlayerId(0),
         Command::PerformAction {
             unit_id: settler_id,
-            action_id: "found_city".to_string(),
+            action_id: "build_city".to_string(),
         },
     );
 
@@ -191,7 +191,7 @@ fn test_found_city_appears_in_enemy_known_cities() {
         PlayerId(0),
         Command::PerformAction {
             unit_id: settler_id,
-            action_id: "found_city".to_string(),
+            action_id: "build_city".to_string(),
         },
     );
 
@@ -265,7 +265,7 @@ fn test_city_pop1_works_center_plus_one() {
         PlayerId(0),
         Command::PerformAction {
             unit_id: settler_id,
-            action_id: "found_city".to_string(),
+            action_id: "build_city".to_string(),
         },
     );
 
@@ -294,7 +294,7 @@ fn test_city_pop3_works_center_plus_three() {
         PlayerId(0),
         Command::PerformAction {
             unit_id: settler_id,
-            action_id: "found_city".to_string(),
+            action_id: "build_city".to_string(),
         },
     );
 
@@ -325,7 +325,7 @@ fn test_two_cities_no_double_work() {
         PlayerId(0),
         Command::PerformAction {
             unit_id: settler1,
-            action_id: "found_city".to_string(),
+            action_id: "build_city".to_string(),
         },
     );
     let settler2 = spawn_settler(&engine, PlayerId(0), TileCoord { x: 7, y: 5 });
@@ -333,7 +333,7 @@ fn test_two_cities_no_double_work() {
         PlayerId(0),
         Command::PerformAction {
             unit_id: settler2,
-            action_id: "found_city".to_string(),
+            action_id: "build_city".to_string(),
         },
     );
 
@@ -378,7 +378,7 @@ fn test_city_yield_on_mixed_terrain() {
         PlayerId(0),
         Command::PerformAction {
             unit_id: settler_id,
-            action_id: "found_city".to_string(),
+            action_id: "build_city".to_string(),
         },
     );
 
@@ -1334,7 +1334,7 @@ fn test_city_defense_bonus_in_combat() {
         PlayerId(1),
         Command::PerformAction {
             unit_id: settler,
-            action_id: "found_city".to_string(),
+            action_id: "build_city".to_string(),
         },
     );
     let p1_city_id = found_result
@@ -1395,7 +1395,7 @@ fn test_city_capture_on_defeating_last_defender() {
         PlayerId(1),
         Command::PerformAction {
             unit_id: settler,
-            action_id: "found_city".to_string(),
+            action_id: "build_city".to_string(),
         },
     );
     assert!(found_result.is_ok());
@@ -1496,7 +1496,7 @@ fn test_city_capture_reduces_population() {
         PlayerId(1),
         Command::PerformAction {
             unit_id: settler,
-            action_id: "found_city".to_string(),
+            action_id: "build_city".to_string(),
         },
     );
     let p1_city_id = found_result
@@ -1569,7 +1569,7 @@ fn test_elimination_requires_no_units_and_no_cities() {
         PlayerId(1),
         Command::PerformAction {
             unit_id: settler,
-            action_id: "found_city".to_string(),
+            action_id: "build_city".to_string(),
         },
     );
 
@@ -1844,7 +1844,7 @@ fn test_wrapping_distance_blocks_city_founding() {
         PlayerId(0),
         Command::PerformAction {
             unit_id: settler2,
-            action_id: "found_city".to_string(),
+            action_id: "build_city".to_string(),
         },
     );
     assert!(
@@ -1881,7 +1881,7 @@ fn test_wrapping_distance_allows_city_founding_beyond_min_spacing() {
         PlayerId(0),
         Command::PerformAction {
             unit_id: settler2,
-            action_id: "found_city".to_string(),
+            action_id: "build_city".to_string(),
         },
     );
     assert!(
@@ -1906,7 +1906,7 @@ fn test_found_city_suppressed_in_available_commands_when_too_close() {
     let available = engine.available_commands(PlayerId(0));
     let has_found_city = available
         .iter()
-        .any(|c| matches!(c, AvailableCommand::UnitAction { action_id, .. } if action_id == "found_city"));
+        .any(|c| matches!(c, AvailableCommand::UnitAction { action_id, .. } if action_id == "build_city"));
     assert!(
         !has_found_city,
         "found_city action should not be available when too close to existing city"
@@ -2060,7 +2060,7 @@ fn test_settler_production_reduces_population_by_2() {
                 world
                     .unit_types
                     .get(tid)
-                    .is_some_and(|ut| ut.actions.contains(&"found_city".to_string()))
+                    .is_some_and(|ut| ut.actions.contains(&"build_city".to_string()))
             }
         })
         .count();
