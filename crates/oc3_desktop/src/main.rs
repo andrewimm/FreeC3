@@ -35,6 +35,8 @@ mod menu;
 mod renderer;
 mod screen;
 mod terrain_atlas;
+mod ui_atlas;
+mod ui_box;
 mod ui_layer;
 mod unit_atlas;
 
@@ -43,9 +45,13 @@ use camera::{logical_to_iso, Camera, CameraUniform};
 use city_view::CityViewData;
 use colors::{improvement_tint, ownership_tint, player_color, road_tint, terrain_color};
 use input::InputState;
-use instances::{CityInstance, PathLineInstance, TileInstance, UIRectInstance, UnitInstance};
+use instances::{
+    CityInstance, PathLineInstance, TileInstance, UIRectInstance, UITexturedRectInstance,
+    UnitInstance,
+};
 use renderer::{Renderer, UnitDrawBatch};
 use screen::UIScreen;
+use ui_box::{BoxImage, BoxState, UIBox};
 use ui_layer::{build_layer_visuals, LayerEvent, PopupMenu, PopupMenuItem, RectElement, UILayer};
 
 const MAP_WIDTH: u32 = 64;
@@ -99,6 +105,12 @@ struct GameState {
     debug_reveal: bool,
     /// When true, select next moveable unit once all queued animations finish.
     pending_auto_cycle: bool,
+    /// Action boxes displayed at the bottom of the screen for the selected unit.
+    action_boxes: Vec<(UIBox, String)>,
+    /// Which action box the mouse is currently hovering over.
+    hovered_box_index: Option<usize>,
+    /// Which action box is currently being pressed (mouse down).
+    active_box_index: Option<usize>,
 }
 
 impl GameState {
@@ -188,6 +200,9 @@ impl DesktopApp {
             ui_layers: Vec::new(),
             debug_reveal: false,
             pending_auto_cycle: false,
+            action_boxes: Vec::new(),
+            hovered_box_index: None,
+            active_box_index: None,
         });
 
         // On game start in human mode, select first moveable unit and center camera
@@ -870,10 +885,21 @@ impl ApplicationHandler for DesktopApp {
                             game.input.mouse_buttons_held.insert(button);
                         }
                     } else {
+                        // Track active box on left press
+                        if button == winit::event::MouseButton::Left {
+                            if let Some(game) = &mut self.game_state {
+                                game.active_box_index = game.hovered_box_index;
+                            }
+                        }
                         self.handle_mouse_click(button);
                     }
                 } else {
                     // Button released
+                    if button == winit::event::MouseButton::Left {
+                        if let Some(game) = &mut self.game_state {
+                            game.active_box_index = None;
+                        }
+                    }
                     if button == winit::event::MouseButton::Right {
                         if let Some(game) = &mut self.game_state {
                             game.input.mouse_buttons_held.remove(&button);
@@ -920,6 +946,16 @@ impl ApplicationHandler for DesktopApp {
                             .map(|v| (v.map_width, v.map_height))
                             .unwrap_or((MAP_WIDTH, MAP_HEIGHT));
                         game.input.hovered_tile = game.camera.screen_to_tile(sx, sy, mw, mh);
+
+                        // Update hovered action box (only when no layers open)
+                        if game.ui_layers.is_empty() {
+                            game.hovered_box_index = game
+                                .action_boxes
+                                .iter()
+                                .position(|(b, _)| b.contains(sx, sy));
+                        } else {
+                            game.hovered_box_index = None;
+                        }
                     }
                 }
             }
@@ -1101,6 +1137,26 @@ impl DesktopApp {
                 return;
             }
         }
+
+        // Check action box clicks first (left button only)
+        if button == winit::event::MouseButton::Left {
+            let clicked_action = {
+                let game = match &self.game_state {
+                    Some(g) => g,
+                    None => return,
+                };
+                let (sx, sy) = game.input.mouse_screen_pos;
+                game.action_boxes
+                    .iter()
+                    .find(|(b, _)| b.contains(sx, sy))
+                    .map(|(_, action_id)| action_id.clone())
+            };
+            if let Some(action_id) = clicked_action {
+                self.dispatch_action_box(&action_id);
+                return;
+            }
+        }
+
         // Goto mode: left-click commits the move and exits goto mode
         if button == winit::event::MouseButton::Left {
             let goto_commit = self.game_state.as_ref().is_some_and(|g| {
@@ -1788,6 +1844,40 @@ impl DesktopApp {
         }
     }
 
+    fn dispatch_action_box(&mut self, action_id: &str) {
+        match action_id {
+            "__fortify" => self.handle_fortify(),
+            "__skip" => self.handle_skip(),
+            "build_city" => self.handle_build_city(),
+            other => {
+                let action_id = other.to_string();
+                let game = match &mut self.game_state {
+                    Some(g) => g,
+                    None => return,
+                };
+                if game.auto_play || game.game_over {
+                    return;
+                }
+                let unit_id = match game.input.selected_unit {
+                    Some(uid) => uid,
+                    None => return,
+                };
+                if game.engine.current_player() != game.viewing_player {
+                    return;
+                }
+                let result = game.engine.submit_command(
+                    game.viewing_player,
+                    Command::PerformAction { unit_id, action_id },
+                );
+                game.cached_view = None;
+                if result.errors.is_empty() {
+                    game.animations.queue_action_pause(unit_id, 0.3);
+                    game.pending_auto_cycle = true;
+                }
+            }
+        }
+    }
+
     fn handle_fortify(&mut self) {
         let game = match &mut self.game_state {
             Some(g) => g,
@@ -2339,26 +2429,97 @@ impl DesktopApp {
         let map_width_f = view.map_width as f32;
         let map_height_f = view.map_height as f32;
 
-        // Build action hints for selected unit from available commands
+        // Build action hints and action boxes for selected unit from available commands
         let mut action_hints = String::new();
+        let ui_atlas_w = rs.renderer.ui_atlas.width;
+        let ui_atlas_h = rs.renderer.ui_atlas.height;
+        game.action_boxes.clear();
         if let Some(uid) = game.input.selected_unit {
             if !game.auto_play && !game.game_over {
                 let available = game.engine.available_commands(viewing_player);
+                let mut has_fortify = false;
+                let mut has_skip = false;
                 for cmd in &available {
-                    if let oc3_core::protocol::AvailableCommand::UnitAction {
-                        unit_id,
-                        name,
-                        hotkey,
-                        ..
-                    } = cmd
-                    {
-                        if *unit_id == uid {
+                    match cmd {
+                        oc3_core::protocol::AvailableCommand::Fortify { unit_id }
+                            if *unit_id == uid =>
+                        {
+                            has_fortify = true;
+                        }
+                        oc3_core::protocol::AvailableCommand::Skip { unit_id }
+                            if *unit_id == uid =>
+                        {
+                            has_skip = true;
+                        }
+                        oc3_core::protocol::AvailableCommand::UnitAction {
+                            unit_id,
+                            name,
+                            hotkey,
+                            action_id,
+                            ..
+                        } if *unit_id == uid => {
                             if let Some(key) = hotkey {
                                 action_hints.push_str(&format!(" {}={}", key.to_uppercase(), name));
                             }
+                            game.action_boxes.push((
+                                build_action_uibox(
+                                    0.0,
+                                    0.0, // positioned below
+                                    action_icon_uv(action_id, ui_atlas_w, ui_atlas_h),
+                                    None,
+                                    None,
+                                ),
+                                action_id.clone(),
+                            ));
                         }
+                        _ => {}
                     }
                 }
+                // Prepend fortify and skip buttons
+                if has_skip {
+                    game.action_boxes.insert(
+                        0,
+                        (
+                            build_action_uibox(
+                                0.0,
+                                0.0,
+                                action_icon_uv("__skip", ui_atlas_w, ui_atlas_h),
+                                None,
+                                None,
+                            ),
+                            "__skip".to_string(),
+                        ),
+                    );
+                }
+                if has_fortify {
+                    game.action_boxes.insert(
+                        0,
+                        (
+                            build_action_uibox(
+                                0.0,
+                                0.0,
+                                action_icon_uv("__fortify", ui_atlas_w, ui_atlas_h),
+                                None,
+                                None,
+                            ),
+                            "__fortify".to_string(),
+                        ),
+                    );
+                }
+            }
+        }
+        // Position action boxes centered at the bottom of the screen
+        {
+            let vw = rs.renderer.config.width as f32;
+            let vh = rs.renderer.config.height as f32;
+            let btn_size = 32.0;
+            let gap = 4.0;
+            let total_w = game.action_boxes.len() as f32 * (btn_size + gap) - gap;
+            let start_x = (vw - total_w) / 2.0;
+            let btn_y = vh - btn_size - 34.0; // above the bottom HUD text
+            for (i, (b, _)) in game.action_boxes.iter_mut().enumerate() {
+                b.x = start_x + i as f32 * (btn_size + gap);
+                b.y = btn_y;
             }
         }
 
@@ -2457,6 +2618,27 @@ impl DesktopApp {
         // Upload UI layer rects
         let ui_rect_instances = rects_to_instances(&layer_rects, width as f32, height as f32);
         rs.renderer.upload_ui_rects(&ui_rect_instances);
+
+        // Upload action box textured rects
+        let vw = width as f32;
+        let vh = height as f32;
+        let textured_rect_instances: Vec<UITexturedRectInstance> = game
+            .action_boxes
+            .iter()
+            .enumerate()
+            .map(|(i, (b, _))| {
+                let state = if game.active_box_index == Some(i) {
+                    BoxState::Active
+                } else if game.hovered_box_index == Some(i) {
+                    BoxState::Hovered
+                } else {
+                    BoxState::Default
+                };
+                b.to_instance(&state, vw, vh)
+            })
+            .collect();
+        rs.renderer
+            .upload_ui_textured_rects(&textured_rect_instances);
 
         // Minimap
         let minimap_w = 200.0f32;
@@ -2816,6 +2998,7 @@ impl DesktopApp {
         rs.renderer.upload_units(&unit_instances, unit_batches);
         rs.renderer.upload_cities(&city_instances);
         rs.renderer.upload_ui_rects(&[]);
+        rs.renderer.upload_ui_textured_rects(&[]);
 
         // Minimap
         let minimap_w = 200.0f32;
@@ -3122,6 +3305,7 @@ impl DesktopApp {
         // Upload UI layer rects
         let ui_rect_instances = rects_to_instances(&layer_rects, width_f, height_f);
         rs.renderer.upload_ui_rects(&ui_rect_instances);
+        rs.renderer.upload_ui_textured_rects(&[]);
 
         rs.text_state
             .viewport
@@ -3505,6 +3689,64 @@ fn is_adjacent(
         dx
     };
     dx <= 1 && (dx + dy) > 0
+}
+
+/// Returns normalized UV rect [u, v, w, h] for an action icon in NormButtons.pcx.
+/// The PCX is an 8-column x 5-row grid of 32x32 pixel icons.
+/// Known icon positions:
+///   __fortify  -> col 2, row 0
+///   __skip     -> col 1, row 0
+///   build_city -> col 0, row 3
+/// Unknown actions get col 7, row 4 (last icon) as a default.
+fn action_icon_uv(action_id: &str, atlas_w: u32, atlas_h: u32) -> [f32; 4] {
+    let (col, row) = match action_id {
+        "__fortify" => (2, 0),
+        "__skip" => (1, 0),
+        "build_city" => (0, 3),
+        "build_road" => (5, 0),
+        "build_mine" => (6, 0),
+        "build_irrigation" => (7, 0),
+        _ => (7, 4), // default/unknown
+    };
+    let px_x = col * 32;
+    let px_y = row * 32;
+    let aw = atlas_w.max(1) as f32;
+    let ah = atlas_h.max(1) as f32;
+    [px_x as f32 / aw, px_y as f32 / ah, 32.0 / aw, 32.0 / ah]
+}
+
+/// Build a UIBox for an action button with the given UV rect.
+fn build_action_uibox(
+    x: f32,
+    y: f32,
+    default_uv: [f32; 4],
+    hover_uv: Option<[f32; 4]>,
+    active_uv: Option<[f32; 4]>,
+) -> UIBox {
+    UIBox {
+        x,
+        y,
+        width: 32.0,
+        height: 32.0,
+        default_image: BoxImage::Atlas {
+            u: default_uv[0],
+            v: default_uv[1],
+            w: default_uv[2],
+            h: default_uv[3],
+        },
+        hover_image: hover_uv.map(|uv| BoxImage::Atlas {
+            u: uv[0],
+            v: uv[1],
+            w: uv[2],
+            h: uv[3],
+        }),
+        active_image: active_uv.map(|uv| BoxImage::Atlas {
+            u: uv[0],
+            v: uv[1],
+            w: uv[2],
+            h: uv[3],
+        }),
+    }
 }
 
 fn main() {

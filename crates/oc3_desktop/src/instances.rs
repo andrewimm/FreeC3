@@ -141,3 +141,28 @@ impl UIRectInstance {
         }
     }
 }
+
+/// GPU instance data for screen-space textured UI quads. Must match ui_textured_rect.wgsl.
+#[repr(C)]
+#[derive(Debug, Copy, Clone, bytemuck::Pod, bytemuck::Zeroable)]
+pub struct UITexturedRectInstance {
+    pub rect: [f32; 4],       // x, y, w, h in pixels
+    pub atlas_rect: [f32; 4], // u, v, w, h in normalized UV
+    pub viewport: [f32; 2],   // viewport_w, viewport_h
+}
+
+impl UITexturedRectInstance {
+    pub const ATTRIBS: [wgpu::VertexAttribute; 3] = wgpu::vertex_attr_array![
+        0 => Float32x4,  // rect
+        1 => Float32x4,  // atlas_rect
+        2 => Float32x2,  // viewport
+    ];
+
+    pub fn desc() -> wgpu::VertexBufferLayout<'static> {
+        wgpu::VertexBufferLayout {
+            array_stride: std::mem::size_of::<UITexturedRectInstance>() as wgpu::BufferAddress,
+            step_mode: wgpu::VertexStepMode::Instance,
+            attributes: &Self::ATTRIBS,
+        }
+    }
+}

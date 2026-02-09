@@ -7,9 +7,11 @@ use winit::window::Window;
 use crate::camera::CameraUniform;
 use crate::city_atlas::CityAtlas;
 use crate::instances::{
-    CityInstance, PathLineInstance, TileInstance, UIRectInstance, UnitInstance,
+    CityInstance, PathLineInstance, TileInstance, UIRectInstance, UITexturedRectInstance,
+    UnitInstance,
 };
 use crate::terrain_atlas::TerrainAtlas;
+use crate::ui_atlas::UIAtlas;
 use crate::unit_atlas::UnitAtlasSet;
 
 /// A batch of unit instances sharing the same texture atlas (same unit type + animation).
@@ -55,6 +57,10 @@ pub struct Renderer {
     // UI rect pipeline (no bind group — screen-space)
     pub ui_rect_pipeline: wgpu::RenderPipeline,
 
+    // UI textured rect pipeline (bind group 0 = ui_atlas texture + sampler)
+    pub ui_atlas: UIAtlas,
+    pub ui_textured_rect_pipeline: wgpu::RenderPipeline,
+
     // Instance buffers (rebuilt each frame)
     pub tile_buffer: Option<wgpu::Buffer>,
     pub tile_count: u32,
@@ -69,6 +75,8 @@ pub struct Renderer {
     pub path_line_count: u32,
     pub ui_rect_buffer: Option<wgpu::Buffer>,
     pub ui_rect_count: u32,
+    pub ui_textured_rect_buffer: Option<wgpu::Buffer>,
+    pub ui_textured_rect_count: u32,
 }
 
 impl Renderer {
@@ -228,6 +236,20 @@ impl Renderer {
 
         let ui_rect_pipeline = Self::create_ui_rect_pipeline(&device, surface_format);
 
+        // UI texture atlas (NormButtons.pcx)
+        let ui_atlas = match resource_dir {
+            Some(dir) => {
+                let pcx_path = dir.join("Art").join("interface").join("NormButtons.pcx");
+                UIAtlas::from_pcx(&device, &queue, &pcx_path)
+            }
+            None => UIAtlas::fallback(&device, &queue),
+        };
+        let ui_textured_rect_pipeline = Self::create_ui_textured_rect_pipeline(
+            &device,
+            &ui_atlas.bind_group_layout,
+            surface_format,
+        );
+
         Renderer {
             surface,
             device,
@@ -246,6 +268,8 @@ impl Renderer {
             city_pipeline,
             path_line_pipeline,
             ui_rect_pipeline,
+            ui_atlas,
+            ui_textured_rect_pipeline,
             tile_buffer: None,
             tile_count: 0,
             unit_buffer: None,
@@ -259,6 +283,8 @@ impl Renderer {
             path_line_count: 0,
             ui_rect_buffer: None,
             ui_rect_count: 0,
+            ui_textured_rect_buffer: None,
+            ui_textured_rect_count: 0,
         }
     }
 
@@ -561,6 +587,67 @@ impl Renderer {
         ));
     }
 
+    pub fn upload_ui_textured_rects(&mut self, instances: &[UITexturedRectInstance]) {
+        self.ui_textured_rect_count = instances.len() as u32;
+        if instances.is_empty() {
+            self.ui_textured_rect_buffer = None;
+            return;
+        }
+        self.ui_textured_rect_buffer = Some(self.device.create_buffer_init(
+            &wgpu::util::BufferInitDescriptor {
+                label: Some("ui_textured_rect_instances"),
+                contents: bytemuck::cast_slice(instances),
+                usage: wgpu::BufferUsages::VERTEX,
+            },
+        ));
+    }
+
+    fn create_ui_textured_rect_pipeline(
+        device: &wgpu::Device,
+        atlas_layout: &wgpu::BindGroupLayout,
+        format: wgpu::TextureFormat,
+    ) -> wgpu::RenderPipeline {
+        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("ui_textured_rect"),
+            source: wgpu::ShaderSource::Wgsl(include_str!("shaders/ui_textured_rect.wgsl").into()),
+        });
+
+        let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("ui_textured_rect_layout"),
+            bind_group_layouts: &[atlas_layout],
+            ..Default::default()
+        });
+
+        device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("ui_textured_rect"),
+            layout: Some(&layout),
+            vertex: wgpu::VertexState {
+                module: &shader,
+                entry_point: Some("vs_main"),
+                buffers: &[UITexturedRectInstance::desc()],
+                compilation_options: Default::default(),
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &shader,
+                entry_point: Some("fs_main"),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format,
+                    blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+                compilation_options: Default::default(),
+            }),
+            primitive: wgpu::PrimitiveState {
+                topology: wgpu::PrimitiveTopology::TriangleList,
+                ..Default::default()
+            },
+            depth_stencil: None,
+            multisample: wgpu::MultisampleState::default(),
+            multiview_mask: None,
+            cache: None,
+        })
+    }
+
     pub fn upload_path_lines(&mut self, instances: &[PathLineInstance]) {
         self.path_line_count = instances.len() as u32;
         if instances.is_empty() {
@@ -715,6 +802,14 @@ impl Renderer {
                 render_pass.set_pipeline(&self.ui_rect_pipeline);
                 render_pass.set_vertex_buffer(0, buf.slice(..));
                 render_pass.draw(0..6, 0..self.ui_rect_count);
+            }
+
+            // Pass 3.8: UI textured rectangles (screen-space, atlas-sampled)
+            if let Some(ref buf) = self.ui_textured_rect_buffer {
+                render_pass.set_pipeline(&self.ui_textured_rect_pipeline);
+                render_pass.set_bind_group(0, &self.ui_atlas.bind_group, &[]);
+                render_pass.set_vertex_buffer(0, buf.slice(..));
+                render_pass.draw(0..6, 0..self.ui_textured_rect_count);
             }
 
             // Pass 4: Text overlays
