@@ -8,6 +8,7 @@ UnitType.define({
     max_hp = 3,
     cost = 10,
     category = "melee",
+    art_ini = "Art/Units/warrior/Warrior.INI",
 })
 
 UnitType.define({

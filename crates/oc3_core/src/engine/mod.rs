@@ -252,6 +252,20 @@ impl Engine {
         self.world.borrow().build_debug_view(player)
     }
 
+    /// Returns (unit_type_name, art_ini_path) for all unit types that have art defined.
+    pub fn unit_art_paths(&self) -> Vec<(String, String)> {
+        let world = self.world.borrow();
+        world
+            .unit_types
+            .iter()
+            .filter_map(|ut| {
+                ut.art_ini
+                    .as_ref()
+                    .map(|ini| (ut.name.clone(), ini.clone()))
+            })
+            .collect()
+    }
+
     /// Returns a reference to the shared world.
     pub fn world(&self) -> &Rc<RefCell<World>> {
         &self.world

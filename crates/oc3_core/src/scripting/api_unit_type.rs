@@ -63,6 +63,7 @@ pub fn register(lua: &Lua) -> LuaResult<()> {
                 .flatten()
                 .map(UnitTypeId);
             let requires_civ: Option<String> = table.get("requires_civ").unwrap_or(None);
+            let art_ini: Option<String> = table.get("art_ini").unwrap_or(None);
 
             // Store can_produce callback in __unit_type_handlers[name]
             {
@@ -95,6 +96,7 @@ pub fn register(lua: &Lua) -> LuaResult<()> {
                     actions,
                     replaces,
                     requires_civ,
+                    art_ini,
                 };
 
                 world.unit_types.register(ut)
@@ -154,6 +156,10 @@ pub fn register(lua: &Lua) -> LuaResult<()> {
                 "max_hp" => Value::Integer(ut.max_hp as i64),
                 "cost" => Value::Integer(ut.cost as i64),
                 "category" => Value::String(lua.create_string(&ut.category)?),
+                "art_ini" => match &ut.art_ini {
+                    Some(s) => Value::String(lua.create_string(s)?),
+                    None => Value::Nil,
+                },
                 _ => Value::Nil,
             };
             Ok(val)

@@ -227,6 +227,7 @@ mod tests {
             actions: vec![],
             replaces: None,
             requires_civ: None,
+            art_ini: None,
         }
     }
 

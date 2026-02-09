@@ -203,6 +203,7 @@ mod tests {
                 actions: vec![],
                 replaces: None,
                 requires_civ: None,
+                art_ini: None,
             };
             let wid = world.unit_types.register(warrior.clone());
             let uid = world

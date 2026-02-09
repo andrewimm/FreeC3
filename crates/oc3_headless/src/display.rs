@@ -423,6 +423,7 @@ mod tests {
                 skipped: false,
                 current_action: None,
                 destination: None,
+                art_ini: None,
             },
             UnitSnapshot {
                 id: GenId {
@@ -441,6 +442,7 @@ mod tests {
                 skipped: false,
                 current_action: None,
                 destination: None,
+                art_ini: None,
             },
         ];
 

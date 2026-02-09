@@ -129,6 +129,7 @@ impl World {
             let ut_ref = self.unit_types.get(type_id);
             let type_name = ut_ref.map(|ut| ut.name.clone()).unwrap_or_default();
             let category = ut_ref.map(|ut| ut.category.clone()).unwrap_or_default();
+            let art_ini = ut_ref.and_then(|ut| ut.art_ini.clone());
             // Only expose destination for own units (fog of war)
             let destination = if self.units.owner[idx] == player {
                 self.units.destination[idx]
@@ -149,6 +150,7 @@ impl World {
                 skipped: self.units.skipped[idx],
                 current_action: self.units.current_action[idx].clone(),
                 destination,
+                art_ini,
             });
         }
 
@@ -301,6 +303,7 @@ impl World {
             let ut_ref = self.unit_types.get(type_id);
             let type_name = ut_ref.map(|ut| ut.name.clone()).unwrap_or_default();
             let category = ut_ref.map(|ut| ut.category.clone()).unwrap_or_default();
+            let art_ini = ut_ref.and_then(|ut| ut.art_ini.clone());
             all_units.push(UnitSnapshot {
                 id: uid,
                 unit_type_name: type_name,
@@ -315,6 +318,7 @@ impl World {
                 skipped: self.units.skipped[idx],
                 current_action: self.units.current_action[idx].clone(),
                 destination: self.units.destination[idx],
+                art_ini,
             });
         }
         view.known_units = all_units;
@@ -503,6 +507,7 @@ mod tests {
             actions: vec![],
             replaces: None,
             requires_civ: None,
+            art_ini: None,
         };
         let wid = world.unit_types.register(warrior.clone());
         let uid = world
@@ -545,6 +550,7 @@ mod tests {
             actions: vec![],
             replaces: None,
             requires_civ: None,
+            art_ini: None,
         };
         let wid = world.unit_types.register(warrior.clone());
 
@@ -603,6 +609,7 @@ mod tests {
             actions: vec![],
             replaces: None,
             requires_civ: None,
+            art_ini: None,
         };
         let wid = world.unit_types.register(warrior.clone());
 
@@ -641,6 +648,7 @@ mod tests {
             actions: vec![],
             replaces: None,
             requires_civ: None,
+            art_ini: None,
         };
         let wid = world.unit_types.register(warrior.clone());
 

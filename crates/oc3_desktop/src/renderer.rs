@@ -8,7 +8,14 @@ use crate::camera::CameraUniform;
 use crate::city_atlas::CityAtlas;
 use crate::instances::{CityInstance, PathLineInstance, TileInstance, UIRectInstance, UnitInstance};
 use crate::terrain_atlas::TerrainAtlas;
-use crate::unit_atlas::UnitAtlas;
+use crate::unit_atlas::UnitAtlasSet;
+
+/// A batch of unit instances sharing the same texture atlas (same unit type).
+pub struct UnitDrawBatch {
+    pub unit_type: String,
+    pub start: u32,
+    pub count: u32,
+}
 
 pub struct Renderer {
     pub surface: wgpu::Surface<'static>,
@@ -31,8 +38,8 @@ pub struct Renderer {
     // City sprite atlas
     pub city_atlas: CityAtlas,
 
-    // Unit sprite atlas
-    pub unit_atlas: UnitAtlas,
+    // Unit sprite atlases (per unit type)
+    pub unit_atlas: UnitAtlasSet,
 
     // Pipelines
     pub tile_pipeline: wgpu::RenderPipeline,
@@ -50,6 +57,7 @@ pub struct Renderer {
     pub tile_count: u32,
     pub unit_buffer: Option<wgpu::Buffer>,
     pub unit_count: u32,
+    pub unit_batches: Vec<UnitDrawBatch>,
     pub city_buffer: Option<wgpu::Buffer>,
     pub city_count: u32,
     pub minimap_tile_buffer: Option<wgpu::Buffer>,
@@ -173,10 +181,10 @@ impl Renderer {
             None => CityAtlas::fallback(&device, &queue),
         };
 
-        // Unit sprite atlas
+        // Unit sprite atlases (per unit type, loaded from INI → FLIC)
         let unit_atlas = match resource_dir {
-            Some(dir) => UnitAtlas::from_resource_dir(&device, &queue, dir),
-            None => UnitAtlas::fallback(&device, &queue),
+            Some(dir) => UnitAtlasSet::from_resource_dir(&device, &queue, dir, &[]),
+            None => UnitAtlasSet::fallback(&device, &queue),
         };
 
         // Create pipelines — tile pipeline uses two bind group layouts (camera + atlas)
@@ -239,6 +247,7 @@ impl Renderer {
             tile_count: 0,
             unit_buffer: None,
             unit_count: 0,
+            unit_batches: Vec::new(),
             city_buffer: None,
             city_count: 0,
             minimap_tile_buffer: None,
@@ -413,6 +422,36 @@ impl Renderer {
         }
     }
 
+    /// Load per-unit-type sprite atlases from a resource directory.
+    /// Called after the game engine has loaded mods and we know which unit types exist.
+    pub fn load_unit_art(&mut self, resource_dir: &Path, unit_art: &[(String, String)]) {
+        self.unit_atlas =
+            UnitAtlasSet::from_resource_dir(&self.device, &self.queue, resource_dir, unit_art);
+        // Recreate the unit pipeline with the new atlas layout
+        let camera_layout = self.device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            entries: &[wgpu::BindGroupLayoutEntry {
+                binding: 0,
+                visibility: wgpu::ShaderStages::VERTEX | wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Uniform,
+                    has_dynamic_offset: false,
+                    min_binding_size: None,
+                },
+                count: None,
+            }],
+            label: Some("camera_bind_group_layout"),
+        });
+        self.unit_pipeline = Self::create_textured_pipeline(
+            &self.device,
+            &camera_layout,
+            &self.unit_atlas.bind_group_layout,
+            self.config.format,
+            "unit",
+            include_str!("shaders/unit.wgsl"),
+            UnitInstance::desc(),
+        );
+    }
+
     pub fn update_camera(&self, uniform: &CameraUniform) {
         self.queue
             .write_buffer(&self.camera_buffer, 0, bytemuck::cast_slice(&[*uniform]));
@@ -433,8 +472,9 @@ impl Renderer {
         ));
     }
 
-    pub fn upload_units(&mut self, instances: &[UnitInstance]) {
+    pub fn upload_units(&mut self, instances: &[UnitInstance], batches: Vec<UnitDrawBatch>) {
         self.unit_count = instances.len() as u32;
+        self.unit_batches = batches;
         if instances.is_empty() {
             self.unit_buffer = None;
             return;
@@ -630,13 +670,16 @@ impl Renderer {
                 render_pass.draw(0..6, 0..self.path_line_count);
             }
 
-            // Pass 3: Units
+            // Pass 3: Units (batched by unit type for per-type textures)
             if let Some(ref buf) = self.unit_buffer {
                 render_pass.set_pipeline(&self.unit_pipeline);
                 render_pass.set_bind_group(0, &self.camera_bind_group, &[]);
-                render_pass.set_bind_group(1, &self.unit_atlas.bind_group, &[]);
                 render_pass.set_vertex_buffer(0, buf.slice(..));
-                render_pass.draw(0..6, 0..self.unit_count);
+                for batch in &self.unit_batches {
+                    let bg = self.unit_atlas.bind_group(&batch.unit_type);
+                    render_pass.set_bind_group(1, bg, &[]);
+                    render_pass.draw(0..6, batch.start..batch.start + batch.count);
+                }
             }
 
             // Pass 3.5: Minimap

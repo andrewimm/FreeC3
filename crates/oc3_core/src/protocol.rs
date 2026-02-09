@@ -341,6 +341,7 @@ pub struct UnitSnapshot {
     pub skipped: bool,
     pub current_action: Option<String>,
     pub destination: Option<TileCoord>,
+    pub art_ini: Option<String>,
 }
 
 /// Snapshot of a city as seen by a player.

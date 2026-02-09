@@ -19,6 +19,9 @@ pub struct UnitType {
     pub actions: Vec<String>,
     pub replaces: Option<UnitTypeId>,
     pub requires_civ: Option<String>,
+    /// Path to the unit art INI file, relative to the resource directory.
+    /// Example: "Art/Units/warrior/Warrior.INI"
+    pub art_ini: Option<String>,
 }
 
 /// Registry of all defined unit types. Types are registered by name and
@@ -88,6 +91,7 @@ mod tests {
             actions: vec![],
             replaces: None,
             requires_civ: None,
+            art_ini: None,
         }
     }
 
@@ -105,6 +109,7 @@ mod tests {
             actions: vec![],
             replaces: None,
             requires_civ: None,
+            art_ini: None,
         }
     }
 

@@ -44,7 +44,7 @@ use city_view::CityViewData;
 use colors::{improvement_tint, ownership_tint, player_color, road_tint, terrain_color};
 use input::InputState;
 use instances::{CityInstance, PathLineInstance, TileInstance, UIRectInstance, UnitInstance};
-use renderer::Renderer;
+use renderer::{Renderer, UnitDrawBatch};
 use screen::UIScreen;
 use ui_layer::{build_layer_visuals, LayerEvent, PopupMenu, PopupMenuItem, RectElement, UILayer};
 
@@ -397,9 +397,8 @@ fn build_tile_instances(
 fn build_unit_instances(
     view: &PlayerView,
     animations: &AnimationState,
-    unit_sprite_rect: [f32; 4],
-    unit_sprite_size: [f32; 2],
-) -> Vec<UnitInstance> {
+    atlas: &unit_atlas::UnitAtlasSet,
+) -> (Vec<UnitInstance>, Vec<UnitDrawBatch>) {
     let mut units_per_tile: HashMap<(u32, u32), u32> = HashMap::new();
     let mut tile_counter: HashMap<(u32, u32), u32> = HashMap::new();
 
@@ -409,7 +408,9 @@ fn build_unit_instances(
             .or_insert(0) += 1;
     }
 
-    let mut instances = Vec::with_capacity(view.known_units.len());
+    // Group units by type name, preserving order within each group
+    let mut groups: Vec<(String, Vec<UnitInstance>)> = Vec::new();
+    let mut group_index: HashMap<String, usize> = HashMap::new();
 
     for unit in &view.known_units {
         let visual_pos = animations.visual_position(unit.id, unit.position);
@@ -436,18 +437,44 @@ fn build_unit_instances(
         };
         *idx += 1;
 
-        instances.push(UnitInstance {
+        let sprite = atlas.sprite_info(&unit.unit_type_name, 3, 0); // direction=East, frame=0
+
+        let instance = UnitInstance {
             position: [visual_pos.x, visual_pos.y],
             color,
             shape,
             hp_frac,
             offset,
-            atlas_rect: unit_sprite_rect,
-            sprite_size: unit_sprite_size,
+            atlas_rect: sprite.atlas_rect,
+            sprite_size: sprite.sprite_size,
+        };
+
+        match group_index.get(&unit.unit_type_name) {
+            Some(&gi) => groups[gi].1.push(instance),
+            None => {
+                let gi = groups.len();
+                group_index.insert(unit.unit_type_name.clone(), gi);
+                groups.push((unit.unit_type_name.clone(), vec![instance]));
+            }
+        }
+    }
+
+    // Flatten groups into a contiguous instance array with batch descriptors
+    let mut all_instances = Vec::with_capacity(view.known_units.len());
+    let mut batches = Vec::with_capacity(groups.len());
+
+    for (type_name, instances) in groups {
+        let start = all_instances.len() as u32;
+        let count = instances.len() as u32;
+        all_instances.extend(instances);
+        batches.push(UnitDrawBatch {
+            unit_type: type_name,
+            start,
+            count,
         });
     }
 
-    instances
+    (all_instances, batches)
 }
 
 fn build_city_instances(view: &PlayerView, city_sprite_rect: [f32; 4]) -> Vec<CityInstance> {
@@ -524,20 +551,48 @@ fn apply_wrap_tile(instances: &[TileInstance], offsets: &[f32]) -> Vec<TileInsta
     out
 }
 
-/// Duplicate unit instances at each wrap offset.
-fn apply_wrap_unit(instances: &[UnitInstance], offsets: &[f32]) -> Vec<UnitInstance> {
+/// Duplicate unit instances at each wrap offset, preserving batch grouping.
+fn apply_wrap_unit_batched(
+    instances: &[UnitInstance],
+    batches: &[UnitDrawBatch],
+    offsets: &[f32],
+) -> (Vec<UnitInstance>, Vec<UnitDrawBatch>) {
     if offsets.len() == 1 {
-        return instances.to_vec();
+        return (
+            instances.to_vec(),
+            batches
+                .iter()
+                .map(|b| UnitDrawBatch {
+                    unit_type: b.unit_type.clone(),
+                    start: b.start,
+                    count: b.count,
+                })
+                .collect(),
+        );
     }
-    let mut out = Vec::with_capacity(instances.len() * offsets.len());
-    for offset in offsets {
-        for inst in instances {
-            let mut copy = *inst;
-            copy.position[0] += offset;
-            out.push(copy);
+
+    let mut all_instances = Vec::with_capacity(instances.len() * offsets.len());
+    let mut new_batches = Vec::with_capacity(batches.len());
+
+    for batch in batches {
+        let start = all_instances.len() as u32;
+        let batch_slice =
+            &instances[batch.start as usize..(batch.start + batch.count) as usize];
+        for offset in offsets {
+            for inst in batch_slice {
+                let mut copy = *inst;
+                copy.position[0] += offset;
+                all_instances.push(copy);
+            }
         }
+        new_batches.push(UnitDrawBatch {
+            unit_type: batch.unit_type.clone(),
+            start,
+            count: all_instances.len() as u32 - start,
+        });
     }
-    out
+
+    (all_instances, new_batches)
 }
 
 /// Duplicate path line instances at each wrap offset.
@@ -632,6 +687,16 @@ impl ApplicationHandler for DesktopApp {
         });
 
         self.init_game();
+
+        // Load per-unit-type sprite atlases now that the engine knows which unit types exist
+        if let (Some(ref dir), Some(ref mut rs), Some(ref game)) =
+            (&self.resource_dir, &mut self.render_state, &self.game_state)
+        {
+            let unit_art = game.engine.unit_art_paths();
+            if !unit_art.is_empty() {
+                rs.renderer.load_unit_art(dir, &unit_art);
+            }
+        }
 
         if let Some(game) = &mut self.game_state {
             let size = window.inner_size();
@@ -2162,10 +2227,10 @@ impl DesktopApp {
             &wrap_offsets,
         );
         let path_line_instances = apply_wrap_path_line(&path_lines, &wrap_offsets);
-        let unit_rect = rs.renderer.unit_atlas.get_rect(3, 0); // direction=East, frame=0
-        let unit_size = rs.renderer.unit_atlas.sprite_iso_size();
-        let unit_instances =
-            apply_wrap_unit(&build_unit_instances(view, &game.animations, unit_rect, unit_size), &wrap_offsets);
+        let (raw_units, raw_batches) =
+            build_unit_instances(view, &game.animations, &rs.renderer.unit_atlas);
+        let (unit_instances, unit_batches) =
+            apply_wrap_unit_batched(&raw_units, &raw_batches, &wrap_offsets);
         let city_rect = rs.renderer.city_atlas.get_rect(0, 0); // ancient era town
         let city_instances =
             apply_wrap_city(&build_city_instances(view, city_rect), &wrap_offsets);
@@ -2295,7 +2360,7 @@ impl DesktopApp {
 
         rs.renderer.upload_tiles(&tile_instances);
         rs.renderer.upload_path_lines(&path_line_instances);
-        rs.renderer.upload_units(&unit_instances);
+        rs.renderer.upload_units(&unit_instances, unit_batches);
         rs.renderer.upload_cities(&city_instances);
 
         // Upload UI layer rects
@@ -2633,10 +2698,10 @@ impl DesktopApp {
             &build_tile_instances(view, &[], &overlays, &rs.renderer.terrain_atlas),
             &wrap_offsets,
         );
-        let unit_rect = rs.renderer.unit_atlas.get_rect(3, 0); // direction=East, frame=0
-        let unit_size = rs.renderer.unit_atlas.sprite_iso_size();
-        let unit_instances =
-            apply_wrap_unit(&build_unit_instances(view, &game.animations, unit_rect, unit_size), &wrap_offsets);
+        let (raw_units, raw_batches) =
+            build_unit_instances(view, &game.animations, &rs.renderer.unit_atlas);
+        let (unit_instances, unit_batches) =
+            apply_wrap_unit_batched(&raw_units, &raw_batches, &wrap_offsets);
         let city_rect = rs.renderer.city_atlas.get_rect(0, 0); // ancient era town
         let city_instances =
             apply_wrap_city(&build_city_instances(view, city_rect), &wrap_offsets);
@@ -2658,7 +2723,7 @@ impl DesktopApp {
 
         rs.renderer.upload_tiles(&tile_instances);
         rs.renderer.upload_path_lines(&[]);
-        rs.renderer.upload_units(&unit_instances);
+        rs.renderer.upload_units(&unit_instances, unit_batches);
         rs.renderer.upload_cities(&city_instances);
         rs.renderer.upload_ui_rects(&[]);
 
@@ -2961,7 +3026,7 @@ impl DesktopApp {
         // Clear main tile/unit/city/path buffers
         rs.renderer.upload_tiles(&[]);
         rs.renderer.upload_path_lines(&[]);
-        rs.renderer.upload_units(&[]);
+        rs.renderer.upload_units(&[], Vec::new());
         rs.renderer.upload_cities(&[]);
 
         // Upload UI layer rects
