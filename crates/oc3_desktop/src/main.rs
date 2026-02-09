@@ -2546,38 +2546,55 @@ impl DesktopApp {
             }
         }
 
-        let selected_unit_info: Option<String> = game.input.selected_unit.and_then(|uid| {
-            view.known_units.iter().find(|u| u.id == uid).map(|u| {
-                format!(
-                    "{} | HP: {}/{} | Move: {}/{}",
-                    u.unit_type_name,
-                    u.hp,
-                    u.max_hp,
-                    u.movement / 3,
-                    u.max_movement / 3,
-                )
-            })
-        });
-        let hovered_tile_info: String = game
+        // Right box: top text (unit info) — 3 lines
+        let right_box_unit_lines: Vec<String> = game
             .input
-            .hovered_tile
-            .and_then(|coord| {
-                view.visible_tiles
+            .selected_unit
+            .and_then(|uid| {
+                let u = view.known_units.iter().find(|u| u.id == uid)?;
+                let terrain_name = view
+                    .visible_tiles
                     .iter()
-                    .find(|t| t.coord == coord && t.visibility != Visibility::Unseen)
-            })
-            .map(|t| {
-                let mut info = format!("{:?} ({},{})", t.terrain, t.coord.x, t.coord.y);
-                if let Some(imp) = t.improvement {
-                    info.push_str(&format!(" | {:?}", imp));
-                }
-                if t.road_level > 0 {
-                    info.push_str(" | Road");
-                }
-                info
+                    .find(|t| t.coord == u.position)
+                    .map(|t| format!("{:?}", t.terrain))
+                    .unwrap_or_default();
+                Some(vec![
+                    u.unit_type_name.clone(),
+                    format!(
+                        "{}.{}.{}/{}",
+                        u.attack,
+                        u.defense,
+                        u.movement / 3,
+                        u.max_movement / 3
+                    ),
+                    terrain_name,
+                ])
             })
             .unwrap_or_default();
 
+        // Right box: bottom text (civ, gold, research) — 3 lines
+        let civ_name = view
+            .civ_name
+            .as_deref()
+            .unwrap_or("Unknown");
+        let gold_delta = view.gold_per_turn;
+        let gold_delta_str = if gold_delta >= 0 {
+            format!("+{}", gold_delta)
+        } else {
+            format!("{}", gold_delta)
+        };
+        let research_line = match (&view.researching_name, view.research_turns_left) {
+            (Some(name), Some(turns)) if turns >= 0 => {
+                format!("{} ({} turns)", name, turns)
+            }
+            (Some(name), _) => name.clone(),
+            (None, _) => String::new(),
+        };
+        let right_box_bottom_lines = vec![
+            format!("{} - Despotism", civ_name),
+            format!("{} Gold ({} per turn)", view.gold, gold_delta_str),
+            research_line,
+        ];
         let auto_play = game.auto_play;
         let science_per_turn = view.science_per_turn;
         let researching = view.researching.clone();
@@ -2642,9 +2659,12 @@ impl DesktopApp {
         let ui_rect_instances = rects_to_instances(&layer_rects, width as f32, height as f32);
         rs.renderer.upload_ui_rects(&ui_rect_instances);
 
-        // Upload action box textured rects
+        // Upload UI chrome (box left/right)
         let vw = width as f32;
         let vh = height as f32;
+        rs.renderer.upload_ui_chrome(vw, vh);
+
+        // Upload action box textured rects
         let textured_rect_instances: Vec<UITexturedRectInstance> = game
             .action_boxes
             .iter()
@@ -2711,8 +2731,6 @@ impl DesktopApp {
             )
         };
 
-        let unit_hud_text = selected_unit_info.unwrap_or_default();
-
         {
             let ts = &mut rs.text_state;
             let ui_family = match &ts.ui_font_family {
@@ -2731,29 +2749,63 @@ impl DesktopApp {
             );
             hud_buffer.shape_until_scroll(&mut ts.font_system, false);
 
-            let mut unit_buffer = TextBuffer::new(&mut ts.font_system, Metrics::new(16.0, 20.0));
-            unit_buffer.set_size(&mut ts.font_system, Some(width_f - 20.0), Some(24.0));
-            unit_buffer.set_text(
-                &mut ts.font_system,
-                &unit_hud_text,
-                &Attrs::new().family(ui_family),
-                Shaping::Basic,
-                None,
-            );
-            unit_buffer.shape_until_scroll(&mut ts.font_system, false);
+            // Right box text buffers
+            let box_right_w = rs.renderer.box_right_size[0] * 2.0;
+            let box_right_h = rs.renderer.box_right_size[1] * 2.0;
+            let box_right_x = width_f - box_right_w;
+            let box_right_y = height_f - box_right_h;
+            let box_text_w = box_right_w - 20.0; // padding
+            let box_font_size = 16.0;
+            let box_line_height = 20.0;
 
-            let tile_info_width = hovered_tile_info.len() as f32 * 9.0 + 20.0;
-            let mut tile_info_buffer =
-                TextBuffer::new(&mut ts.font_system, Metrics::new(16.0, 20.0));
-            tile_info_buffer.set_size(&mut ts.font_system, Some(tile_info_width), Some(24.0));
-            tile_info_buffer.set_text(
-                &mut ts.font_system,
-                &hovered_tile_info,
-                &Attrs::new().family(ui_family),
-                Shaping::Basic,
-                None,
-            );
-            tile_info_buffer.shape_until_scroll(&mut ts.font_system, false);
+            // Top-right: unit info (right-aligned)
+            let mut rb_top_bufs: Vec<TextBuffer> = Vec::new();
+            for line in &right_box_unit_lines {
+                let mut buf = TextBuffer::new(
+                    &mut ts.font_system,
+                    Metrics::new(box_font_size, box_line_height),
+                );
+                buf.set_size(
+                    &mut ts.font_system,
+                    Some(box_text_w),
+                    Some(box_line_height + 2.0),
+                );
+                buf.set_text(
+                    &mut ts.font_system,
+                    line,
+                    &Attrs::new().family(ui_family),
+                    Shaping::Basic,
+                    Some(glyphon::cosmic_text::Align::Right),
+                );
+                buf.shape_until_scroll(&mut ts.font_system, false);
+                rb_top_bufs.push(buf);
+            }
+
+            // Bottom-center: civ/gold/research (center-aligned)
+            let mut rb_bot_bufs: Vec<TextBuffer> = Vec::new();
+            for line in &right_box_bottom_lines {
+                if line.is_empty() {
+                    continue;
+                }
+                let mut buf = TextBuffer::new(
+                    &mut ts.font_system,
+                    Metrics::new(box_font_size, box_line_height),
+                );
+                buf.set_size(
+                    &mut ts.font_system,
+                    Some(box_text_w),
+                    Some(box_line_height + 2.0),
+                );
+                buf.set_text(
+                    &mut ts.font_system,
+                    line,
+                    &Attrs::new().family(ui_family),
+                    Shaping::Basic,
+                    Some(glyphon::cosmic_text::Align::Center),
+                );
+                buf.shape_until_scroll(&mut ts.font_system, false);
+                rb_bot_bufs.push(buf);
+            }
 
             let mut all_text_areas = vec![
                 TextArea {
@@ -2770,35 +2822,46 @@ impl DesktopApp {
                     default_color: TextColor::rgb(240, 240, 240),
                     custom_glyphs: &[],
                 },
-                TextArea {
-                    buffer: &unit_buffer,
-                    left: 10.0,
-                    top: height_f - 28.0,
-                    scale: 1.0,
-                    bounds: TextBounds {
-                        left: 0,
-                        top: 0,
-                        right: width_f as i32,
-                        bottom: height_f as i32,
-                    },
-                    default_color: TextColor::rgb(255, 255, 180),
-                    custom_glyphs: &[],
-                },
-                TextArea {
-                    buffer: &tile_info_buffer,
-                    left: width_f - tile_info_width - 220.0,
-                    top: height_f - 28.0,
-                    scale: 1.0,
-                    bounds: TextBounds {
-                        left: 0,
-                        top: 0,
-                        right: width_f as i32,
-                        bottom: height_f as i32,
-                    },
-                    default_color: TextColor::rgb(200, 220, 255),
-                    custom_glyphs: &[],
-                },
             ];
+
+            // Right box: top text (unit info, right-aligned, top-right of box)
+            for (i, buf) in rb_top_bufs.iter().enumerate() {
+                all_text_areas.push(TextArea {
+                    buffer: buf,
+                    left: box_right_x + 10.0,
+                    top: box_right_y + 10.0 + i as f32 * box_line_height,
+                    scale: 1.0,
+                    bounds: TextBounds {
+                        left: 0,
+                        top: 0,
+                        right: width_f as i32,
+                        bottom: height_f as i32,
+                    },
+                    default_color: TextColor::rgb(0, 0, 0),
+                    custom_glyphs: &[],
+                });
+            }
+
+            // Right box: bottom text (civ/gold/research, center-aligned, bottom of box)
+            let bot_count = rb_bot_bufs.len();
+            let bot_block_h = bot_count as f32 * box_line_height;
+            let bot_start_y = box_right_y + box_right_h - bot_block_h - 10.0;
+            for (i, buf) in rb_bot_bufs.iter().enumerate() {
+                all_text_areas.push(TextArea {
+                    buffer: buf,
+                    left: box_right_x + 10.0,
+                    top: bot_start_y + i as f32 * box_line_height,
+                    scale: 1.0,
+                    bounds: TextBounds {
+                        left: 0,
+                        top: 0,
+                        right: width_f as i32,
+                        bottom: height_f as i32,
+                    },
+                    default_color: TextColor::rgb(0, 0, 0),
+                    custom_glyphs: &[],
+                });
+            }
 
             let mut city_buffers: Vec<(TextBuffer, f32, f32, f32)> = Vec::new();
             for &(cx, cy, name, pop) in &city_info {
@@ -3022,6 +3085,9 @@ impl DesktopApp {
         rs.renderer.upload_cities(&city_instances);
         rs.renderer.upload_ui_rects(&[]);
         rs.renderer.upload_ui_textured_rects(&[]);
+        rs.renderer.ui_chrome_buffer = None;
+        rs.renderer.ui_chrome_count = 0;
+        rs.renderer.ui_chrome_batches.clear();
 
         // Minimap
         let minimap_w = 200.0f32;
@@ -3329,6 +3395,9 @@ impl DesktopApp {
         let ui_rect_instances = rects_to_instances(&layer_rects, width_f, height_f);
         rs.renderer.upload_ui_rects(&ui_rect_instances);
         rs.renderer.upload_ui_textured_rects(&[]);
+        rs.renderer.ui_chrome_buffer = None;
+        rs.renderer.ui_chrome_count = 0;
+        rs.renderer.ui_chrome_batches.clear();
 
         rs.text_state
             .viewport

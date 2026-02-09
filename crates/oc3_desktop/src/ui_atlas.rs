@@ -65,6 +65,85 @@ impl UIAtlas {
         )
     }
 
+    /// Load a texture from a color PCX and an alpha PCX.
+    /// The color PCX provides RGB; the alpha PCX provides alpha (from any color channel,
+    /// mapped linearly: 255 = fully opaque, 0 = fully transparent).
+    pub fn from_color_alpha_pcx(
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        color_path: &Path,
+        alpha_path: &Path,
+    ) -> Option<Self> {
+        let color_data = match std::fs::read(color_path) {
+            Ok(d) => d,
+            Err(e) => {
+                log::warn!("Failed to read color PCX {}: {}", color_path.display(), e);
+                return None;
+            }
+        };
+        let alpha_data = match std::fs::read(alpha_path) {
+            Ok(d) => d,
+            Err(e) => {
+                log::warn!("Failed to read alpha PCX {}: {}", alpha_path.display(), e);
+                return None;
+            }
+        };
+        let color_img = match oc3_pcx::read_pcx(&color_data) {
+            Ok(img) => img,
+            Err(e) => {
+                log::warn!("Failed to decode color PCX {}: {}", color_path.display(), e);
+                return None;
+            }
+        };
+        let alpha_img = match oc3_pcx::read_pcx(&alpha_data) {
+            Ok(img) => img,
+            Err(e) => {
+                log::warn!("Failed to decode alpha PCX {}: {}", alpha_path.display(), e);
+                return None;
+            }
+        };
+        let w = color_img.width as u32;
+        let h = color_img.height as u32;
+        if alpha_img.width as u32 != w || alpha_img.height as u32 != h {
+            log::warn!(
+                "Color/alpha PCX dimension mismatch: {}x{} vs {}x{}",
+                w,
+                h,
+                alpha_img.width,
+                alpha_img.height
+            );
+            return None;
+        }
+        // Combine: RGB from color, A from alpha's R channel (grayscale)
+        let pixel_count = (w * h) as usize;
+        let mut rgba = Vec::with_capacity(pixel_count * 4);
+        for i in 0..pixel_count {
+            let ci = i * 4;
+            let r = color_img.data[ci];
+            let g = color_img.data[ci + 1];
+            let b = color_img.data[ci + 2];
+            let a = alpha_img.data[ci]; // R channel of alpha image
+            rgba.push(r);
+            rgba.push(g);
+            rgba.push(b);
+            rgba.push(a);
+        }
+        let (layout, bg) = create_atlas_texture(device, queue, w, h, &rgba);
+        log::info!(
+            "Loaded color+alpha UI atlas: {}x{} from {} + {}",
+            w,
+            h,
+            color_path.display(),
+            alpha_path.display()
+        );
+        Some(UIAtlas {
+            bind_group_layout: layout,
+            bind_group: bg,
+            width: w,
+            height: h,
+        })
+    }
+
     /// Create a 1x1 white fallback texture.
     pub fn fallback(device: &wgpu::Device, queue: &wgpu::Queue) -> Self {
         let (layout, bg) = create_atlas_texture(device, queue, 1, 1, &[255, 255, 255, 255]);

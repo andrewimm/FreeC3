@@ -148,6 +148,8 @@ impl World {
                 position: pos,
                 hp: self.units.hp[idx],
                 max_hp: self.units.max_hp[idx],
+                attack: ut_ref.map(|ut| ut.attack).unwrap_or(0),
+                defense: ut_ref.map(|ut| ut.defense).unwrap_or(0),
                 movement: self.units.movement[idx],
                 max_movement: self.units.max_movement[idx],
                 fortified: self.units.fortified[idx],
@@ -246,18 +248,50 @@ impl World {
             })
             .unwrap_or((0, 0, 0, None, Vec::new(), None));
 
-        let civ_adjective = civilization
+        let civ_def = civilization
             .as_ref()
-            .and_then(|cid| self.civilization_registry.get(cid))
-            .map(|def| def.adjective.clone());
+            .and_then(|cid| self.civilization_registry.get(cid));
+        let civ_adjective = civ_def.map(|def| def.adjective.clone());
+        let civ_name = civ_def.map(|def| def.name.clone());
+        let civ_noun = civ_def.map(|def| def.noun.clone());
 
-        // Calculate science per turn from owned city commerce
+        let researching_name = researching
+            .as_ref()
+            .and_then(|tid| self.tech_registry.get(tid))
+            .map(|tdef| tdef.name.clone());
+
+        // Calculate science per turn and gold per turn from owned cities
         let mut science_per_turn = 0i32;
+        let mut total_commerce = 0i32;
+        let mut total_maintenance = 0i32;
         for (_, idx) in self.cities.iter_alive() {
             if self.cities.owner[idx] == player {
-                science_per_turn += self.cities.commerce_per_turn[idx];
+                let commerce = self.cities.commerce_per_turn[idx];
+                science_per_turn += commerce;
+                total_commerce += commerce;
+                // Sum building maintenance
+                for bid in &self.cities.buildings[idx] {
+                    if let Some(bdef) = self.building_registry.get(bid) {
+                        total_maintenance += bdef.maintenance;
+                    }
+                }
             }
         }
+        let gold_per_turn = total_commerce - total_maintenance;
+
+        // Calculate research turns left
+        let research_turns_left = researching.as_ref().and_then(|tech_id| {
+            self.tech_registry.get(tech_id).map(|tdef| {
+                let remaining = tdef.cost - science;
+                if science_per_turn > 0 {
+                    (remaining + science_per_turn - 1) / science_per_turn // ceil division
+                } else if remaining <= 0 {
+                    0
+                } else {
+                    -1 // infinite
+                }
+            })
+        });
 
         PlayerView {
             player,
@@ -266,10 +300,15 @@ impl World {
             science,
             culture,
             researching,
+            researching_name,
             researched_techs,
             science_per_turn,
+            gold_per_turn,
+            research_turns_left,
             civilization,
             civ_adjective,
+            civ_name,
+            civ_noun,
             map_width: self.tiles.width,
             map_height: self.tiles.height,
             wrap_x: self.tiles.wrap_x,
@@ -322,6 +361,8 @@ impl World {
                 position: self.units.position[idx],
                 hp: self.units.hp[idx],
                 max_hp: self.units.max_hp[idx],
+                attack: ut_ref.map(|ut| ut.attack).unwrap_or(0),
+                defense: ut_ref.map(|ut| ut.defense).unwrap_or(0),
                 movement: self.units.movement[idx],
                 max_movement: self.units.max_movement[idx],
                 fortified: self.units.fortified[idx],

@@ -63,6 +63,17 @@ pub struct Renderer {
     pub ui_atlas_layer_height: u32,
     pub ui_textured_rect_pipeline: wgpu::RenderPipeline,
 
+    // UI chrome atlases (box left / box right)
+    pub box_left_atlas: Option<UIAtlas>,
+    pub box_right_atlas: Option<UIAtlas>,
+    pub box_left_size: [f32; 2],  // pixel dimensions
+    pub box_right_size: [f32; 2], // pixel dimensions
+    pub ui_chrome_buffer: Option<wgpu::Buffer>,
+    pub ui_chrome_count: u32,
+    // Which atlas each chrome instance uses: (atlas_index, start, count)
+    // 0 = box_left, 1 = box_right
+    pub ui_chrome_batches: Vec<(u32, u32, u32)>,
+
     // Instance buffers (rebuilt each frame)
     pub tile_buffer: Option<wgpu::Buffer>,
     pub tile_count: u32,
@@ -259,6 +270,38 @@ impl Renderer {
             surface_format,
         );
 
+        // Load box left/right chrome atlases (color + alpha PCX pairs)
+        let (box_left_atlas, box_left_size) = match resource_dir {
+            Some(dir) => {
+                let iface = dir.join("Art").join("interface");
+                let color = iface.join("box left color.pcx");
+                let alpha = iface.join("box left alpha.pcx");
+                match UIAtlas::from_color_alpha_pcx(&device, &queue, &color, &alpha) {
+                    Some(atlas) => {
+                        let size = [atlas.width as f32, atlas.height as f32];
+                        (Some(atlas), size)
+                    }
+                    None => (None, [0.0, 0.0]),
+                }
+            }
+            None => (None, [0.0, 0.0]),
+        };
+        let (box_right_atlas, box_right_size) = match resource_dir {
+            Some(dir) => {
+                let iface = dir.join("Art").join("interface");
+                let color = iface.join("box right color.pcx");
+                let alpha = iface.join("box right alpha.pcx");
+                match UIAtlas::from_color_alpha_pcx(&device, &queue, &color, &alpha) {
+                    Some(atlas) => {
+                        let size = [atlas.width as f32, atlas.height as f32];
+                        (Some(atlas), size)
+                    }
+                    None => (None, [0.0, 0.0]),
+                }
+            }
+            None => (None, [0.0, 0.0]),
+        };
+
         Renderer {
             surface,
             device,
@@ -280,6 +323,13 @@ impl Renderer {
             ui_atlas,
             ui_atlas_layer_height,
             ui_textured_rect_pipeline,
+            box_left_atlas,
+            box_right_atlas,
+            box_left_size,
+            box_right_size,
+            ui_chrome_buffer: None,
+            ui_chrome_count: 0,
+            ui_chrome_batches: Vec::new(),
             tile_buffer: None,
             tile_count: 0,
             unit_buffer: None,
@@ -597,6 +647,51 @@ impl Renderer {
         ));
     }
 
+    /// Upload UI chrome instances (box left, box right) for the current frame.
+    /// Each box is a full-texture quad positioned at the bottom corners.
+    pub fn upload_ui_chrome(&mut self, vw: f32, vh: f32) {
+        let mut instances: Vec<UITexturedRectInstance> = Vec::new();
+        let mut batches: Vec<(u32, u32, u32)> = Vec::new(); // (atlas_idx, start, count)
+
+        let scale = 2.0;
+        if self.box_left_atlas.is_some() {
+            let w = self.box_left_size[0] * scale;
+            let h = self.box_left_size[1] * scale;
+            let start = instances.len() as u32;
+            instances.push(UITexturedRectInstance {
+                rect: [0.0, vh - h, w, h],
+                atlas_rect: [0.0, 0.0, 1.0, 1.0], // full texture
+                viewport: [vw, vh],
+            });
+            batches.push((0, start, 1));
+        }
+        if self.box_right_atlas.is_some() {
+            let w = self.box_right_size[0] * scale;
+            let h = self.box_right_size[1] * scale;
+            let start = instances.len() as u32;
+            instances.push(UITexturedRectInstance {
+                rect: [vw - w, vh - h, w, h],
+                atlas_rect: [0.0, 0.0, 1.0, 1.0], // full texture
+                viewport: [vw, vh],
+            });
+            batches.push((1, start, 1));
+        }
+
+        self.ui_chrome_count = instances.len() as u32;
+        self.ui_chrome_batches = batches;
+        if instances.is_empty() {
+            self.ui_chrome_buffer = None;
+            return;
+        }
+        self.ui_chrome_buffer = Some(self.device.create_buffer_init(
+            &wgpu::util::BufferInitDescriptor {
+                label: Some("ui_chrome_instances"),
+                contents: bytemuck::cast_slice(&instances),
+                usage: wgpu::BufferUsages::VERTEX,
+            },
+        ));
+    }
+
     pub fn upload_ui_textured_rects(&mut self, instances: &[UITexturedRectInstance]) {
         self.ui_textured_rect_count = instances.len() as u32;
         if instances.is_empty() {
@@ -812,6 +907,23 @@ impl Renderer {
                 render_pass.set_pipeline(&self.ui_rect_pipeline);
                 render_pass.set_vertex_buffer(0, buf.slice(..));
                 render_pass.draw(0..6, 0..self.ui_rect_count);
+            }
+
+            // Pass 3.75: UI chrome boxes (box left, box right — each with own atlas)
+            if let Some(ref buf) = self.ui_chrome_buffer {
+                render_pass.set_pipeline(&self.ui_textured_rect_pipeline);
+                render_pass.set_vertex_buffer(0, buf.slice(..));
+                for &(atlas_idx, start, count) in &self.ui_chrome_batches {
+                    let bg = match atlas_idx {
+                        0 => self.box_left_atlas.as_ref().map(|a| &a.bind_group),
+                        1 => self.box_right_atlas.as_ref().map(|a| &a.bind_group),
+                        _ => None,
+                    };
+                    if let Some(bg) = bg {
+                        render_pass.set_bind_group(0, bg, &[]);
+                        render_pass.draw(0..6, start..start + count);
+                    }
+                }
             }
 
             // Pass 3.8: UI textured rectangles (screen-space, atlas-sampled)
