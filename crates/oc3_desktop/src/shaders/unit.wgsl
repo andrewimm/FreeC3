@@ -107,24 +107,25 @@ fn vs_main(
 fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     // Textured path: sample from atlas
     if in.atlas_rect.z > 0.0 {
-        let atlas_uv = in.atlas_rect.xy + in.local_uv * in.atlas_rect.zw;
-        let texel = textureSample(unit_texture, unit_sampler, atlas_uv);
-
-        // Discard transparent pixels
-        if texel.a < 0.1 {
-            discard;
-        }
-
-        // HP bar at bottom of sprite
-        let bar_y = in.local_uv.y;
-        if bar_y > 0.92 && in.local_uv.x > 0.2 && in.local_uv.x < 0.8 {
-            let bar_frac = (in.local_uv.x - 0.2) / 0.6;
+        // Vertical HP bar on the right edge (renders over transparent and opaque alike)
+        let bar_x = in.local_uv.x;
+        if bar_x > 0.92 && in.local_uv.y > 0.2 && in.local_uv.y < 0.8 {
+            // Bar fills from bottom to top: y=0.8 is empty, y=0.2 is full
+            let bar_frac = (0.8 - in.local_uv.y) / 0.6;
             if bar_frac <= in.hp_frac {
                 let hp_color = mix(vec3<f32>(1.0, 0.0, 0.0), vec3<f32>(0.0, 1.0, 0.0), in.hp_frac);
                 return vec4<f32>(hp_color, 1.0);
             } else {
                 return vec4<f32>(0.2, 0.2, 0.2, 1.0);
             }
+        }
+
+        let atlas_uv = in.atlas_rect.xy + in.local_uv * in.atlas_rect.zw;
+        let texel = textureSample(unit_texture, unit_sampler, atlas_uv);
+
+        // Discard transparent pixels
+        if texel.a < 0.1 {
+            discard;
         }
 
         return texel;
