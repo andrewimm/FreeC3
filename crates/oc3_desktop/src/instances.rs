@@ -40,7 +40,7 @@ pub struct UnitInstance {
     pub shape: f32, // 0=circle (military), 1=diamond (civilian)
     pub hp_frac: f32,
     pub offset: [f32; 2],
-    pub atlas_rect: [f32; 4],  // [u, v, w, h] in atlas UV space; [0,0,0,0] = SDF fallback
+    pub atlas_rect: [f32; 4], // [u, v, w, h] in atlas UV space; [0,0,0,0] = SDF fallback
     pub sprite_size: [f32; 2], // iso-space [width, height] for pixel-perfect sizing
 }
 

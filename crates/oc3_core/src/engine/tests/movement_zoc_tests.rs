@@ -304,12 +304,18 @@ fn test_enemy_spotted_interrupt_stops_movement() {
         let mut world = engine.world.borrow_mut();
         // Reveal mountain rows y=4 and y=6 across full width
         for x in 0..10u32 {
-            world.tiles.set_visibility(PlayerId(0), x, 4, crate::tile::Visibility::Visible);
-            world.tiles.set_visibility(PlayerId(0), x, 6, crate::tile::Visibility::Visible);
+            world
+                .tiles
+                .set_visibility(PlayerId(0), x, 4, crate::tile::Visibility::Visible);
+            world
+                .tiles
+                .set_visibility(PlayerId(0), x, 6, crate::tile::Visibility::Visible);
         }
         // Reveal corridor tiles (y=5) only near the start
         for x in 0..5u32 {
-            world.tiles.set_visibility(PlayerId(0), x, 5, crate::tile::Visibility::Visible);
+            world
+                .tiles
+                .set_visibility(PlayerId(0), x, 5, crate::tile::Visibility::Visible);
         }
     }
 

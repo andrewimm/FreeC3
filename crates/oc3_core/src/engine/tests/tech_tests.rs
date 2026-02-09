@@ -478,12 +478,17 @@ fn test_future_tech_completion_increments_number() {
     }
 
     let result = engine.submit_command(PlayerId(0), Command::EndTurn);
-    assert!(result.is_ok(), "EndTurn should succeed: {:?}", result.errors);
+    assert!(
+        result.is_ok(),
+        "EndTurn should succeed: {:?}",
+        result.errors
+    );
 
     // Verify future_tech_1 completed
-    let has_event = result.events.iter().any(|e| {
-        matches!(e, Event::TechResearched { tech_id, .. } if tech_id == "future_tech_1")
-    });
+    let has_event = result
+        .events
+        .iter()
+        .any(|e| matches!(e, Event::TechResearched { tech_id, .. } if tech_id == "future_tech_1"));
     assert!(has_event, "TechResearched event for future_tech_1");
 
     {

@@ -42,10 +42,7 @@ impl CityAtlas {
         queue: &wgpu::Queue,
         resource_dir: &Path,
     ) -> Self {
-        let pcx_path = resource_dir
-            .join("Art")
-            .join("Cities")
-            .join("rEURO.PCX");
+        let pcx_path = resource_dir.join("Art").join("Cities").join("rEURO.PCX");
 
         let file_data = match std::fs::read(&pcx_path) {
             Ok(data) => data,

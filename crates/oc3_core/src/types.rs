@@ -173,8 +173,14 @@ mod tests {
     #[test]
     fn test_direction_serialization_roundtrip() {
         for dir in [
-            Direction::N, Direction::NE, Direction::E, Direction::SE,
-            Direction::S, Direction::SW, Direction::W, Direction::NW,
+            Direction::N,
+            Direction::NE,
+            Direction::E,
+            Direction::SE,
+            Direction::S,
+            Direction::SW,
+            Direction::W,
+            Direction::NW,
         ] {
             let json = serde_json::to_string(&dir).unwrap();
             let back: Direction = serde_json::from_str(&json).unwrap();

@@ -6,20 +6,35 @@ use super::{terrain_to_str, Engine};
 
 /// Computes the shortest-path delta between two tiles, accounting for wrapping.
 /// Returns (dx, dy) where each component is in [-w/2, w/2] (or [-h/2, h/2]).
-fn wrapped_delta(from: TileCoord, to: TileCoord, width: u32, height: u32, wrap_x: bool, wrap_y: bool) -> (i32, i32) {
+fn wrapped_delta(
+    from: TileCoord,
+    to: TileCoord,
+    width: u32,
+    height: u32,
+    wrap_x: bool,
+    wrap_y: bool,
+) -> (i32, i32) {
     let w = width as i32;
     let h = height as i32;
 
     let mut dx = to.x as i32 - from.x as i32;
     if wrap_x {
-        if dx > w / 2 { dx -= w; }
-        if dx < -w / 2 { dx += w; }
+        if dx > w / 2 {
+            dx -= w;
+        }
+        if dx < -w / 2 {
+            dx += w;
+        }
     }
 
     let mut dy = to.y as i32 - from.y as i32;
     if wrap_y {
-        if dy > h / 2 { dy -= h; }
-        if dy < -h / 2 { dy += h; }
+        if dy > h / 2 {
+            dy -= h;
+        }
+        if dy < -h / 2 {
+            dy += h;
+        }
     }
 
     (dx, dy)
@@ -78,7 +93,8 @@ impl Engine {
         // Build path using A* pathfinder (fog_of_war=true: unseen tiles assumed passable,
         // step-by-step execution uses real terrain and stops if blocked)
         let unit_id_lua = unit_id_to_lua(unit_id);
-        let path_result = self.find_unit_path(player, unit_id_lua, unit_type_id, from, destination, true);
+        let path_result =
+            self.find_unit_path(player, unit_id_lua, unit_type_id, from, destination, true);
 
         let path = match path_result {
             Some(p) => p,
@@ -157,9 +173,12 @@ impl Engine {
                 world.units.fortified[idx] = false;
                 // Update facing direction
                 let (dx, dy) = wrapped_delta(
-                    step_from, step_tile,
-                    world.tiles.width, world.tiles.height,
-                    world.tiles.wrap_x, world.tiles.wrap_y,
+                    step_from,
+                    step_tile,
+                    world.tiles.width,
+                    world.tiles.height,
+                    world.tiles.wrap_x,
+                    world.tiles.wrap_y,
                 );
                 if let Some(dir) = Direction::from_delta(dx, dy) {
                     world.units.direction[idx] = dir;
@@ -548,7 +567,8 @@ impl Engine {
         }
 
         let unit_id_lua = unit_id_to_lua(unit_id);
-        let path_result = self.find_unit_path(player, unit_id_lua, unit_type_id, from, destination, true);
+        let path_result =
+            self.find_unit_path(player, unit_id_lua, unit_type_id, from, destination, true);
 
         let path = match path_result {
             Some(p) => p,
@@ -610,9 +630,12 @@ impl Engine {
                 world.units.fortified[idx] = false;
                 // Update facing direction
                 let (dx, dy) = wrapped_delta(
-                    step_from, step_tile,
-                    world.tiles.width, world.tiles.height,
-                    world.tiles.wrap_x, world.tiles.wrap_y,
+                    step_from,
+                    step_tile,
+                    world.tiles.width,
+                    world.tiles.height,
+                    world.tiles.wrap_x,
+                    world.tiles.wrap_y,
                 );
                 if let Some(dir) = Direction::from_delta(dx, dy) {
                     world.units.direction[idx] = dir;

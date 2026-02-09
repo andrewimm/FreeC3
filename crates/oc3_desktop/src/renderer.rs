@@ -6,7 +6,9 @@ use winit::window::Window;
 
 use crate::camera::CameraUniform;
 use crate::city_atlas::CityAtlas;
-use crate::instances::{CityInstance, PathLineInstance, TileInstance, UIRectInstance, UnitInstance};
+use crate::instances::{
+    CityInstance, PathLineInstance, TileInstance, UIRectInstance, UnitInstance,
+};
 use crate::terrain_atlas::TerrainAtlas;
 use crate::unit_atlas::UnitAtlasSet;
 
@@ -429,19 +431,21 @@ impl Renderer {
         self.unit_atlas =
             UnitAtlasSet::from_resource_dir(&self.device, &self.queue, resource_dir, unit_art);
         // Recreate the unit pipeline with the new atlas layout
-        let camera_layout = self.device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            entries: &[wgpu::BindGroupLayoutEntry {
-                binding: 0,
-                visibility: wgpu::ShaderStages::VERTEX | wgpu::ShaderStages::FRAGMENT,
-                ty: wgpu::BindingType::Buffer {
-                    ty: wgpu::BufferBindingType::Uniform,
-                    has_dynamic_offset: false,
-                    min_binding_size: None,
-                },
-                count: None,
-            }],
-            label: Some("camera_bind_group_layout"),
-        });
+        let camera_layout =
+            self.device
+                .create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                    entries: &[wgpu::BindGroupLayoutEntry {
+                        binding: 0,
+                        visibility: wgpu::ShaderStages::VERTEX | wgpu::ShaderStages::FRAGMENT,
+                        ty: wgpu::BindingType::Buffer {
+                            ty: wgpu::BufferBindingType::Uniform,
+                            has_dynamic_offset: false,
+                            min_binding_size: None,
+                        },
+                        count: None,
+                    }],
+                    label: Some("camera_bind_group_layout"),
+                });
         self.unit_pipeline = Self::create_textured_pipeline(
             &self.device,
             &camera_layout,
@@ -677,7 +681,9 @@ impl Renderer {
                 render_pass.set_bind_group(0, &self.camera_bind_group, &[]);
                 render_pass.set_vertex_buffer(0, buf.slice(..));
                 for batch in &self.unit_batches {
-                    let bg = self.unit_atlas.bind_group(&batch.unit_type, &batch.anim_name);
+                    let bg = self
+                        .unit_atlas
+                        .bind_group(&batch.unit_type, &batch.anim_name);
                     render_pass.set_bind_group(1, bg, &[]);
                     render_pass.draw(0..6, batch.start..batch.start + batch.count);
                 }
