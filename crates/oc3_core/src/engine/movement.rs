@@ -154,6 +154,7 @@ impl Engine {
                 world.units.position[idx] = step_tile;
                 world.units.movement[idx] = (world.units.movement[idx] - step_cost).max(0);
                 world.units.has_moved[idx] = true;
+                world.units.fortified[idx] = false;
                 // Update facing direction
                 let (dx, dy) = wrapped_delta(
                     step_from, step_tile,
@@ -606,6 +607,7 @@ impl Engine {
                 world.units.position[idx] = step_tile;
                 world.units.movement[idx] = (world.units.movement[idx] - step_cost).max(0);
                 world.units.has_moved[idx] = true;
+                world.units.fortified[idx] = false;
                 // Update facing direction
                 let (dx, dy) = wrapped_delta(
                     step_from, step_tile,

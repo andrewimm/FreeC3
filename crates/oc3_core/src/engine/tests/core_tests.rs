@@ -113,6 +113,35 @@ fn test_fortify_enemy_unit_rejected() {
     assert_eq!(result.errors[0], GameError::InvalidUnit);
 }
 
+#[test]
+fn test_moving_fortified_unit_clears_fortified() {
+    let mut engine = Engine::new_game(&test_config()).unwrap();
+    let uid = spawn_warrior(&engine, PlayerId(0), TileCoord { x: 5, y: 5 });
+
+    // Fortify the unit
+    engine.submit_command(PlayerId(0), Command::FortifyUnit { unit_id: uid });
+    {
+        let world = engine.world.borrow();
+        let idx = world.units.get(uid).unwrap();
+        assert!(world.units.fortified[idx]);
+    }
+
+    // Move the fortified unit
+    let result = engine.submit_command(
+        PlayerId(0),
+        Command::MoveUnit {
+            unit_id: uid,
+            destination: TileCoord { x: 6, y: 5 },
+        },
+    );
+    assert!(result.is_ok());
+
+    // Fortified flag should be cleared
+    let world = engine.world.borrow();
+    let idx = world.units.get(uid).unwrap();
+    assert!(!world.units.fortified[idx]);
+}
+
 // ── Movement tests ──────────────────────────────────────────────
 
 #[test]
