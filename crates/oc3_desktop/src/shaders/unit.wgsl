@@ -24,6 +24,7 @@ struct UnitInstance {
     @location(3) hp_frac: f32,         // 0.0-1.0 HP fraction
     @location(4) offset: vec2<f32>,    // stacking offset
     @location(5) atlas_rect: vec4<f32>, // [u, v, w, h]; z==0 means SDF fallback
+    @location(6) sprite_size: vec2<f32>, // iso-space [width, height]
 };
 
 struct VertexOutput {
@@ -69,14 +70,11 @@ fn vs_main(
     var vert_offset: f32;
 
     if instance.atlas_rect.z > 0.0 {
-        // Textured sprite: use sprite-like sizing
-        // Make the sprite about the same width as an iso tile (2.0 iso units)
-        let sprite_w = 1.6;
-        // Sprite aspect from atlas_rect: w/h in UV is proportional to pixel w/h
-        let sprite_h = sprite_w * (instance.atlas_rect.w / instance.atlas_rect.z);
-        half_w = sprite_w * 0.5;
-        half_h = sprite_h * 0.5;
-        // Shift sprite up so it sits on the tile center
+        // Textured sprite: use pixel-perfect sizing from sprite_size
+        // sprite_size is in iso units (pixel dimensions / 64.0, matching terrain density)
+        half_w = instance.sprite_size.x * 0.5;
+        half_h = instance.sprite_size.y * 0.5;
+        // Shift sprite up so its base sits on the tile center
         vert_offset = -half_h * 0.3;
     } else {
         // SDF fallback: original fixed-size quad

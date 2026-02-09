@@ -139,6 +139,19 @@ impl UnitAtlas {
         }
     }
 
+    /// Returns the sprite iso-space dimensions [width, height].
+    /// Uses 64 px per iso unit to match terrain tile density (128x64 px = 2x1 iso).
+    pub fn sprite_iso_size(&self) -> [f32; 2] {
+        const PX_PER_ISO: f32 = 64.0;
+        if self.atlas_w <= 1 {
+            return [0.0, 0.0];
+        }
+        [
+            self.sprite_w as f32 / PX_PER_ISO,
+            self.sprite_h as f32 / PX_PER_ISO,
+        ]
+    }
+
     /// Returns atlas UV rect [u, v, w, h] for a given direction and frame.
     pub fn get_rect(&self, direction: u32, frame: u32) -> [f32; 4] {
         if self.atlas_w <= 1 {

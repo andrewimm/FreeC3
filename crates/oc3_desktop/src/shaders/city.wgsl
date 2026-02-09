@@ -60,11 +60,9 @@ fn vs_main(
         (tile_pos.x + tile_pos.y) * 0.5
     );
 
-    // Sprite aspect ratio: 167/95 ≈ 1.758
-    // Size the sprite to roughly match the isometric tile diamond (width=2, height=1)
-    // Use a width slightly less than the full tile width
-    let sprite_w = 1.7;
-    let sprite_h = sprite_w * (95.0 / 167.0);
+    // Pixel-perfect sizing: 64 px per iso unit matches terrain tiles (128x64 px = 2x1 iso)
+    let sprite_w = 167.0 / 64.0;  // 2.609375 iso units
+    let sprite_h = 95.0 / 64.0;   // 1.484375 iso units
 
     // Position sprite centered horizontally, sitting on the tile
     // Offset downward so the sprite base aligns with tile center

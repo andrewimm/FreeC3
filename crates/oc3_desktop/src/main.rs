@@ -396,6 +396,7 @@ fn build_unit_instances(
     view: &PlayerView,
     animations: &AnimationState,
     unit_sprite_rect: [f32; 4],
+    unit_sprite_size: [f32; 2],
 ) -> Vec<UnitInstance> {
     let mut units_per_tile: HashMap<(u32, u32), u32> = HashMap::new();
     let mut tile_counter: HashMap<(u32, u32), u32> = HashMap::new();
@@ -440,6 +441,7 @@ fn build_unit_instances(
             hp_frac,
             offset,
             atlas_rect: unit_sprite_rect,
+            sprite_size: unit_sprite_size,
         });
     }
 
@@ -2143,8 +2145,9 @@ impl DesktopApp {
         );
         let path_line_instances = apply_wrap_path_line(&path_lines, &wrap_offsets);
         let unit_rect = rs.renderer.unit_atlas.get_rect(3, 0); // direction=East, frame=0
+        let unit_size = rs.renderer.unit_atlas.sprite_iso_size();
         let unit_instances =
-            apply_wrap_unit(&build_unit_instances(view, &game.animations, unit_rect), &wrap_offsets);
+            apply_wrap_unit(&build_unit_instances(view, &game.animations, unit_rect, unit_size), &wrap_offsets);
         let city_rect = rs.renderer.city_atlas.get_rect(0, 0); // ancient era town
         let city_instances =
             apply_wrap_city(&build_city_instances(view, city_rect), &wrap_offsets);
@@ -2609,8 +2612,9 @@ impl DesktopApp {
             &wrap_offsets,
         );
         let unit_rect = rs.renderer.unit_atlas.get_rect(3, 0); // direction=East, frame=0
+        let unit_size = rs.renderer.unit_atlas.sprite_iso_size();
         let unit_instances =
-            apply_wrap_unit(&build_unit_instances(view, &game.animations, unit_rect), &wrap_offsets);
+            apply_wrap_unit(&build_unit_instances(view, &game.animations, unit_rect, unit_size), &wrap_offsets);
         let city_rect = rs.renderer.city_atlas.get_rect(0, 0); // ancient era town
         let city_instances =
             apply_wrap_city(&build_city_instances(view, city_rect), &wrap_offsets);
