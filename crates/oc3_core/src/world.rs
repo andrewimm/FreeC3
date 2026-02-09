@@ -136,6 +136,10 @@ impl World {
             } else {
                 None
             };
+            let current_action_animation = self.units.current_action[idx]
+                .as_ref()
+                .and_then(|aid| self.action_registry.get(aid))
+                .and_then(|def| def.animation_name.clone());
             known_units.push(UnitSnapshot {
                 id: _uid,
                 unit_type_name: type_name,
@@ -149,6 +153,7 @@ impl World {
                 fortified: self.units.fortified[idx],
                 skipped: self.units.skipped[idx],
                 current_action: self.units.current_action[idx].clone(),
+                current_action_animation,
                 destination,
                 direction: self.units.direction[idx],
                 art_ini,
@@ -305,6 +310,10 @@ impl World {
             let type_name = ut_ref.map(|ut| ut.name.clone()).unwrap_or_default();
             let category = ut_ref.map(|ut| ut.category.clone()).unwrap_or_default();
             let art_ini = ut_ref.and_then(|ut| ut.art_ini.clone());
+            let current_action_animation = self.units.current_action[idx]
+                .as_ref()
+                .and_then(|aid| self.action_registry.get(aid))
+                .and_then(|def| def.animation_name.clone());
             all_units.push(UnitSnapshot {
                 id: uid,
                 unit_type_name: type_name,
@@ -318,6 +327,7 @@ impl World {
                 fortified: self.units.fortified[idx],
                 skipped: self.units.skipped[idx],
                 current_action: self.units.current_action[idx].clone(),
+                current_action_animation,
                 destination: self.units.destination[idx],
                 direction: self.units.direction[idx],
                 art_ini,

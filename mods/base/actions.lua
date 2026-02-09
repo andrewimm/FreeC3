@@ -47,6 +47,7 @@ Action.define({
     hotkey = "R",
     turns = 2,
     consumes_unit = false,
+    animation_name = "ROAD",
     valid_conditions = function(ctx)
         if ctx.terrain == "ocean" or ctx.terrain == "coast" or ctx.terrain == "mountain" then
             ctx.blocked = true
@@ -72,6 +73,7 @@ Action.define({
     hotkey = "M",
     turns = 3,
     consumes_unit = false,
+    animation_name = "MINE",
     valid_conditions = function(ctx)
         if ctx.terrain ~= "hill" then
             ctx.blocked = true
@@ -97,6 +99,7 @@ Action.define({
     hotkey = "I",
     turns = 3,
     consumes_unit = false,
+    animation_name = "IRRIGATE",
     valid_conditions = function(ctx)
         if ctx.terrain ~= "grassland" and ctx.terrain ~= "plains" and ctx.terrain ~= "desert" then
             ctx.blocked = true

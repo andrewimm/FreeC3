@@ -287,6 +287,7 @@ pub enum AvailableCommand {
         action_id: String,
         name: String,
         hotkey: Option<String>,
+        animation_name: Option<String>,
     },
     SetProduction {
         city_id: CityId,
@@ -340,6 +341,7 @@ pub struct UnitSnapshot {
     pub fortified: bool,
     pub skipped: bool,
     pub current_action: Option<String>,
+    pub current_action_animation: Option<String>,
     pub destination: Option<TileCoord>,
     pub direction: Direction,
     pub art_ini: Option<String>,

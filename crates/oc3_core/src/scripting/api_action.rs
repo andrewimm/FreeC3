@@ -25,6 +25,7 @@ pub fn register(lua: &Lua) -> LuaResult<()> {
             let hotkey: Option<String> = table.get("hotkey").unwrap_or(None);
             let turns: i32 = table.get("turns").unwrap_or(0);
             let consumes_unit: bool = table.get("consumes_unit").unwrap_or(false);
+            let animation_name: Option<String> = table.get("animation_name").unwrap_or(None);
 
             // Store metadata in ActionRegistry via World
             {
@@ -39,6 +40,7 @@ pub fn register(lua: &Lua) -> LuaResult<()> {
                     hotkey,
                     turns,
                     consumes_unit,
+                    animation_name,
                 });
             }
 
@@ -78,6 +80,9 @@ pub fn register(lua: &Lua) -> LuaResult<()> {
                     }
                     result.set("turns", def.turns)?;
                     result.set("consumes_unit", def.consumes_unit)?;
+                    if let Some(ref anim) = def.animation_name {
+                        result.set("animation_name", anim.as_str())?;
+                    }
                     Ok(Value::Table(result))
                 }
                 None => Ok(Value::Nil),

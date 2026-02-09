@@ -300,10 +300,16 @@ impl Engine {
     }
 
     /// Returns the list of available commands for the given player.
+    #[allow(clippy::type_complexity)]
     pub fn available_commands(&self, player: PlayerId) -> Vec<AvailableCommand> {
         let mut commands = Vec::new();
-        let mut action_candidates: Vec<(crate::id::UnitId, String, String, Option<String>)> =
-            Vec::new();
+        let mut action_candidates: Vec<(
+            crate::id::UnitId,
+            String,
+            String,
+            Option<String>,
+            Option<String>,
+        )> = Vec::new();
         let mut city_ids_for_player: Vec<(crate::id::CityId, bool)> = Vec::new();
         let has_unhandled_unit;
 
@@ -407,6 +413,7 @@ impl Engine {
                                 action_id.clone(),
                                 def.name.clone(),
                                 def.hotkey.clone(),
+                                def.animation_name.clone(),
                             ));
                         }
                     }
@@ -472,13 +479,14 @@ impl Engine {
         }
 
         // UnitAction: check valid_conditions for each action candidate
-        for (uid, action_id, name, hotkey) in action_candidates {
+        for (uid, action_id, name, hotkey, animation_name) in action_candidates {
             if self.check_action_valid(uid, &action_id).is_none() {
                 commands.push(AvailableCommand::UnitAction {
                     unit_id: uid,
                     action_id,
                     name,
                     hotkey,
+                    animation_name,
                 });
             }
         }

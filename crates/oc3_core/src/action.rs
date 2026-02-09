@@ -12,6 +12,8 @@ pub struct ActionDef {
     pub turns: i32,
     /// Whether the unit is consumed (destroyed) after the action completes.
     pub consumes_unit: bool,
+    /// Optional INI animation key to play when the action starts (e.g. "ROAD", "MINE").
+    pub animation_name: Option<String>,
 }
 
 /// Registry of all defined actions.
@@ -64,6 +66,7 @@ mod tests {
             hotkey: Some("F".to_string()),
             turns: 0,
             consumes_unit: true,
+            animation_name: None,
         };
         assert!(reg.register(action));
         let a = reg.get("found_city").unwrap();
@@ -87,6 +90,7 @@ mod tests {
             hotkey: None,
             turns: 0,
             consumes_unit: false,
+            animation_name: None,
         });
         let replaced = reg.register(ActionDef {
             id: "test".to_string(),
@@ -94,6 +98,7 @@ mod tests {
             hotkey: None,
             turns: 1,
             consumes_unit: true,
+            animation_name: None,
         });
         assert!(!replaced);
         assert_eq!(reg.get("test").unwrap().name, "Test V2");
@@ -109,6 +114,7 @@ mod tests {
             hotkey: None,
             turns: 0,
             consumes_unit: false,
+            animation_name: None,
         });
         reg.register(ActionDef {
             id: "b".to_string(),
@@ -116,6 +122,7 @@ mod tests {
             hotkey: None,
             turns: 1,
             consumes_unit: true,
+            animation_name: None,
         });
         assert_eq!(reg.get_all().len(), 2);
     }

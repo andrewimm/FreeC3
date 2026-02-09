@@ -119,7 +119,8 @@ impl UnitAtlasSet {
         for (unit_type_name, art_ini_rel) in unit_art {
             match load_unit_from_ini(device, queue, &bind_group_layout, resource_dir, art_ini_rel) {
                 Some(type_anims) => {
-                    let anim_names: Vec<&str> = type_anims.anims.keys().map(|s| s.as_str()).collect();
+                    let anim_names: Vec<&str> =
+                        type_anims.anims.keys().map(|s| s.as_str()).collect();
                     log::info!(
                         "Loaded unit sprites for '{}': animations {:?}",
                         unit_type_name,
@@ -219,17 +220,32 @@ impl UnitAtlasSet {
         result
     }
 
-    /// Returns per-unit-type FORTIFY cycle durations for all unit types that have a FORTIFY animation.
-    pub fn fortify_durations(&self) -> HashMap<String, f32> {
+    /// Returns per-unit-type cycle durations for a given animation name
+    /// (e.g. "FORTIFY", "ROAD", "MINE").
+    pub fn anim_durations(&self, anim_name: &str) -> HashMap<String, f32> {
         let mut result = HashMap::new();
         for (name, type_anims) in &self.entries {
-            if let Some(entry) = type_anims.anims.get("FORTIFY") {
+            if let Some(entry) = type_anims.anims.get(anim_name) {
                 if entry.cycle_duration > 0.0 {
                     result.insert(name.clone(), entry.cycle_duration);
                 }
             }
         }
         result
+    }
+
+    /// Returns all unique animation names across all unit types, excluding DEFAULT and RUN
+    /// (which are handled separately).
+    pub fn all_anim_names(&self) -> Vec<String> {
+        let mut names = std::collections::BTreeSet::new();
+        for type_anims in self.entries.values() {
+            for anim_name in type_anims.anims.keys() {
+                if anim_name != "DEFAULT" && anim_name != "RUN" {
+                    names.insert(anim_name.clone());
+                }
+            }
+        }
+        names.into_iter().collect()
     }
 }
 
@@ -259,11 +275,10 @@ fn load_unit_from_ini(
     let ini_dir = ini_path.parent()?;
     let mut anims = HashMap::new();
 
-    for anim_name in &["DEFAULT", "RUN", "FORTIFY"] {
-        let flc_filename = match animations.get(*anim_name) {
-            Some(f) if !f.is_empty() => f,
-            _ => continue,
-        };
+    for (anim_name, flc_filename) in animations {
+        if flc_filename.is_empty() {
+            continue;
+        }
 
         let flc_path = match find_file_case_insensitive(ini_dir, flc_filename) {
             Some(p) => p,
@@ -273,7 +288,7 @@ fn load_unit_from_ini(
         if let Some(mut entry) = load_flic_atlas(device, queue, layout, &flc_path) {
             // Fill in cycle_duration from [Timing] section
             if let Some(timing_section) = timing {
-                if let Some(duration_str) = timing_section.get(*anim_name) {
+                if let Some(duration_str) = timing_section.get(anim_name.as_str()) {
                     entry.cycle_duration = duration_str.parse::<f32>().unwrap_or(0.0);
                 }
             }
@@ -289,7 +304,7 @@ fn load_unit_from_ini(
                 entry.sprite_h,
                 entry.cycle_duration,
             );
-            anims.insert(anim_name.to_string(), entry);
+            anims.insert(anim_name.clone(), entry);
         }
     }
 
@@ -369,8 +384,9 @@ fn load_flic_atlas(
                 if src_row_start + row_bytes <= flic.frame_data.len()
                     && dst_row_start + row_bytes <= atlas_data.len()
                 {
-                    atlas_data[dst_row_start..dst_row_start + row_bytes]
-                        .copy_from_slice(&flic.frame_data[src_row_start..src_row_start + row_bytes]);
+                    atlas_data[dst_row_start..dst_row_start + row_bytes].copy_from_slice(
+                        &flic.frame_data[src_row_start..src_row_start + row_bytes],
+                    );
                 }
             }
         }

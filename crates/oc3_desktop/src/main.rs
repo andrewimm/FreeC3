@@ -399,7 +399,10 @@ fn build_tile_instances(
 }
 
 /// Look up a unit's type name from the engine (for animation duration lookup).
-fn lookup_unit_type_name(engine: &oc3_core::engine::Engine, unit_id: oc3_core::id::UnitId) -> String {
+fn lookup_unit_type_name(
+    engine: &oc3_core::engine::Engine,
+    unit_id: oc3_core::id::UnitId,
+) -> String {
     let world = engine.world().borrow();
     world
         .units
@@ -454,13 +457,25 @@ fn build_unit_instances(
         };
         *idx += 1;
 
-        // Choose animation: RUN while moving, FORTIFY while fortifying/fortified, DEFAULT otherwise
+        // Choose animation priority: RUN > named transition > looping action > FORTIFY idle > DEFAULT
         let is_moving = animations.is_moving(unit.id);
-        let is_fortifying = animations.is_fortifying(unit.id);
+        let named = animations.named_anim_info(unit.id);
         let has_fortify_anim = atlas.has_anim(&unit.unit_type_name, "FORTIFY");
+        let action_anim = unit
+            .current_action_animation
+            .as_deref()
+            .filter(|a| atlas.has_anim(&unit.unit_type_name, a));
         let anim_name = if is_moving && atlas.has_anim(&unit.unit_type_name, "RUN") {
             "RUN"
-        } else if (is_fortifying || unit.fortified) && has_fortify_anim {
+        } else if let Some((name, _)) = named {
+            if atlas.has_anim(&unit.unit_type_name, name) {
+                name
+            } else {
+                "DEFAULT"
+            }
+        } else if let Some(a) = action_anim {
+            a
+        } else if unit.fortified && has_fortify_anim {
             "FORTIFY"
         } else {
             "DEFAULT"
@@ -469,18 +484,26 @@ fn build_unit_instances(
         let frame = if is_moving {
             // Sync frame to movement progress
             animations
-                .run_frame(unit.id, atlas.frames_per_dir(&unit.unit_type_name, anim_name))
+                .run_frame(
+                    unit.id,
+                    atlas.frames_per_dir(&unit.unit_type_name, anim_name),
+                )
                 .unwrap_or(0)
-        } else if is_fortifying && has_fortify_anim {
-            // Sync frame to fortify progress (play once through)
-            let frames = atlas.frames_per_dir(&unit.unit_type_name, "FORTIFY");
+        } else if let Some((_, progress)) = named {
+            // Sync frame to named animation progress (play once through)
+            let frames = atlas.frames_per_dir(&unit.unit_type_name, anim_name);
             if frames <= 1 {
                 0
             } else {
-                let progress = animations.fortify_progress(unit.id).unwrap_or(0.0);
                 let f = (progress * frames as f32) as u32;
                 f.min(frames - 1)
             }
+        } else if action_anim.is_some() {
+            // Loop action animation using idle clock
+            animations.idle_frame(
+                unit.id,
+                atlas.frames_per_dir(&unit.unit_type_name, anim_name),
+            )
         } else if unit.fortified && has_fortify_anim {
             // Show last frame of FORTIFY as static pose
             let frames = atlas.frames_per_dir(&unit.unit_type_name, "FORTIFY");
@@ -642,8 +665,7 @@ fn apply_wrap_unit_batched(
 
     for batch in batches {
         let start = all_instances.len() as u32;
-        let batch_slice =
-            &instances[batch.start as usize..(batch.start + batch.count) as usize];
+        let batch_slice = &instances[batch.start as usize..(batch.start + batch.count) as usize];
         for offset in offsets {
             for inst in batch_slice {
                 let mut copy = *inst;
@@ -756,16 +778,22 @@ impl ApplicationHandler for DesktopApp {
         self.init_game();
 
         // Load per-unit-type sprite atlases now that the engine knows which unit types exist
-        if let (Some(ref dir), Some(ref mut rs), Some(ref mut game)) =
-            (&self.resource_dir, &mut self.render_state, &mut self.game_state)
-        {
+        if let (Some(ref dir), Some(ref mut rs), Some(ref mut game)) = (
+            &self.resource_dir,
+            &mut self.render_state,
+            &mut self.game_state,
+        ) {
             let unit_art = game.engine.unit_art_paths();
             if !unit_art.is_empty() {
                 rs.renderer.load_unit_art(dir, &unit_art);
                 game.animations
                     .set_run_durations(rs.renderer.unit_atlas.run_durations());
-                game.animations
-                    .set_fortify_durations(rs.renderer.unit_atlas.fortify_durations());
+                for anim_name in rs.renderer.unit_atlas.all_anim_names() {
+                    game.animations.set_anim_durations(
+                        &anim_name,
+                        rs.renderer.unit_atlas.anim_durations(&anim_name),
+                    );
+                }
             }
         }
 
@@ -858,7 +886,13 @@ impl ApplicationHandler for DesktopApp {
                                 && !g.auto_play
                         });
                         if should_move {
-                            let hovered = self.game_state.as_ref().unwrap().input.hovered_tile.unwrap();
+                            let hovered = self
+                                .game_state
+                                .as_ref()
+                                .unwrap()
+                                .input
+                                .hovered_tile
+                                .unwrap();
                             self.handle_right_click(hovered);
                             if let Some(game) = &mut self.game_state {
                                 game.input.goto_mode = false;
@@ -953,14 +987,11 @@ impl ApplicationHandler for DesktopApp {
 impl DesktopApp {
     /// Computes path preview as line segments between consecutive path tiles,
     /// plus the number of turns to reach the destination.
-    fn compute_path_preview(game: &mut GameState) -> (Vec<PathLineInstance>, Option<(TileCoord, i32)>) {
+    fn compute_path_preview(
+        game: &mut GameState,
+    ) -> (Vec<PathLineInstance>, Option<(TileCoord, i32)>) {
         // Only show path preview in goto mode or while right mouse button is held
-        if !game.input.goto_mode
-            && !game
-                .input
-                .mouse_buttons_held
-                .contains(&MouseButton::Right)
-        {
+        if !game.input.goto_mode && !game.input.mouse_buttons_held.contains(&MouseButton::Right) {
             return (Vec::new(), None);
         }
 
@@ -1078,7 +1109,13 @@ impl DesktopApp {
                     && g.input.hovered_tile.is_some()
             });
             if goto_commit {
-                let hovered = self.game_state.as_ref().unwrap().input.hovered_tile.unwrap();
+                let hovered = self
+                    .game_state
+                    .as_ref()
+                    .unwrap()
+                    .input
+                    .hovered_tile
+                    .unwrap();
                 self.handle_right_click(hovered);
                 if let Some(game) = &mut self.game_state {
                     game.input.goto_mode = false;
@@ -2287,8 +2324,7 @@ impl DesktopApp {
         let (unit_instances, unit_batches) =
             apply_wrap_unit_batched(&raw_units, &raw_batches, &wrap_offsets);
         let city_rect = rs.renderer.city_atlas.get_rect(0, 0); // ancient era town
-        let city_instances =
-            apply_wrap_city(&build_city_instances(view, city_rect), &wrap_offsets);
+        let city_instances = apply_wrap_city(&build_city_instances(view, city_rect), &wrap_offsets);
 
         let camera_uniform = game.camera.to_uniform();
         let turn = game.engine.current_turn();
@@ -2395,13 +2431,14 @@ impl DesktopApp {
             .collect();
 
         // Compute screen position for path turns label
-        let path_turns_screen: Option<(f32, f32, String)> = path_turns_info.map(|(coord, turns)| {
-            let lx = coord.x as f32 + 0.5;
-            let ly = coord.y as f32 + 0.5;
-            let display_y = camera::adjust_y_for_wrap(lx, ly, map_height_f, view.wrap_y);
-            let (ix, iy) = logical_to_iso(lx, display_y);
-            (ix, iy, turns.to_string())
-        });
+        let path_turns_screen: Option<(f32, f32, String)> =
+            path_turns_info.map(|(coord, turns)| {
+                let lx = coord.x as f32 + 0.5;
+                let ly = coord.y as f32 + 0.5;
+                let display_y = camera::adjust_y_for_wrap(lx, ly, map_height_f, view.wrap_y);
+                let (ix, iy) = logical_to_iso(lx, display_y);
+                (ix, iy, turns.to_string())
+            });
 
         let (layer_rects, layer_texts) = build_layer_visuals(&game.ui_layers);
 
@@ -2758,8 +2795,7 @@ impl DesktopApp {
         let (unit_instances, unit_batches) =
             apply_wrap_unit_batched(&raw_units, &raw_batches, &wrap_offsets);
         let city_rect = rs.renderer.city_atlas.get_rect(0, 0); // ancient era town
-        let city_instances =
-            apply_wrap_city(&build_city_instances(view, city_rect), &wrap_offsets);
+        let city_instances = apply_wrap_city(&build_city_instances(view, city_rect), &wrap_offsets);
 
         let camera_uniform = game.camera.to_uniform();
         let turn = game.engine.current_turn();
