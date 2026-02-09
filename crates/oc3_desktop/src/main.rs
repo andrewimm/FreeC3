@@ -40,7 +40,7 @@ use camera::{logical_to_iso, Camera, CameraUniform};
 use city_view::CityViewData;
 use colors::{improvement_tint, ownership_tint, player_color, road_tint, terrain_color};
 use input::InputState;
-use instances::{CityInstance, TileInstance, UIRectInstance, UnitInstance};
+use instances::{CityInstance, PathLineInstance, TileInstance, UIRectInstance, UnitInstance};
 use renderer::Renderer;
 use screen::UIScreen;
 use ui_layer::{build_layer_visuals, LayerEvent, PopupMenu, PopupMenuItem, RectElement, UILayer};
@@ -254,8 +254,6 @@ struct TileOverlays {
     selected_tile: Option<TileCoord>,
     /// Pulsing alpha for selection highlight (0.0 to 1.0 sine wave).
     selection_pulse: f32,
-    /// Path preview tiles with color: (coord, [r,g,b,a]).
-    path_tiles: Vec<(TileCoord, [f32; 4])>,
 }
 
 fn build_tile_instances(
@@ -323,16 +321,6 @@ fn build_tile_instances(
             let sel_color = [1.0, 0.95, 0.4];
             for i in 0..3 {
                 color[i] = color[i] * (1.0 - pulse * 0.4) + sel_color[i] * pulse * 0.4;
-            }
-        }
-
-        // Path preview highlight
-        for (path_coord, path_color) in &overlays.path_tiles {
-            if tile.coord == *path_coord {
-                let a = path_color[3];
-                for i in 0..3 {
-                    color[i] = color[i] * (1.0 - a) + path_color[i] * a;
-                }
             }
         }
 
@@ -534,6 +522,23 @@ fn apply_wrap_unit(instances: &[UnitInstance], offsets: &[f32]) -> Vec<UnitInsta
         for inst in instances {
             let mut copy = *inst;
             copy.position[0] += offset;
+            out.push(copy);
+        }
+    }
+    out
+}
+
+/// Duplicate path line instances at each wrap offset.
+fn apply_wrap_path_line(instances: &[PathLineInstance], offsets: &[f32]) -> Vec<PathLineInstance> {
+    if offsets.len() == 1 {
+        return instances.to_vec();
+    }
+    let mut out = Vec::with_capacity(instances.len() * offsets.len());
+    for offset in offsets {
+        for inst in instances {
+            let mut copy = *inst;
+            copy.start_pos[0] += offset;
+            copy.end_pos[0] += offset;
             out.push(copy);
         }
     }
@@ -754,81 +759,70 @@ impl ApplicationHandler for DesktopApp {
 }
 
 impl DesktopApp {
-    /// Computes path preview tile overlay colors.
-    /// Returns (coord, [r, g, b, a]) for each tile in the path.
-    fn compute_path_preview(game: &mut GameState) -> Vec<(TileCoord, [f32; 4])> {
+    /// Computes path preview as line segments between consecutive path tiles,
+    /// plus the number of turns to reach the destination.
+    fn compute_path_preview(game: &mut GameState) -> (Vec<PathLineInstance>, Option<(TileCoord, i32)>) {
         let unit_id = match game.input.selected_unit {
             Some(uid) => uid,
-            None => return Vec::new(),
+            None => return (Vec::new(), None),
         };
         let hovered = match game.input.hovered_tile {
             Some(t) => t,
-            None => return Vec::new(),
+            None => return (Vec::new(), None),
         };
 
-        // Get unit movement for reachability coloring
-        let unit_movement = {
-            if game.cached_view.is_none() {
-                game.cached_view = Some(game.get_view());
-            }
-            let view = game.cached_view.as_ref().unwrap();
-            view.known_units
-                .iter()
-                .find(|u| u.id == unit_id)
-                .map(|u| u.movement)
-                .unwrap_or(0)
-        };
-
-        if unit_movement <= 0 {
-            // Show path preview in orange even with 0 movement (destination queued for next turn)
-            let path_result = game
-                .engine
-                .query_path(game.viewing_player, unit_id, hovered);
-            return match path_result {
-                Some(path) => {
-                    let mut tiles = Vec::with_capacity(path.tiles.len());
-                    for i in 1..path.tiles.len() {
-                        tiles.push((path.tiles[i], [1.0, 0.7, 0.2, 0.25])); // all orange
-                    }
-                    tiles
-                }
-                None => Vec::new(),
-            };
+        // Get unit movement info for turns calculation
+        if game.cached_view.is_none() {
+            game.cached_view = Some(game.get_view());
         }
+        let view = game.cached_view.as_ref().unwrap();
+        let (movement, max_movement) = view
+            .known_units
+            .iter()
+            .find(|u| u.id == unit_id)
+            .map(|u| (u.movement, u.max_movement))
+            .unwrap_or((0, 1));
 
         let path_result = game
             .engine
             .query_path(game.viewing_player, unit_id, hovered);
 
         match path_result {
-            Some(path) => {
-                let mut tiles = Vec::with_capacity(path.tiles.len());
-                // Skip first tile (unit's current position)
-                for i in 1..path.tiles.len() {
-                    let cost = path.costs[i];
-                    let reachable_this_turn = cost <= unit_movement;
-                    let color = if reachable_this_turn {
-                        [0.3, 0.8, 1.0, 0.3] // light blue = reachable
-                    } else {
-                        [1.0, 0.7, 0.2, 0.25] // orange = beyond this turn
-                    };
-                    tiles.push((path.tiles[i], color));
+            Some(path) if path.tiles.len() >= 2 => {
+                let mut lines = Vec::with_capacity(path.tiles.len() - 1);
+                for i in 0..path.tiles.len() - 1 {
+                    let from = path.tiles[i];
+                    let to = path.tiles[i + 1];
+                    lines.push(PathLineInstance {
+                        start_pos: [from.x as f32, from.y as f32],
+                        end_pos: [to.x as f32, to.y as f32],
+                        color: [0.9, 0.05, 0.05, 1.0],
+                    });
                 }
-                // Mark the stop point (last reachable tile) with brighter highlight
-                if let Some(stop_idx) = (1..path.tiles.len())
-                    .rev()
-                    .find(|&i| path.costs[i] <= unit_movement)
-                {
-                    if let Some(entry) = tiles.iter_mut().find(|t| t.0 == path.tiles[stop_idx]) {
-                        entry.1 = [0.2, 1.0, 0.4, 0.45]; // bright green = stop point
+
+                // Simulate movement turn-by-turn to compute actual turns needed.
+                // Rule: a unit with any movement > 0 can always move one tile,
+                // even if the tile's cost exceeds remaining movement.
+                let turns = if max_movement <= 0 {
+                    0
+                } else {
+                    let mut t = 1;
+                    let mut remaining = movement;
+                    for i in 1..path.tiles.len() {
+                        let step_cost = path.costs[i] - path.costs[i - 1];
+                        if remaining <= 0 {
+                            t += 1;
+                            remaining = max_movement;
+                        }
+                        remaining = (remaining - step_cost).max(0);
                     }
-                }
-                tiles
+                    t
+                };
+
+                let dest = *path.tiles.last().unwrap();
+                (lines, Some((dest, turns)))
             }
-            None => {
-                // No path — mark hovered tile red
-                vec![(hovered, [1.0, 0.2, 0.2, 0.35])]
-            }
+            _ => (Vec::new(), None),
         }
     }
 
@@ -2041,10 +2035,10 @@ impl DesktopApp {
             game.cached_view = Some(game.get_view());
         }
 
-        let path_tiles = if !game.auto_play {
+        let (path_lines, path_turns_info) = if !game.auto_play {
             Self::compute_path_preview(game)
         } else {
-            Vec::new()
+            (Vec::new(), None)
         };
 
         let flash_tiles = game.animations.combat_flash_tiles();
@@ -2065,13 +2059,13 @@ impl DesktopApp {
             hovered_tile: game.input.hovered_tile,
             selected_tile,
             selection_pulse,
-            path_tiles,
         };
 
         let tile_instances = apply_wrap_tile(
             &build_tile_instances(view, &flash_tiles, &overlays, &rs.renderer.terrain_atlas),
             &wrap_offsets,
         );
+        let path_line_instances = apply_wrap_path_line(&path_lines, &wrap_offsets);
         let unit_instances =
             apply_wrap_unit(&build_unit_instances(view, &game.animations), &wrap_offsets);
         let city_instances = apply_wrap_city(&build_city_instances(view), &wrap_offsets);
@@ -2180,6 +2174,15 @@ impl DesktopApp {
             })
             .collect();
 
+        // Compute screen position for path turns label
+        let path_turns_screen: Option<(f32, f32, String)> = path_turns_info.map(|(coord, turns)| {
+            let lx = coord.x as f32 + 0.5;
+            let ly = coord.y as f32 + 0.5;
+            let display_y = camera::adjust_y_for_wrap(lx, ly, map_height_f, view.wrap_y);
+            let (ix, iy) = logical_to_iso(lx, display_y);
+            (ix, iy, turns.to_string())
+        });
+
         let (layer_rects, layer_texts) = build_layer_visuals(&game.ui_layers);
 
         rs.renderer.update_camera(&camera_uniform);
@@ -2191,6 +2194,7 @@ impl DesktopApp {
             .update(&rs.renderer.queue, Resolution { width, height });
 
         rs.renderer.upload_tiles(&tile_instances);
+        rs.renderer.upload_path_lines(&path_line_instances);
         rs.renderer.upload_units(&unit_instances);
         rs.renderer.upload_cities(&city_instances);
 
@@ -2376,6 +2380,44 @@ impl DesktopApp {
                 });
             }
 
+            // Path turns label on hovered destination tile
+            let mut turns_buffer: Option<TextBuffer> = None;
+            let mut turns_screen = (0.0f32, 0.0f32, 0.0f32);
+            if let Some((ix, iy, ref label)) = path_turns_screen {
+                let sx = (ix - camera_center_x) * camera_zoom + width_f / 2.0;
+                let sy = (iy - camera_center_y) * camera_zoom + height_f / 2.0;
+                let label_width = label.len() as f32 * 10.0 + 8.0;
+                let mut buf = TextBuffer::new(&mut ts.font_system, Metrics::new(16.0, 18.0));
+                buf.set_size(&mut ts.font_system, Some(label_width), Some(20.0));
+                buf.set_text(
+                    &mut ts.font_system,
+                    label,
+                    &Attrs::new().family(Family::Monospace),
+                    Shaping::Basic,
+                    None,
+                );
+                buf.shape_until_scroll(&mut ts.font_system, false);
+                turns_screen = (sx, sy, label_width);
+                turns_buffer = Some(buf);
+            }
+            if let Some(ref buf) = turns_buffer {
+                let (sx, sy, lw) = turns_screen;
+                all_text_areas.push(TextArea {
+                    buffer: buf,
+                    left: sx - lw / 2.0,
+                    top: sy - 9.0,
+                    scale: 1.0,
+                    bounds: TextBounds {
+                        left: 0,
+                        top: 0,
+                        right: width_f as i32,
+                        bottom: height_f as i32,
+                    },
+                    default_color: TextColor::rgb(255, 255, 255),
+                    custom_glyphs: &[],
+                });
+            }
+
             // Layer text elements
             let mut layer_buffers: Vec<TextBuffer> = Vec::new();
             for te in &layer_texts {
@@ -2481,7 +2523,6 @@ impl DesktopApp {
             hovered_tile: None,
             selected_tile: None,
             selection_pulse: 0.0,
-            path_tiles: Vec::new(),
         };
 
         let tile_instances = apply_wrap_tile(
@@ -2508,6 +2549,7 @@ impl DesktopApp {
             .update(&rs.renderer.queue, Resolution { width, height });
 
         rs.renderer.upload_tiles(&tile_instances);
+        rs.renderer.upload_path_lines(&[]);
         rs.renderer.upload_units(&unit_instances);
         rs.renderer.upload_cities(&city_instances);
         rs.renderer.upload_ui_rects(&[]);
@@ -2804,8 +2846,9 @@ impl DesktopApp {
         rs.renderer.update_minimap_camera(&city_camera);
         rs.renderer.upload_minimap_tiles(&tile_instances);
 
-        // Clear main tile/unit/city buffers
+        // Clear main tile/unit/city/path buffers
         rs.renderer.upload_tiles(&[]);
+        rs.renderer.upload_path_lines(&[]);
         rs.renderer.upload_units(&[]);
         rs.renderer.upload_cities(&[]);
 

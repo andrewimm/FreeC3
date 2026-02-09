@@ -282,7 +282,7 @@ impl Engine {
         };
 
         let unit_id_lua = unit_id_to_lua(unit_id);
-        self.find_unit_path(player, unit_id_lua, unit_type_id, from, destination)
+        self.find_unit_path(player, unit_id_lua, unit_type_id, from, destination, true)
     }
 
     /// Returns the list of available commands for the given player.

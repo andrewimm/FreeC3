@@ -405,6 +405,7 @@ fn test_move_to_unreachable_tile_blocked() {
         }
     }
     let uid = spawn_warrior(&engine, PlayerId(0), TileCoord { x: 5, y: 5 });
+    reveal_all(&engine, PlayerId(0));
 
     // Try to move to the tile inside the mountain pocket
     let result = engine.submit_command(
@@ -502,6 +503,7 @@ fn test_move_pathfinding_routes_around_mountains() {
         world.units.movement[idx] = 60;
         world.units.max_movement[idx] = 60;
     }
+    reveal_all(&engine, PlayerId(0));
 
     // Move to the other side of the wall
     let result = engine.submit_command(

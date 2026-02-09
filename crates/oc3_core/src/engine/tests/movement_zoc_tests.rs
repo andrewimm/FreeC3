@@ -64,6 +64,7 @@ fn test_multitile_road_chain_three_roads_for_one_movement() {
         }
     }
     let uid = spawn_warrior(&engine, PlayerId(0), TileCoord { x: 3, y: 3 });
+    reveal_all(&engine, PlayerId(0));
     // Default warrior: 3 internal movement (1 game point)
 
     let result = engine.submit_command(
@@ -295,8 +296,22 @@ fn test_enemy_spotted_interrupt_stops_movement() {
     let p0_unit = spawn_warrior(&engine, PlayerId(0), TileCoord { x: 0, y: 5 });
     let _p1_unit = spawn_warrior(&engine, PlayerId(1), TileCoord { x: 7, y: 5 });
 
-    // Initialize visibility for P0 (only sees tiles around (0,5))
-    engine.update_visibility(PlayerId(0));
+    // Reveal the mountain rows adjacent to the corridor (y=4, y=6) for
+    // all x values so the pathfinder knows only the corridor at y=5 is
+    // passable. Reveal corridor tiles only up to x=4 so the enemy at
+    // (7,5) remains undiscovered and can trigger an enemy-spotted interrupt.
+    {
+        let mut world = engine.world.borrow_mut();
+        // Reveal mountain rows y=4 and y=6 across full width
+        for x in 0..10u32 {
+            world.tiles.set_visibility(PlayerId(0), x, 4, crate::tile::Visibility::Visible);
+            world.tiles.set_visibility(PlayerId(0), x, 6, crate::tile::Visibility::Visible);
+        }
+        // Reveal corridor tiles (y=5) only near the start
+        for x in 0..5u32 {
+            world.tiles.set_visibility(PlayerId(0), x, 5, crate::tile::Visibility::Visible);
+        }
+    }
 
     // Give P0 unit lots of movement
     {
@@ -378,18 +393,8 @@ fn test_zoc_stops_unit_moving_through_enemy_zone() {
     // Enemy on mountain tile — units can exist on any terrain
     let _enemy = spawn_warrior(&engine, PlayerId(1), TileCoord { x: 4, y: 2 });
 
-    // Make P0 see the entire corridor + enemy tile (so enemy is already visible)
-    {
-        let mut world = engine.world.borrow_mut();
-        for x in 0..10 {
-            world
-                .tiles
-                .set_visibility(PlayerId(0), x, 3, crate::tile::Visibility::Visible);
-        }
-        world
-            .tiles
-            .set_visibility(PlayerId(0), 4, 2, crate::tile::Visibility::Visible);
-    }
+    // Reveal all tiles so pathfinder sees real terrain costs
+    reveal_all(&engine, PlayerId(0));
 
     {
         let mut world = engine.world.borrow_mut();
@@ -455,7 +460,7 @@ fn test_zoc_allows_entering_zoc_from_non_zoc() {
     let p0_unit = spawn_warrior(&engine, PlayerId(0), TileCoord { x: 0, y: 3 });
     let _enemy = spawn_warrior(&engine, PlayerId(1), TileCoord { x: 5, y: 3 });
 
-    engine.update_visibility(PlayerId(0));
+    reveal_all(&engine, PlayerId(0));
 
     {
         let mut world = engine.world.borrow_mut();
@@ -785,7 +790,7 @@ fn test_naval_unit_moves_on_ocean() {
     }
 
     let galley = spawn_unit_by_name(&engine, "galley", PlayerId(0), TileCoord { x: 0, y: 3 });
-    engine.update_visibility(PlayerId(0));
+    reveal_all(&engine, PlayerId(0));
 
     let result = engine.submit_command(
         PlayerId(0),
@@ -889,7 +894,7 @@ fn test_naval_unit_moves_on_coast() {
     }
 
     let galley = spawn_unit_by_name(&engine, "galley", PlayerId(0), TileCoord { x: 0, y: 3 });
-    engine.update_visibility(PlayerId(0));
+    reveal_all(&engine, PlayerId(0));
 
     let result = engine.submit_command(
         PlayerId(0),
@@ -933,7 +938,7 @@ fn test_scout_ignore_terrain_cost_forest() {
     }
 
     let scout = spawn_unit_by_name(&engine, "scout", PlayerId(0), TileCoord { x: 0, y: 3 });
-    engine.update_visibility(PlayerId(0));
+    reveal_all(&engine, PlayerId(0));
 
     // Scout has movement=2, so after ×3 scale = 6 internal movement points.
     // With ignore_terrain_cost, forests cost 3 each (not 6).

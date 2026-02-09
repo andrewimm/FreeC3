@@ -54,9 +54,10 @@ impl Engine {
             });
         }
 
-        // Build path using A* pathfinder
+        // Build path using A* pathfinder (fog_of_war=true: unseen tiles assumed passable,
+        // step-by-step execution uses real terrain and stops if blocked)
         let unit_id_lua = unit_id_to_lua(unit_id);
-        let path_result = self.find_unit_path(player, unit_id_lua, unit_type_id, from, destination);
+        let path_result = self.find_unit_path(player, unit_id_lua, unit_type_id, from, destination, true);
 
         let path = match path_result {
             Some(p) => p,
@@ -353,6 +354,8 @@ impl Engine {
 
     /// Finds a path for a unit from `from` to `goal` using A*.
     /// Uses the movement cost cache and Lua hook for costs.
+    /// When `fog_of_war` is true, unseen tiles are assumed to cost 1 movement point
+    /// instead of revealing the actual terrain to the pathfinder.
     pub(super) fn find_unit_path(
         &mut self,
         player: PlayerId,
@@ -360,6 +363,7 @@ impl Engine {
         unit_type_id: crate::types::UnitTypeId,
         from: crate::types::TileCoord,
         goal: crate::types::TileCoord,
+        fog_of_war: bool,
     ) -> Option<pathfinding::PathResult> {
         let (map_width, wrap_x, map_height, wrap_y, unit_category) = {
             let world = self.world.borrow();
@@ -383,6 +387,15 @@ impl Engine {
 
         let cost_fn =
             |edge_from: crate::types::TileCoord, edge_to: crate::types::TileCoord| -> i32 {
+                // Fog of war: unseen tiles assume default movement cost (1 move = 3 thirds)
+                if fog_of_war {
+                    let world = self.world.borrow();
+                    let vis = world.tiles.get_visibility(player, edge_to.x, edge_to.y);
+                    if vis == crate::tile::Visibility::Unseen {
+                        return 3;
+                    }
+                }
+
                 // Check cache for base terrain cost
                 let base_cost = if let Some(&cost) = cache.costs.get(&(unit_type_id, edge_to)) {
                     cost
@@ -504,7 +517,7 @@ impl Engine {
         }
 
         let unit_id_lua = unit_id_to_lua(unit_id);
-        let path_result = self.find_unit_path(player, unit_id_lua, unit_type_id, from, destination);
+        let path_result = self.find_unit_path(player, unit_id_lua, unit_type_id, from, destination, true);
 
         let path = match path_result {
             Some(p) => p,

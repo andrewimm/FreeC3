@@ -46,17 +46,39 @@ fn _test_config_no_mods() -> GameConfig {
 }
 
 fn spawn_warrior(engine: &Engine, owner: PlayerId, pos: TileCoord) -> GenId {
-    let mut world = engine.world.borrow_mut();
-    let wid = world.unit_types.get_by_name("warrior").unwrap().id;
-    let template = world.unit_types.get(wid).unwrap().clone();
-    world.units.spawn(wid, owner, pos, &template)
+    let id = {
+        let mut world = engine.world.borrow_mut();
+        let wid = world.unit_types.get_by_name("warrior").unwrap().id;
+        let template = world.unit_types.get(wid).unwrap().clone();
+        world.units.spawn(wid, owner, pos, &template)
+    };
+    engine.update_visibility(owner);
+    id
 }
 
 fn spawn_settler(engine: &Engine, owner: PlayerId, pos: TileCoord) -> GenId {
+    let id = {
+        let mut world = engine.world.borrow_mut();
+        let sid = world.unit_types.get_by_name("settler").unwrap().id;
+        let template = world.unit_types.get(sid).unwrap().clone();
+        world.units.spawn(sid, owner, pos, &template)
+    };
+    engine.update_visibility(owner);
+    id
+}
+
+/// Helper: makes all tiles Visible for a player (so pathfinding sees real terrain).
+fn reveal_all(engine: &Engine, player: PlayerId) {
     let mut world = engine.world.borrow_mut();
-    let sid = world.unit_types.get_by_name("settler").unwrap().id;
-    let template = world.unit_types.get(sid).unwrap().clone();
-    world.units.spawn(sid, owner, pos, &template)
+    let w = world.tiles.width;
+    let h = world.tiles.height;
+    for y in 0..h {
+        for x in 0..w {
+            world
+                .tiles
+                .set_visibility(player, x, y, crate::tile::Visibility::Visible);
+        }
+    }
 }
 
 /// Helper: founds a city and returns the city_id.

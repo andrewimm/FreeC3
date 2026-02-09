@@ -85,6 +85,32 @@ impl CityInstance {
     }
 }
 
+/// GPU instance data for path line segments. Must match path_line.wgsl PathLineInstance.
+/// Each instance is a thick line segment between two tile midpoints.
+#[repr(C)]
+#[derive(Debug, Copy, Clone, bytemuck::Pod, bytemuck::Zeroable)]
+pub struct PathLineInstance {
+    pub start_pos: [f32; 2], // logical tile coords of start tile
+    pub end_pos: [f32; 2],   // logical tile coords of end tile
+    pub color: [f32; 4],     // RGBA
+}
+
+impl PathLineInstance {
+    pub const ATTRIBS: [wgpu::VertexAttribute; 3] = wgpu::vertex_attr_array![
+        0 => Float32x2,  // start_pos
+        1 => Float32x2,  // end_pos
+        2 => Float32x4,  // color
+    ];
+
+    pub fn desc() -> wgpu::VertexBufferLayout<'static> {
+        wgpu::VertexBufferLayout {
+            array_stride: std::mem::size_of::<PathLineInstance>() as wgpu::BufferAddress,
+            step_mode: wgpu::VertexStepMode::Instance,
+            attributes: &Self::ATTRIBS,
+        }
+    }
+}
+
 /// GPU instance data for screen-space UI rectangles. Must match ui_rect.wgsl UIRectInstance.
 #[repr(C)]
 #[derive(Debug, Copy, Clone, bytemuck::Pod, bytemuck::Zeroable)]
