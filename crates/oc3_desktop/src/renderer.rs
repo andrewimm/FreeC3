@@ -653,7 +653,7 @@ impl Renderer {
         let mut instances: Vec<UITexturedRectInstance> = Vec::new();
         let mut batches: Vec<(u32, u32, u32)> = Vec::new(); // (atlas_idx, start, count)
 
-        let scale = 2.0;
+        let scale = 1.0;
         if self.box_left_atlas.is_some() {
             let w = self.box_left_size[0] * scale;
             let h = self.box_left_size[1] * scale;

@@ -2432,12 +2432,10 @@ impl DesktopApp {
         let camera_center_x = game.camera.center_x;
         let camera_center_y = game.camera.center_y;
         let camera_zoom = game.camera.zoom;
-        let gold = view.gold;
         let map_width_f = view.map_width as f32;
         let map_height_f = view.map_height as f32;
 
         // Build action hints and action boxes for selected unit from available commands
-        let mut action_hints = String::new();
         let ui_atlas_w = rs.renderer.ui_atlas.width;
         let ui_atlas_h = rs.renderer.ui_atlas.height;
         let ui_layer_h = rs.renderer.ui_atlas_layer_height;
@@ -2473,9 +2471,6 @@ impl DesktopApp {
                             icon_atlas_pos,
                             ..
                         } if *unit_id == uid => {
-                            if let Some(key) = hotkey {
-                                action_hints.push_str(&format!(" {}={}", key.to_uppercase(), name));
-                            }
                             let (col, row) = icon_atlas_pos.unwrap_or((7, 4));
                             game.action_boxes.push((
                                 build_action_uibox(
@@ -2535,7 +2530,7 @@ impl DesktopApp {
         {
             let vw = rs.renderer.config.width as f32;
             let vh = rs.renderer.config.height as f32;
-            let btn_size = 64.0;
+            let btn_size = 32.0;
             let gap = 4.0;
             let total_w = game.action_boxes.len() as f32 * (btn_size + gap) - gap;
             let start_x = (vw - total_w) / 2.0;
@@ -2547,7 +2542,7 @@ impl DesktopApp {
         }
 
         // Right box: top text (unit info) — 3 lines
-        let right_box_unit_lines: Vec<String> = game
+        let mut right_box_unit_lines: Vec<String> = game
             .input
             .selected_unit
             .and_then(|uid| {
@@ -2560,6 +2555,7 @@ impl DesktopApp {
                     .unwrap_or_default();
                 Some(vec![
                     u.unit_type_name.clone(),
+                    "Regular".to_string(),
                     format!(
                         "{}.{}.{}/{}",
                         u.attack,
@@ -2573,10 +2569,7 @@ impl DesktopApp {
             .unwrap_or_default();
 
         // Right box: bottom text (civ, gold, research) — 3 lines
-        let civ_name = view
-            .civ_name
-            .as_deref()
-            .unwrap_or("Unknown");
+        let civ_name = view.civ_name.as_deref().unwrap_or("Unknown");
         let gold_delta = view.gold_per_turn;
         let gold_delta_str = if gold_delta >= 0 {
             format!("+{}", gold_delta)
@@ -2596,8 +2589,6 @@ impl DesktopApp {
             research_line,
         ];
         let auto_play = game.auto_play;
-        let science_per_turn = view.science_per_turn;
-        let researching = view.researching.clone();
 
         let can_end_turn = if auto_play {
             false
@@ -2613,6 +2604,9 @@ impl DesktopApp {
             let needs_research = view.researching.is_none() && !view.own_cities.is_empty();
             !has_unhandled && !has_idle_city && !needs_research
         };
+        if can_end_turn && right_box_unit_lines.is_empty() {
+            right_box_unit_lines.push("ENTER for next turn".to_string());
+        }
 
         let city_info: Vec<(f32, f32, &str, i32)> = view
             .own_cities
@@ -2687,7 +2681,7 @@ impl DesktopApp {
         let minimap_w = 200.0f32;
         let minimap_h = 125.0f32;
         let minimap_margin = 10.0;
-        let minimap_x = rs.renderer.config.width as f32 - minimap_w - minimap_margin;
+        let minimap_x = minimap_margin;
         let minimap_y = rs.renderer.config.height as f32 - minimap_h - minimap_margin;
         let minimap_rect = [minimap_x, minimap_y, minimap_w, minimap_h];
 
@@ -2709,26 +2703,13 @@ impl DesktopApp {
 
         let width_f = width as f32;
         let height_f = height as f32;
-
-        let research_info = match &researching {
-            Some(tech_id) => format!(" | Res: {} [{}/t]", tech_id, science_per_turn),
-            None => String::new(),
-        };
-
         let hud_text = if game_over {
             let w = winner.map(|p| p.0).unwrap_or(0);
             format!("GAME OVER — Player {} wins!", w)
         } else if auto_play {
-            format!(
-                "Turn {} — Player {} | Gold: {}{research_info} | Space=Pause  WASD=Pan  +/-=Zoom",
-                turn, viewing_player.0, gold
-            )
+            format!("Turn {} — Player {}", turn, viewing_player.0)
         } else {
-            let end_hint = if can_end_turn { " Enter=End" } else { "" };
-            format!(
-                "Turn {} | Gold: {}{research_info} | LClick=Select RClick=Move/Attack{end_hint} Space=Skip F=Fortify{action_hints}",
-                turn, gold
-            )
+            format!("Turn {}", turn)
         };
 
         {
@@ -2750,13 +2731,13 @@ impl DesktopApp {
             hud_buffer.shape_until_scroll(&mut ts.font_system, false);
 
             // Right box text buffers
-            let box_right_w = rs.renderer.box_right_size[0] * 2.0;
-            let box_right_h = rs.renderer.box_right_size[1] * 2.0;
+            let box_right_w = rs.renderer.box_right_size[0];
+            let box_right_h = rs.renderer.box_right_size[1];
             let box_right_x = width_f - box_right_w;
             let box_right_y = height_f - box_right_h;
-            let box_text_w = box_right_w - 20.0; // padding
-            let box_font_size = 16.0;
-            let box_line_height = 20.0;
+            let box_text_w = box_right_w - 60.0; // padding
+            let box_font_size = 12.0;
+            let box_line_height = 14.0;
 
             // Top-right: unit info (right-aligned)
             let mut rb_top_bufs: Vec<TextBuffer> = Vec::new();
@@ -2807,29 +2788,27 @@ impl DesktopApp {
                 rb_bot_bufs.push(buf);
             }
 
-            let mut all_text_areas = vec![
-                TextArea {
-                    buffer: &hud_buffer,
-                    left: 10.0,
-                    top: 5.0,
-                    scale: 1.0,
-                    bounds: TextBounds {
-                        left: 0,
-                        top: 0,
-                        right: width_f as i32,
-                        bottom: height_f as i32,
-                    },
-                    default_color: TextColor::rgb(240, 240, 240),
-                    custom_glyphs: &[],
+            let mut all_text_areas = vec![TextArea {
+                buffer: &hud_buffer,
+                left: 10.0,
+                top: 5.0,
+                scale: 1.0,
+                bounds: TextBounds {
+                    left: 0,
+                    top: 0,
+                    right: width_f as i32,
+                    bottom: height_f as i32,
                 },
-            ];
+                default_color: TextColor::rgb(240, 240, 240),
+                custom_glyphs: &[],
+            }];
 
             // Right box: top text (unit info, right-aligned, top-right of box)
             for (i, buf) in rb_top_bufs.iter().enumerate() {
                 all_text_areas.push(TextArea {
                     buffer: buf,
-                    left: box_right_x + 10.0,
-                    top: box_right_y + 10.0 + i as f32 * box_line_height,
+                    left: box_right_x + 30.0,
+                    top: box_right_y + 20.0 + i as f32 * box_line_height,
                     scale: 1.0,
                     bounds: TextBounds {
                         left: 0,
@@ -2845,11 +2824,11 @@ impl DesktopApp {
             // Right box: bottom text (civ/gold/research, center-aligned, bottom of box)
             let bot_count = rb_bot_bufs.len();
             let bot_block_h = bot_count as f32 * box_line_height;
-            let bot_start_y = box_right_y + box_right_h - bot_block_h - 10.0;
+            let bot_start_y = box_right_y + box_right_h - bot_block_h - 14.0;
             for (i, buf) in rb_bot_bufs.iter().enumerate() {
                 all_text_areas.push(TextArea {
                     buffer: buf,
-                    left: box_right_x + 10.0,
+                    left: box_right_x + 30.0,
                     top: bot_start_y + i as f32 * box_line_height,
                     scale: 1.0,
                     bounds: TextBounds {
@@ -3812,8 +3791,8 @@ fn build_action_uibox(x: f32, y: f32, uvs: [[f32; 4]; 3]) -> UIBox {
     UIBox {
         x,
         y,
-        width: 64.0,
-        height: 64.0,
+        width: 32.0,
+        height: 32.0,
         default_image: BoxImage::Atlas {
             u: uvs[0][0],
             v: uvs[0][1],
