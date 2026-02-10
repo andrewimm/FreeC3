@@ -881,7 +881,31 @@ impl Renderer {
                 }
             }
 
-            // Pass 3.5: Minimap
+            // Pass 3.5: UI rectangles (screen-space, alpha-blended)
+            if let Some(ref buf) = self.ui_rect_buffer {
+                render_pass.set_pipeline(&self.ui_rect_pipeline);
+                render_pass.set_vertex_buffer(0, buf.slice(..));
+                render_pass.draw(0..6, 0..self.ui_rect_count);
+            }
+
+            // Pass 3.6: UI chrome boxes (box left, box right — each with own atlas)
+            if let Some(ref buf) = self.ui_chrome_buffer {
+                render_pass.set_pipeline(&self.ui_textured_rect_pipeline);
+                render_pass.set_vertex_buffer(0, buf.slice(..));
+                for &(atlas_idx, start, count) in &self.ui_chrome_batches {
+                    let bg = match atlas_idx {
+                        0 => self.box_left_atlas.as_ref().map(|a| &a.bind_group),
+                        1 => self.box_right_atlas.as_ref().map(|a| &a.bind_group),
+                        _ => None,
+                    };
+                    if let Some(bg) = bg {
+                        render_pass.set_bind_group(0, bg, &[]);
+                        render_pass.draw(0..6, start..start + count);
+                    }
+                }
+            }
+
+            // Pass 3.7: Minimap (renders on top of left chrome box)
             if let (Some(ref buf), Some(rect)) = (&self.minimap_tile_buffer, minimap_rect) {
                 render_pass.set_viewport(rect[0], rect[1], rect[2], rect[3], 0.0, 1.0);
                 render_pass.set_pipeline(&self.tile_pipeline);
@@ -900,30 +924,6 @@ impl Renderer {
                 );
                 // Reset camera bind group for text
                 render_pass.set_bind_group(0, &self.camera_bind_group, &[]);
-            }
-
-            // Pass 3.7: UI rectangles (screen-space, alpha-blended)
-            if let Some(ref buf) = self.ui_rect_buffer {
-                render_pass.set_pipeline(&self.ui_rect_pipeline);
-                render_pass.set_vertex_buffer(0, buf.slice(..));
-                render_pass.draw(0..6, 0..self.ui_rect_count);
-            }
-
-            // Pass 3.75: UI chrome boxes (box left, box right — each with own atlas)
-            if let Some(ref buf) = self.ui_chrome_buffer {
-                render_pass.set_pipeline(&self.ui_textured_rect_pipeline);
-                render_pass.set_vertex_buffer(0, buf.slice(..));
-                for &(atlas_idx, start, count) in &self.ui_chrome_batches {
-                    let bg = match atlas_idx {
-                        0 => self.box_left_atlas.as_ref().map(|a| &a.bind_group),
-                        1 => self.box_right_atlas.as_ref().map(|a| &a.bind_group),
-                        _ => None,
-                    };
-                    if let Some(bg) = bg {
-                        render_pass.set_bind_group(0, bg, &[]);
-                        render_pass.draw(0..6, start..start + count);
-                    }
-                }
             }
 
             // Pass 3.8: UI textured rectangles (screen-space, atlas-sampled)
