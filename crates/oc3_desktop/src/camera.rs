@@ -99,7 +99,8 @@ impl Camera {
             wrap_x,
             wrap_y,
         );
-        let zoom = min_zoom;
+        // Fixed zoom: 64 px per iso unit = 1:1 pixel mapping for 128×64 terrain tiles.
+        let zoom = min_zoom.max(64.0);
 
         // Center on the logical map center, using display Y for wrap_y
         let center_lx = map_width / 2.0;
@@ -147,20 +148,6 @@ impl Camera {
         self.constrain_position();
     }
 
-    /// Zoom by a factor, keeping the given screen point fixed.
-    pub fn zoom_by(&mut self, factor: f32, _focus_x: f32, _focus_y: f32) {
-        let min_zoom = Self::compute_min_zoom(
-            self.map_width,
-            self.map_height,
-            self.viewport_width,
-            self.viewport_height,
-            self.wrap_x,
-            self.wrap_y,
-        );
-        let new_zoom = (self.zoom * factor).clamp(min_zoom, 120.0);
-        self.zoom = new_zoom;
-        self.constrain_position();
-    }
 
     /// Update viewport dimensions (e.g., on window resize).
     pub fn set_viewport(&mut self, width: f32, height: f32) {
@@ -450,19 +437,10 @@ mod tests {
     }
 
     #[test]
-    fn test_camera_zoom_min_enforced() {
-        let mut cam = Camera::new(40.0, 25.0, 800.0, 600.0, false, false);
-        cam.zoom_by(0.01, 400.0, 300.0);
-        let min_zoom = Camera::compute_min_zoom(40.0, 25.0, 800.0, 600.0, false, false);
-        assert!(cam.zoom >= min_zoom - 0.01);
-    }
-
-    #[test]
-    fn test_camera_zoom() {
-        let mut cam = Camera::new(40.0, 25.0, 800.0, 600.0, false, false);
-        let orig_zoom = cam.zoom;
-        cam.zoom_by(2.0, 400.0, 300.0);
-        assert!((cam.zoom - orig_zoom * 2.0).abs() < 0.01);
+    fn test_camera_fixed_zoom() {
+        let cam = Camera::new(40.0, 25.0, 800.0, 600.0, false, false);
+        // Zoom should be fixed at 64.0 (1:1 pixel mapping for 128x64 terrain tiles)
+        assert!((cam.zoom - 64.0).abs() < 0.01);
     }
 
     #[test]

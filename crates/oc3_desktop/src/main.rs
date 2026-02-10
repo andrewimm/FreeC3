@@ -970,34 +970,7 @@ impl ApplicationHandler for DesktopApp {
                         if let Some(top) = game.ui_layers.last_mut() {
                             top.handle_scroll(scroll_delta);
                         }
-                        return;
                     }
-                    // Only zoom in overworld
-                    if !matches!(game.active_screen, UIScreen::Overworld) {
-                        return;
-                    }
-                    let (sx, sy) = game.input.mouse_screen_pos;
-                    let factor = match delta {
-                        winit::event::MouseScrollDelta::LineDelta(_, y) => {
-                            if y > 0.0 {
-                                1.15
-                            } else {
-                                0.87
-                            }
-                        }
-                        winit::event::MouseScrollDelta::PixelDelta(pos) => {
-                            if pos.y > 0.0 {
-                                1.05
-                            } else {
-                                0.95
-                            }
-                        }
-                    };
-                    let (wx_before, wy_before) = game.camera.screen_to_world(sx, sy);
-                    game.camera.zoom_by(factor, 0.0, 0.0);
-                    let (wx_after, wy_after) = game.camera.screen_to_world(sx, sy);
-                    game.camera.center_x += wx_before - wx_after;
-                    game.camera.center_y += wy_before - wy_after;
                 }
             }
             WindowEvent::RedrawRequested => {
@@ -1700,16 +1673,6 @@ impl DesktopApp {
             | KeyCode::KeyY
             | KeyCode::KeyZ) => {
                 self.handle_action_hotkey(key);
-            }
-            KeyCode::Equal | KeyCode::NumpadAdd => {
-                if let Some(game) = &mut self.game_state {
-                    game.camera.zoom_by(1.2, 0.0, 0.0);
-                }
-            }
-            KeyCode::Minus | KeyCode::NumpadSubtract => {
-                if let Some(game) = &mut self.game_state {
-                    game.camera.zoom_by(0.8, 0.0, 0.0);
-                }
             }
             _ => {}
         }
