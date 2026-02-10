@@ -7,7 +7,7 @@ use crate::building::BuildingRegistry;
 use crate::city::CityStore;
 use crate::civilization::CivRegistry;
 use crate::id::{CityId, UnitId};
-use crate::protocol::{CitySnapshot, Event, PlayerView, TileSnapshot, UnitSnapshot};
+use crate::protocol::{CitySnapshot, Event, FringeTile, PlayerView, TileSnapshot, UnitSnapshot};
 use crate::tech::TechRegistry;
 use crate::tile::{Terrain, TileStore, Visibility};
 use crate::types::PlayerId;
@@ -116,6 +116,24 @@ impl World {
                 owner: self.tiles.owner[i],
                 visibility: vis,
             });
+        }
+
+        // Collect fringe tiles: unseen neighbors of discovered tiles (terrain only)
+        let mut fringe_tiles = Vec::new();
+        {
+            let mut fringe_seen = std::collections::HashSet::new();
+            for snap in &visible_tiles {
+                for nbr in self.tiles.neighbors(snap.coord.x, snap.coord.y) {
+                    let vis = self.tiles.get_visibility(player, nbr.x, nbr.y);
+                    if vis == Visibility::Unseen && fringe_seen.insert((nbr.x, nbr.y)) {
+                        let idx = self.tiles.idx(nbr.x, nbr.y);
+                        fringe_tiles.push(FringeTile {
+                            coord: nbr,
+                            terrain: self.tiles.terrain[idx],
+                        });
+                    }
+                }
+            }
         }
 
         // Collect units on Visible tiles
@@ -314,6 +332,7 @@ impl World {
             wrap_x: self.tiles.wrap_x,
             wrap_y: self.tiles.wrap_y,
             visible_tiles,
+            fringe_tiles,
             known_units,
             own_cities,
             known_cities,
@@ -340,6 +359,7 @@ impl World {
             });
         }
         view.visible_tiles = all_tiles;
+        view.fringe_tiles = Vec::new(); // No fringe when all tiles visible
 
         // Include all units
         let mut all_units = Vec::new();

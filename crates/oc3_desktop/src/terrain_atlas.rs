@@ -64,6 +64,7 @@ pub struct TerrainAtlas {
     pub bind_group: wgpu::BindGroup,
     files: Vec<LoadedFile>,
     hill: Option<OverlayFile>,
+    fog: Option<OverlayFile>,
     atlas_w: u32,
     atlas_h: u32,
 }
@@ -78,6 +79,7 @@ impl TerrainAtlas {
             bind_group,
             files: Vec::new(),
             hill: None,
+            fog: None,
             atlas_w: 1,
             atlas_h: 1,
         }
@@ -155,6 +157,27 @@ impl TerrainAtlas {
             }
         }
 
+        // Load fog of war overlay (FogOfWar.pcx) — 9×9 grid
+        let mut fog_raw: Option<RawOverlay> = None;
+        let fog_path = terrain_art_dir.join("FogOfWar.pcx");
+        match std::fs::read(&fog_path) {
+            Ok(file_data) => match oc3_pcx::read_pcx(&file_data) {
+                Ok(image) => {
+                    fog_raw = Some(RawOverlay {
+                        width: image.width as u32,
+                        height: image.height as u32,
+                        data: image.data,
+                    });
+                }
+                Err(e) => {
+                    log::warn!("Failed to decode FogOfWar.pcx: {}", e);
+                }
+            },
+            Err(e) => {
+                log::warn!("Failed to read FogOfWar.pcx: {}", e);
+            }
+        }
+
         // All PCX files should have the same width; use the first as canonical
         let atlas_w = raw_files[0].width;
         let mut atlas_h: u32 = 0;
@@ -181,6 +204,18 @@ impl TerrainAtlas {
                 y_offset: atlas_h,
             };
             atlas_h += h.height;
+            ov
+        });
+
+        // Add fog overlay to atlas height
+        let fog = fog_raw.as_ref().map(|f| {
+            let ov = OverlayFile {
+                tile_w: f.width / 9,
+                tile_h: f.height / 9,
+                grid_cols: 9,
+                y_offset: atlas_h,
+            };
+            atlas_h += f.height;
             ov
         });
 
@@ -213,6 +248,21 @@ impl TerrainAtlas {
                     atlas_data[dst_start..dst_end].copy_from_slice(&h.data[src_start..src_end]);
                 }
             }
+            y_cursor += h.height;
+        }
+
+        // Append fog overlay image
+        if let Some(f) = &fog_raw {
+            let copy_w = f.width.min(atlas_w);
+            for row in 0..f.height {
+                let src_start = (row * f.width * 4) as usize;
+                let src_end = src_start + (copy_w * 4) as usize;
+                let dst_start = ((y_cursor + row) * atlas_w * 4) as usize;
+                let dst_end = dst_start + (copy_w * 4) as usize;
+                if src_end <= f.data.len() && dst_end <= atlas_data.len() {
+                    atlas_data[dst_start..dst_end].copy_from_slice(&f.data[src_start..src_end]);
+                }
+            }
         }
 
         log::info!(
@@ -220,7 +270,7 @@ impl TerrainAtlas {
             atlas_w,
             atlas_h,
             files.len(),
-            if hill.is_some() { 1 } else { 0 },
+            u32::from(hill.is_some()) + u32::from(fog.is_some()),
         );
 
         let (bind_group_layout, bind_group) =
@@ -231,6 +281,7 @@ impl TerrainAtlas {
             bind_group,
             files,
             hill,
+            fog,
             atlas_w,
             atlas_h,
         }
@@ -346,6 +397,32 @@ impl TerrainAtlas {
             px_y as f32 / self.atlas_h as f32,
             hill.tile_w as f32 / self.atlas_w as f32,
             hill.tile_h as f32 / self.atlas_h as f32,
+        ]
+    }
+
+    /// Returns atlas UV rect for a fog-of-war overlay tile.
+    ///
+    /// `vis` = [N, W, E, S] where 0=Unseen, 1=Revealed, 2=Visible.
+    /// Index formula: `n + w*3 + e*9 + s*27` (same 3^4 encoding as terrain).
+    /// The FogOfWar.pcx is a 9×9 grid of 81 transition tiles.
+    pub fn get_fog_rect(&self, vis: [u32; 4]) -> [f32; 4] {
+        let fog = match &self.fog {
+            Some(f) => f,
+            None => return [0.0; 4],
+        };
+
+        let index = vis[0] + vis[1] * 3 + vis[2] * 9 + vis[3] * 27;
+        let col = index % fog.grid_cols;
+        let row = index / fog.grid_cols;
+
+        let px_x = col * fog.tile_w;
+        let px_y = fog.y_offset + row * fog.tile_h;
+
+        [
+            px_x as f32 / self.atlas_w as f32,
+            px_y as f32 / self.atlas_h as f32,
+            fog.tile_w as f32 / self.atlas_w as f32,
+            fog.tile_h as f32 / self.atlas_h as f32,
         ]
     }
 }

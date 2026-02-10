@@ -315,12 +315,23 @@ fn build_tile_instances(
 ) -> Vec<TileInstance> {
     let mut instances = Vec::with_capacity(view.visible_tiles.len());
 
-    // Build terrain lookup for neighbor queries
+    // Build terrain and visibility lookups for neighbor queries
     let terrain_map: HashMap<(u32, u32), Terrain> = view
         .visible_tiles
         .iter()
         .map(|t| ((t.coord.x, t.coord.y), t.terrain))
         .collect();
+
+    let mut vis_map: HashMap<(u32, u32), Visibility> = view
+        .visible_tiles
+        .iter()
+        .map(|t| ((t.coord.x, t.coord.y), t.visibility))
+        .collect();
+    // Treat fringe tiles as Visible for fog junction computation so the
+    // fog transition renders on the fringe rather than on discovered tiles.
+    for fringe in &view.fringe_tiles {
+        vis_map.insert((fringe.coord.x, fringe.coord.y), Visibility::Visible);
+    }
 
     let neighbor_terrain = |coord: TileCoord, dx: i32, dy: i32, fallback: Terrain| -> Terrain {
         let nx = (coord.x as i32 + dx).rem_euclid(view.map_width as i32) as u32;
@@ -333,6 +344,22 @@ fn build_tile_instances(
             ny as u32
         };
         terrain_map.get(&(nx, ny)).copied().unwrap_or(fallback)
+    };
+
+    let neighbor_vis = |x: i32, y: i32| -> u32 {
+        let nx = x.rem_euclid(view.map_width as i32) as u32;
+        let ny = if view.wrap_y {
+            y.rem_euclid(view.map_height as i32) as u32
+        } else if y < 0 || y >= view.map_height as i32 {
+            return 0; // Unseen
+        } else {
+            y as u32
+        };
+        match vis_map.get(&(nx, ny)) {
+            Some(Visibility::Visible) => 2,
+            Some(Visibility::Revealed) => 1,
+            _ => 0, // Unseen or missing
+        }
     };
 
     for tile in &view.visible_tiles {
@@ -374,12 +401,6 @@ fn build_tile_instances(
                 color[i] = color[i] * (1.0 - pulse * 0.4) + sel_color[i] * pulse * 0.4;
             }
         }
-
-        let visibility = match tile.visibility {
-            Visibility::Unseen => 0.0,
-            Visibility::Revealed => 1.0,
-            Visibility::Visible => 2.0,
-        };
 
         let border_mask = compute_border_mask(
             tile,
@@ -425,14 +446,82 @@ fn build_tile_instances(
             (base, [0.0; 4])
         };
 
+        // Fog junction: same layout as terrain — N=tile, W=south, E=east, S=SE
+        let x = tile.coord.x as i32;
+        let y = tile.coord.y as i32;
+        let fog_rect = terrain_atlas.get_fog_rect([
+            neighbor_vis(x, y),
+            neighbor_vis(x, y + 1),
+            neighbor_vis(x + 1, y),
+            neighbor_vis(x + 1, y + 1),
+        ]);
+
         instances.push(TileInstance {
             position: [tile.coord.x as f32, tile.coord.y as f32],
             color,
-            visibility,
             border_color,
             border_mask: border_mask as f32,
             atlas_rect,
             overlay_rect,
+            fog_rect,
+        });
+    }
+
+    // Fringe tiles: undiscovered neighbors of discovered tiles, rendered with real
+    // terrain so the fog transition shows slivers of content underneath.
+    for fringe in &view.fringe_tiles {
+        let fringe_color = terrain_color(fringe.terrain);
+
+        // Junction-based terrain: use fringe terrain for self, look up neighbors from
+        // terrain_map (discovered tiles) or fall back to fringe terrain.
+        let fringe_neighbor = |dx: i32, dy: i32| -> Terrain {
+            let nx = (fringe.coord.x as i32 + dx).rem_euclid(view.map_width as i32) as u32;
+            let ny_raw = fringe.coord.y as i32 + dy;
+            let ny = if view.wrap_y {
+                ny_raw.rem_euclid(view.map_height as i32) as u32
+            } else if ny_raw < 0 || ny_raw >= view.map_height as i32 {
+                return fringe.terrain;
+            } else {
+                ny_raw as u32
+            };
+            terrain_map
+                .get(&(nx, ny))
+                .copied()
+                .unwrap_or(fringe.terrain)
+        };
+
+        let hill_to_grass = |t: Terrain| -> Terrain {
+            if t == Terrain::Hill {
+                Terrain::Grassland
+            } else {
+                t
+            }
+        };
+        let jn = hill_to_grass(fringe.terrain);
+        let jw = hill_to_grass(fringe_neighbor(0, 1));
+        let je = hill_to_grass(fringe_neighbor(1, 0));
+        let js = hill_to_grass(fringe_neighbor(1, 1));
+        let atlas_rect = terrain_atlas.get_junction_rect([jn, jw, je, js]);
+
+        // Fog junction: fringe tiles are in vis_map as Visible, so neighbors
+        // that are truly unseen (beyond fringe) will produce the transition.
+        let x = fringe.coord.x as i32;
+        let y = fringe.coord.y as i32;
+        let fog_rect = terrain_atlas.get_fog_rect([
+            neighbor_vis(x, y),
+            neighbor_vis(x, y + 1),
+            neighbor_vis(x + 1, y),
+            neighbor_vis(x + 1, y + 1),
+        ]);
+
+        instances.push(TileInstance {
+            position: [fringe.coord.x as f32, fringe.coord.y as f32],
+            color: fringe_color,
+            border_color: [0.0; 3],
+            border_mask: 0.0,
+            atlas_rect,
+            overlay_rect: [0.0; 4],
+            fog_rect,
         });
     }
 
@@ -2660,9 +2749,10 @@ impl DesktopApp {
 
             let nine_slice_id = rs.renderer.dialog_nine_slice_id;
             let nine_slice_tile = nine_slice_id.and_then(|id| {
-                rs.renderer.nine_slice_registry.get(id).map(|img| {
-                    (img.sizes[1], img.sizes[4])
-                })
+                rs.renderer
+                    .nine_slice_registry
+                    .get(id)
+                    .map(|img| (img.sizes[1], img.sizes[4]))
             });
 
             // Compute advisor UV rect if the atlas is loaded
@@ -3454,11 +3544,11 @@ impl DesktopApp {
             tile_instances.push(TileInstance {
                 position: [ts.coord.x as f32, ts.coord.y as f32],
                 color,
-                visibility: 2.0,
                 border_color: [0.0; 3],
                 border_mask: 0.0,
                 atlas_rect: [0.0; 4],
                 overlay_rect: [0.0; 4],
+                fog_rect: [0.0; 4],
             });
         }
 
@@ -3829,23 +3919,11 @@ fn build_minimap_tiles(view: &PlayerView) -> Vec<TileInstance> {
     }
 
     for tile in &view.visible_tiles {
-        let mut color = match tile.visibility {
-            Visibility::Unseen => [0.05, 0.05, 0.08],
-            Visibility::Revealed => {
-                let mut c = terrain_color(tile.terrain);
-                for v in &mut c {
-                    *v *= 0.4;
-                }
-                c
-            }
-            Visibility::Visible => terrain_color(tile.terrain),
-        };
+        let mut color = terrain_color(tile.terrain);
 
         // Ownership tint
         if let Some(owner) = tile.owner {
-            if tile.visibility != Visibility::Unseen {
-                color = ownership_tint(color, owner);
-            }
+            color = ownership_tint(color, owner);
         }
 
         // City dot: override with bright player color
@@ -3863,11 +3941,11 @@ fn build_minimap_tiles(view: &PlayerView) -> Vec<TileInstance> {
         instances.push(TileInstance {
             position: [tile.coord.x as f32, tile.coord.y as f32],
             color,
-            visibility: 2.0, // always fully visible on minimap (fog applied via color above)
             border_color: [0.0; 3],
             border_mask: 0.0,
             atlas_rect: [0.0; 4],
             overlay_rect: [0.0; 4],
+            fog_rect: [0.0; 4],
         });
     }
 

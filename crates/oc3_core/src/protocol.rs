@@ -327,6 +327,15 @@ pub struct TileSnapshot {
     pub visibility: Visibility,
 }
 
+/// Terrain-only snapshot for tiles adjacent to discovered territory.
+/// These "fringe" tiles let the renderer show terrain slivers under fog transitions
+/// without leaking gameplay-relevant information (units, improvements, ownership).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FringeTile {
+    pub coord: TileCoord,
+    pub terrain: Terrain,
+}
+
 /// Snapshot of a single unit as seen by a player.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct UnitSnapshot {
@@ -394,6 +403,7 @@ pub struct PlayerView {
     pub wrap_x: bool,
     pub wrap_y: bool,
     pub visible_tiles: Vec<TileSnapshot>,
+    pub fringe_tiles: Vec<FringeTile>,
     pub known_units: Vec<UnitSnapshot>,
     pub own_cities: Vec<CitySnapshot>,
     pub known_cities: Vec<CitySnapshot>,

@@ -1,6 +1,6 @@
 // Tile instanced rendering shader — isometric diamond tiles
-// Renders terrain tiles with fog of war, ownership tint, and grid lines
-// Supports optional texture atlas sampling via atlas_rect and overlay_rect
+// Renders terrain tiles with fog of war overlay, ownership tint, and grid lines
+// Supports optional texture atlas sampling via atlas_rect, overlay_rect, and fog_rect
 
 struct CameraUniform {
     center: vec2<f32>,
@@ -21,22 +21,22 @@ var<uniform> camera: CameraUniform;
 struct TileInstance {
     @location(0) position: vec2<f32>,
     @location(1) color: vec3<f32>,
-    @location(2) visibility: f32,      // 0=hidden, 1=revealed, 2=visible
-    @location(3) border_color: vec3<f32>,
-    @location(4) border_mask: f32,     // 4-bit bitmask: N=1, E=2, S=4, W=8
-    @location(5) atlas_rect: vec4<f32>, // [u, v, w, h] in atlas UV space; all-zero = color-only
-    @location(6) overlay_rect: vec4<f32>, // second atlas layer; all-zero = none
+    @location(2) border_color: vec3<f32>,
+    @location(3) border_mask: f32,     // 4-bit bitmask: N=1, E=2, S=4, W=8
+    @location(4) atlas_rect: vec4<f32>, // [u, v, w, h] in atlas UV space; all-zero = color-only
+    @location(5) overlay_rect: vec4<f32>, // second atlas layer; all-zero = none
+    @location(6) fog_rect: vec4<f32>,  // fog of war overlay; all-zero = none
 };
 
 struct VertexOutput {
     @builtin(position) clip_position: vec4<f32>,
     @location(0) color: vec3<f32>,
-    @location(1) visibility: f32,
-    @location(2) local_uv: vec2<f32>,
-    @location(3) border_color: vec3<f32>,
-    @location(4) border_mask: f32,
-    @location(5) atlas_rect: vec4<f32>,
-    @location(6) overlay_rect: vec4<f32>,
+    @location(1) local_uv: vec2<f32>,
+    @location(2) border_color: vec3<f32>,
+    @location(3) border_mask: f32,
+    @location(4) atlas_rect: vec4<f32>,
+    @location(5) overlay_rect: vec4<f32>,
+    @location(6) fog_rect: vec4<f32>,
 };
 
 // Diamond vertices relative to iso center (width=2, height=1 in iso space)
@@ -85,22 +85,17 @@ fn vs_main(
     var out: VertexOutput;
     out.clip_position = vec4<f32>(clip_x, clip_y, 0.0, 1.0);
     out.color = instance.color;
-    out.visibility = instance.visibility;
     out.local_uv = DIAMOND_UVS[vertex_index];
     out.border_color = instance.border_color;
     out.border_mask = instance.border_mask;
     out.atlas_rect = instance.atlas_rect;
     out.overlay_rect = instance.overlay_rect;
+    out.fog_rect = instance.fog_rect;
     return out;
 }
 
 @fragment
 fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
-    // Hidden tiles: fully black
-    if in.visibility < 0.5 {
-        return vec4<f32>(0.05, 0.05, 0.05, 1.0);
-    }
-
     // Determine base color: sample texture if atlas_rect is set, otherwise use instance color
     var color: vec3<f32>;
     if in.atlas_rect.z > 0.0 {
@@ -122,11 +117,6 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
         if overlay.a > 0.5 {
             color = overlay.rgb;
         }
-    }
-
-    // Revealed tiles: dim to 40% brightness
-    if in.visibility < 1.5 {
-        color = color * 0.4;
     }
 
     let uv = in.local_uv;
@@ -153,6 +143,16 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     if (mask & 2u) != 0u && near_br < border_width { color = in.border_color; }  // E
     if (mask & 4u) != 0u && near_bl < border_width { color = in.border_color; }  // S
     if (mask & 8u) != 0u && near_tl < border_width { color = in.border_color; }  // W
+
+    // Fog of war (applied last so it darkens everything including grid/borders).
+    // Multiply filter: black (0,0,0) fully hides, white (1,1,1) no change, gray dims.
+    if in.fog_rect.z > 0.0 {
+        let fog_uv = in.fog_rect.xy + in.local_uv * in.fog_rect.zw;
+        let fog = textureSample(terrain_texture, terrain_sampler, fog_uv);
+        if fog.a > 0.5 {
+            color = color * fog.rgb;
+        }
+    }
 
     return vec4<f32>(color, 1.0);
 }

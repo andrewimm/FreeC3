@@ -475,6 +475,7 @@ mod tests {
             wrap_x: false,
             wrap_y: false,
             visible_tiles: tiles,
+            fringe_tiles: Vec::new(),
             known_units: units,
             own_cities: Vec::new(),
             known_cities: Vec::new(),

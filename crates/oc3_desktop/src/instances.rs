@@ -4,22 +4,22 @@
 pub struct TileInstance {
     pub position: [f32; 2],
     pub color: [f32; 3],
-    pub visibility: f32,
     pub border_color: [f32; 3],
     pub border_mask: f32,
     pub atlas_rect: [f32; 4], // [u, v, w, h] in atlas UV space; [0,0,0,0] = color-only
     pub overlay_rect: [f32; 4], // second atlas layer blended on top; [0,0,0,0] = none
+    pub fog_rect: [f32; 4], // fog of war overlay; [0,0,0,0] = none
 }
 
 impl TileInstance {
     pub const ATTRIBS: [wgpu::VertexAttribute; 7] = wgpu::vertex_attr_array![
         0 => Float32x2,  // position
         1 => Float32x3,  // color
-        2 => Float32,    // visibility
-        3 => Float32x3,  // border_color
-        4 => Float32,    // border_mask
-        5 => Float32x4,  // atlas_rect
-        6 => Float32x4,  // overlay_rect
+        2 => Float32x3,  // border_color
+        3 => Float32,    // border_mask
+        4 => Float32x4,  // atlas_rect
+        5 => Float32x4,  // overlay_rect
+        6 => Float32x4,  // fog_rect
     ];
 
     pub fn desc() -> wgpu::VertexBufferLayout<'static> {
