@@ -73,6 +73,16 @@ pub enum Element {
         max_width: f32,
         color: [u8; 3],
     },
+    /// A textured image from a non-dialog atlas (e.g. advisor portraits).
+    /// Position is relative to the parent Box, like Text.
+    Image {
+        x: f32,
+        y: f32,
+        width: f32,
+        height: f32,
+        /// Normalized UV rect [u, v, w, h] within the image's atlas.
+        uv_rect: [f32; 4],
+    },
 }
 
 // ── State Store ──────────────────────────────────────────────────────
@@ -209,7 +219,10 @@ pub trait Component: 'static {
 pub struct FlattenedUI {
     pub rects: Vec<RectElement>,
     pub texts: Vec<TextElement>,
+    /// Textured rects for the dialog atlas (9-slice backgrounds).
     pub textured_rects: Vec<UITexturedRectInstance>,
+    /// Textured rects for non-dialog images (e.g. advisor portraits).
+    pub image_rects: Vec<UITexturedRectInstance>,
 }
 
 impl FlattenedUI {
@@ -218,6 +231,7 @@ impl FlattenedUI {
             rects: Vec::new(),
             texts: Vec::new(),
             textured_rects: Vec::new(),
+            image_rects: Vec::new(),
         }
     }
 }
@@ -274,6 +288,19 @@ pub fn flatten(
                 line_height: *font_size + 4.0,
                 max_width: *max_width,
                 color: *color,
+            });
+        }
+        Element::Image {
+            x,
+            y,
+            width,
+            height,
+            uv_rect,
+        } => {
+            out.image_rects.push(UITexturedRectInstance {
+                rect: [parent_x + x, parent_y + y, *width, *height],
+                atlas_rect: *uv_rect,
+                viewport: vp,
             });
         }
     }

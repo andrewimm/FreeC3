@@ -23,6 +23,7 @@ use oc3_core::tile::{Terrain, Visibility};
 use oc3_core::types::{PlayerId, TileCoord};
 use oc3_core::world::WorldConfig;
 
+mod advisor;
 mod animation;
 mod camera;
 mod city_atlas;
@@ -2647,6 +2648,7 @@ impl DesktopApp {
         let vh = height as f32;
 
         let mut dialog_nine_slices: Vec<UITexturedRectInstance> = Vec::new();
+        let mut advisor_rects: Vec<UITexturedRectInstance> = Vec::new();
         // Deferred action from component dialog (processed after view borrow is dropped)
         let mut deferred_tech_select: Option<String> = None;
         let mut deferred_dialog_close = false;
@@ -2665,6 +2667,16 @@ impl DesktopApp {
                 })
             });
 
+            // Compute advisor UV rect if the atlas is loaded
+            let advisor_uv = rs.renderer.advisor_atlas.as_ref().map(|atlas| {
+                advisor::advisor_uv_rect(
+                    advisor::Age::Ancient,
+                    advisor::Emotion::Happy,
+                    atlas.width,
+                    atlas.height,
+                )
+            });
+
             let dialog_action = match &game.active_dialog {
                 Some(ActiveDialog::TechSelect { options }) => {
                     let props = TechDialogProps {
@@ -2678,6 +2690,7 @@ impl DesktopApp {
                             .collect(),
                         nine_slice_id,
                         nine_slice_tile,
+                        advisor_uv,
                     };
                     let mut ctx = BuildCtx::new(
                         &mut game.component_state,
@@ -2701,6 +2714,7 @@ impl DesktopApp {
                     layer_rects.extend(flat.rects);
                     layer_texts.extend(flat.texts);
                     dialog_nine_slices = flat.textured_rects;
+                    advisor_rects = flat.image_rects;
                     action
                 }
                 None => None,
@@ -2732,8 +2746,9 @@ impl DesktopApp {
         rs.renderer.upload_units(&unit_instances, unit_batches);
         rs.renderer.upload_cities(&city_instances);
 
-        // Upload dialog 9-slice quads
+        // Upload dialog 9-slice quads and advisor portrait
         rs.renderer.upload_dialog_nine_slices(&dialog_nine_slices);
+        rs.renderer.upload_advisor_rects(&advisor_rects);
 
         // Upload UI layer rects
         let ui_rect_instances = rects_to_instances(&layer_rects, vw, vh);
@@ -3173,6 +3188,7 @@ impl DesktopApp {
         rs.renderer.upload_ui_rects(&[]);
         rs.renderer.upload_ui_textured_rects(&[]);
         rs.renderer.upload_dialog_nine_slices(&[]);
+        rs.renderer.upload_advisor_rects(&[]);
         rs.renderer.ui_chrome_buffer = None;
         rs.renderer.ui_chrome_count = 0;
         rs.renderer.ui_chrome_batches.clear();
@@ -3498,6 +3514,7 @@ impl DesktopApp {
         rs.renderer.upload_ui_rects(&ui_rect_instances);
         rs.renderer.upload_ui_textured_rects(&[]);
         rs.renderer.upload_dialog_nine_slices(&[]);
+        rs.renderer.upload_advisor_rects(&[]);
         rs.renderer.ui_chrome_buffer = None;
         rs.renderer.ui_chrome_count = 0;
         rs.renderer.ui_chrome_batches.clear();

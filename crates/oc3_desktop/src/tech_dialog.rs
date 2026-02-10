@@ -16,6 +16,8 @@ pub struct TechDialogProps {
     /// Pre-computed snap size: (tile_w, tile_h) for the 9-slice center piece.
     /// Dialog dimensions are rounded up to exact multiples of these values.
     pub nine_slice_tile: Option<(f32, f32)>,
+    /// UV rect for the advisor portrait (from the advisor atlas).
+    pub advisor_uv: Option<[f32; 4]>,
 }
 
 pub enum TechDialogAction {
@@ -38,6 +40,7 @@ const ITEM_HEIGHT: f32 = 24.0;
 const HEADER_HEIGHT: f32 = 64.0; // title + flavor text
 const PADDING: f32 = 12.0;
 const MAX_VISIBLE: usize = 12;
+const ADVISOR_PORTRAIT_SIZE: f32 = 150.0;
 
 const BG_COLOR: [f32; 4] = [0.08, 0.08, 0.14, 0.95];
 const TEXT_COLOR: [u8; 3] = [0, 0, 0];
@@ -250,7 +253,7 @@ impl Component for TechDialog {
             None => Background::Color(BG_COLOR),
         };
 
-        let element = Element::Box {
+        let dialog_box = Element::Box {
             style: BoxStyle {
                 x: dialog_x,
                 y: dialog_y,
@@ -259,6 +262,31 @@ impl Component for TechDialog {
                 background,
             },
             children,
+        };
+
+        // Wrap dialog + advisor portrait in an outer container.
+        // The advisor portrait sits above the dialog, right-aligned.
+        let mut outer_children = Vec::new();
+        if let Some(uv) = props.advisor_uv {
+            outer_children.push(Element::Image {
+                x: dialog_x + dialog_w - ADVISOR_PORTRAIT_SIZE,
+                y: dialog_y - ADVISOR_PORTRAIT_SIZE,
+                width: ADVISOR_PORTRAIT_SIZE,
+                height: ADVISOR_PORTRAIT_SIZE,
+                uv_rect: uv,
+            });
+        }
+        outer_children.push(dialog_box);
+
+        let element = Element::Box {
+            style: BoxStyle {
+                x: 0.0,
+                y: 0.0,
+                width: ctx.screen_width,
+                height: ctx.screen_height,
+                background: Background::None,
+            },
+            children: outer_children,
         };
 
         (element, action)

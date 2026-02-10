@@ -105,6 +105,11 @@ pub struct Renderer {
     pub dialog_nine_slice_buffer: Option<wgpu::Buffer>,
     pub dialog_nine_slice_count: u32,
     pub dialog_nine_slice_id: Option<NineSliceId>,
+
+    // Advisor portrait atlas
+    pub advisor_atlas: Option<UIAtlas>,
+    pub advisor_buffer: Option<wgpu::Buffer>,
+    pub advisor_count: u32,
 }
 
 impl Renderer {
@@ -374,6 +379,18 @@ impl Renderer {
             None => (None, None),
         };
 
+        // Load advisor portrait atlas (science advisor for now)
+        let advisor_atlas = match resource_dir {
+            Some(dir) => {
+                let pcx_path = dir
+                    .join("Art")
+                    .join("SmallHeads")
+                    .join("popupSCIENCE.pcx");
+                UIAtlas::from_pcx_single(&device, &queue, &pcx_path, |idx| idx >= 254)
+            }
+            None => None,
+        };
+
         Renderer {
             surface,
             device,
@@ -427,6 +444,9 @@ impl Renderer {
             dialog_nine_slice_buffer: None,
             dialog_nine_slice_count: 0,
             dialog_nine_slice_id,
+            advisor_atlas,
+            advisor_buffer: None,
+            advisor_count: 0,
         }
     }
 
@@ -789,6 +809,21 @@ impl Renderer {
         ));
     }
 
+    pub fn upload_advisor_rects(&mut self, instances: &[UITexturedRectInstance]) {
+        self.advisor_count = instances.len() as u32;
+        if instances.is_empty() {
+            self.advisor_buffer = None;
+            return;
+        }
+        self.advisor_buffer = Some(self.device.create_buffer_init(
+            &wgpu::util::BufferInitDescriptor {
+                label: Some("advisor_instances"),
+                contents: bytemuck::cast_slice(instances),
+                usage: wgpu::BufferUsages::VERTEX,
+            },
+        ));
+    }
+
     pub fn upload_dialog_nine_slices(&mut self, instances: &[UITexturedRectInstance]) {
         self.dialog_nine_slice_count = instances.len() as u32;
         if instances.is_empty() {
@@ -1030,6 +1065,16 @@ impl Renderer {
                     render_pass.set_bind_group(0, &atlas.bind_group, &[]);
                     render_pass.set_vertex_buffer(0, buf.slice(..));
                     render_pass.draw(0..6, 0..self.dialog_nine_slice_count);
+                }
+            }
+
+            // Pass 3.56: Advisor portraits (on top of dialog background, below text)
+            if let Some(ref buf) = self.advisor_buffer {
+                if let Some(ref atlas) = self.advisor_atlas {
+                    render_pass.set_pipeline(&self.ui_textured_rect_pipeline);
+                    render_pass.set_bind_group(0, &atlas.bind_group, &[]);
+                    render_pass.set_vertex_buffer(0, buf.slice(..));
+                    render_pass.draw(0..6, 0..self.advisor_count);
                 }
             }
 
