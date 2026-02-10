@@ -117,6 +117,31 @@ impl PathLineInstance {
     }
 }
 
+/// GPU instance data for the selection circle indicator. Must match selection_circle.wgsl.
+/// Each instance draws a thin white ellipse on a tile in world space.
+#[repr(C)]
+#[derive(Debug, Copy, Clone, bytemuck::Pod, bytemuck::Zeroable)]
+pub struct SelectionCircleInstance {
+    pub position: [f32; 2], // logical tile coords
+    pub alpha: f32,         // opacity (pulsing)
+    pub _pad: f32,
+}
+
+impl SelectionCircleInstance {
+    pub const ATTRIBS: [wgpu::VertexAttribute; 2] = wgpu::vertex_attr_array![
+        0 => Float32x2,  // position
+        1 => Float32,    // alpha
+    ];
+
+    pub fn desc() -> wgpu::VertexBufferLayout<'static> {
+        wgpu::VertexBufferLayout {
+            array_stride: std::mem::size_of::<SelectionCircleInstance>() as wgpu::BufferAddress,
+            step_mode: wgpu::VertexStepMode::Instance,
+            attributes: &Self::ATTRIBS,
+        }
+    }
+}
+
 /// GPU instance data for screen-space UI rectangles. Must match ui_rect.wgsl UIRectInstance.
 #[repr(C)]
 #[derive(Debug, Copy, Clone, bytemuck::Pod, bytemuck::Zeroable)]

@@ -46,8 +46,8 @@ use city_view::CityViewData;
 use colors::{improvement_tint, ownership_tint, player_color, road_tint, terrain_color};
 use input::InputState;
 use instances::{
-    CityInstance, PathLineInstance, TileInstance, UIRectInstance, UITexturedRectInstance,
-    UnitInstance,
+    CityInstance, PathLineInstance, SelectionCircleInstance, TileInstance, UIRectInstance,
+    UITexturedRectInstance, UnitInstance,
 };
 use renderer::{Renderer, UnitDrawBatch};
 use screen::UIScreen;
@@ -2378,6 +2378,21 @@ impl DesktopApp {
             &wrap_offsets,
         );
         let path_line_instances = apply_wrap_path_line(&path_lines, &wrap_offsets);
+
+        // Build selection circle instance for the selected unit's tile
+        let selection_circle_instances: Vec<SelectionCircleInstance> = if let Some(tile) = selected_tile {
+            wrap_offsets
+                .iter()
+                .map(|off| SelectionCircleInstance {
+                    position: [tile.x as f32 + off, tile.y as f32],
+                    alpha: selection_pulse,
+                    _pad: 0.0,
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+
         let (raw_units, raw_batches) =
             build_unit_instances(view, &game.animations, &rs.renderer.unit_atlas);
         let (unit_instances, unit_batches) =
@@ -2609,6 +2624,7 @@ impl DesktopApp {
 
         rs.renderer.upload_tiles(&tile_instances);
         rs.renderer.upload_path_lines(&path_line_instances);
+        rs.renderer.upload_selection_circles(&selection_circle_instances);
         rs.renderer.upload_units(&unit_instances, unit_batches);
         rs.renderer.upload_cities(&city_instances);
 
@@ -3040,6 +3056,7 @@ impl DesktopApp {
 
         rs.renderer.upload_tiles(&tile_instances);
         rs.renderer.upload_path_lines(&[]);
+        rs.renderer.upload_selection_circles(&[]);
         rs.renderer.upload_units(&unit_instances, unit_batches);
         rs.renderer.upload_cities(&city_instances);
         rs.renderer.upload_ui_rects(&[]);
@@ -3364,6 +3381,7 @@ impl DesktopApp {
         // Clear main tile/unit/city/path buffers
         rs.renderer.upload_tiles(&[]);
         rs.renderer.upload_path_lines(&[]);
+        rs.renderer.upload_selection_circles(&[]);
         rs.renderer.upload_units(&[], Vec::new());
         rs.renderer.upload_cities(&[]);
 

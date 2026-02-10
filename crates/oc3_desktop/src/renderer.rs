@@ -7,8 +7,8 @@ use winit::window::Window;
 use crate::camera::CameraUniform;
 use crate::city_atlas::CityAtlas;
 use crate::instances::{
-    CityInstance, PathLineInstance, TileInstance, UIRectInstance, UITexturedRectInstance,
-    UnitInstance,
+    CityInstance, PathLineInstance, SelectionCircleInstance, TileInstance, UIRectInstance,
+    UITexturedRectInstance, UnitInstance,
 };
 use crate::terrain_atlas::TerrainAtlas;
 use crate::ui_atlas::UIAtlas;
@@ -54,6 +54,9 @@ pub struct Renderer {
     // Path line pipeline (world-space, alpha blended)
     pub path_line_pipeline: wgpu::RenderPipeline,
 
+    // Selection circle pipeline (world-space, alpha blended)
+    pub selection_circle_pipeline: wgpu::RenderPipeline,
+
     // UI rect pipeline (no bind group — screen-space)
     pub ui_rect_pipeline: wgpu::RenderPipeline,
 
@@ -88,6 +91,8 @@ pub struct Renderer {
     pub minimap_overlay_count: u32,
     pub path_line_buffer: Option<wgpu::Buffer>,
     pub path_line_count: u32,
+    pub selection_circle_buffer: Option<wgpu::Buffer>,
+    pub selection_circle_count: u32,
     pub ui_rect_buffer: Option<wgpu::Buffer>,
     pub ui_rect_count: u32,
     pub ui_textured_rect_buffer: Option<wgpu::Buffer>,
@@ -249,6 +254,16 @@ impl Renderer {
             true,
         );
 
+        let selection_circle_pipeline = Self::create_pipeline(
+            &device,
+            &camera_bind_group_layout,
+            surface_format,
+            "selection_circle",
+            include_str!("shaders/selection_circle.wgsl"),
+            SelectionCircleInstance::desc(),
+            true,
+        );
+
         let ui_rect_pipeline = Self::create_ui_rect_pipeline(&device, surface_format);
 
         // UI texture atlas: stack NormButtons / RollOverButtons / HighlightedButtons
@@ -321,6 +336,7 @@ impl Renderer {
             unit_pipeline,
             city_pipeline,
             path_line_pipeline,
+            selection_circle_pipeline,
             ui_rect_pipeline,
             ui_atlas,
             ui_atlas_layer_height,
@@ -345,6 +361,8 @@ impl Renderer {
             minimap_overlay_count: 0,
             path_line_buffer: None,
             path_line_count: 0,
+            selection_circle_buffer: None,
+            selection_circle_count: 0,
             ui_rect_buffer: None,
             ui_rect_count: 0,
             ui_textured_rect_buffer: None,
@@ -772,6 +790,21 @@ impl Renderer {
         ));
     }
 
+    pub fn upload_selection_circles(&mut self, instances: &[SelectionCircleInstance]) {
+        self.selection_circle_count = instances.len() as u32;
+        if instances.is_empty() {
+            self.selection_circle_buffer = None;
+            return;
+        }
+        self.selection_circle_buffer = Some(self.device.create_buffer_init(
+            &wgpu::util::BufferInitDescriptor {
+                label: Some("selection_circle_instances"),
+                contents: bytemuck::cast_slice(instances),
+                usage: wgpu::BufferUsages::VERTEX,
+            },
+        ));
+    }
+
     pub fn upload_minimap_tiles(&mut self, instances: &[TileInstance]) {
         self.minimap_tile_count = instances.len() as u32;
         if instances.is_empty() {
@@ -884,6 +917,14 @@ impl Renderer {
                 render_pass.set_bind_group(0, &self.camera_bind_group, &[]);
                 render_pass.set_vertex_buffer(0, buf.slice(..));
                 render_pass.draw(0..6, 0..self.path_line_count);
+            }
+
+            // Pass 2.6: Selection circle (on top of tiles/path lines, below units)
+            if let Some(ref buf) = self.selection_circle_buffer {
+                render_pass.set_pipeline(&self.selection_circle_pipeline);
+                render_pass.set_bind_group(0, &self.camera_bind_group, &[]);
+                render_pass.set_vertex_buffer(0, buf.slice(..));
+                render_pass.draw(0..6, 0..self.selection_circle_count);
             }
 
             // Pass 3: Units (batched by unit type for per-type textures)
