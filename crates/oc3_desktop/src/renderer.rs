@@ -84,6 +84,8 @@ pub struct Renderer {
     pub city_count: u32,
     pub minimap_tile_buffer: Option<wgpu::Buffer>,
     pub minimap_tile_count: u32,
+    pub minimap_overlay_buffer: Option<wgpu::Buffer>,
+    pub minimap_overlay_count: u32,
     pub path_line_buffer: Option<wgpu::Buffer>,
     pub path_line_count: u32,
     pub ui_rect_buffer: Option<wgpu::Buffer>,
@@ -339,6 +341,8 @@ impl Renderer {
             city_count: 0,
             minimap_tile_buffer: None,
             minimap_tile_count: 0,
+            minimap_overlay_buffer: None,
+            minimap_overlay_count: 0,
             path_line_buffer: None,
             path_line_count: 0,
             ui_rect_buffer: None,
@@ -783,6 +787,21 @@ impl Renderer {
         ));
     }
 
+    pub fn upload_minimap_overlay(&mut self, instances: &[UIRectInstance]) {
+        self.minimap_overlay_count = instances.len() as u32;
+        if instances.is_empty() {
+            self.minimap_overlay_buffer = None;
+            return;
+        }
+        self.minimap_overlay_buffer = Some(self.device.create_buffer_init(
+            &wgpu::util::BufferInitDescriptor {
+                label: Some("minimap_overlay_instances"),
+                contents: bytemuck::cast_slice(instances),
+                usage: wgpu::BufferUsages::VERTEX,
+            },
+        ));
+    }
+
     pub fn upload_cities(&mut self, instances: &[CityInstance]) {
         self.city_count = instances.len() as u32;
         if instances.is_empty() {
@@ -913,6 +932,14 @@ impl Renderer {
                 render_pass.set_bind_group(1, &self.terrain_atlas.bind_group, &[]);
                 render_pass.set_vertex_buffer(0, buf.slice(..));
                 render_pass.draw(0..6, 0..self.minimap_tile_count);
+
+                // Pass 3.7b: Minimap viewport overlay (white box showing camera bounds)
+                if let Some(ref overlay_buf) = self.minimap_overlay_buffer {
+                    render_pass.set_pipeline(&self.ui_rect_pipeline);
+                    render_pass.set_vertex_buffer(0, overlay_buf.slice(..));
+                    render_pass.draw(0..6, 0..self.minimap_overlay_count);
+                }
+
                 // Reset viewport
                 render_pass.set_viewport(
                     0.0,
