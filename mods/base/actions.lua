@@ -10,6 +10,7 @@ Action.define({
     hotkey = "B",
     turns = 0,
     consumes_unit = true,
+    animation_name = "BUILD",
     icon = {7, 1},
     valid_conditions = function(ctx)
         -- Block on ocean, coast, mountain

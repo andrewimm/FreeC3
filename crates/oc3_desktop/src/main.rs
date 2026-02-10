@@ -105,6 +105,8 @@ struct GameState {
     debug_reveal: bool,
     /// When true, select next moveable unit once all queued animations finish.
     pending_auto_cycle: bool,
+    /// When set, submit build_city for this unit once its animation finishes, then open city view.
+    pending_found_city: Option<oc3_core::id::UnitId>,
     /// Action boxes displayed at the bottom of the screen for the selected unit.
     action_boxes: Vec<(UIBox, String)>,
     /// Which action box the mouse is currently hovering over.
@@ -200,6 +202,7 @@ impl DesktopApp {
             ui_layers: Vec::new(),
             debug_reveal: false,
             pending_auto_cycle: false,
+            pending_found_city: None,
             action_boxes: Vec::new(),
             hovered_box_index: None,
             active_box_index: None,
@@ -1730,59 +1733,38 @@ impl DesktopApp {
     }
 
     fn handle_build_city(&mut self) {
-        let founded_city_id = {
-            let game = match &mut self.game_state {
-                Some(g) => g,
-                None => return,
-            };
-            if game.auto_play || game.game_over {
-                return;
-            }
-            let unit_id = match game.input.selected_unit {
-                Some(uid) => uid,
-                None => return,
-            };
-            if game.engine.current_player() != game.viewing_player {
-                return;
-            }
-
-            // Check if build_city action is available for this unit
-            let available = game.engine.available_commands(game.viewing_player);
-            let can_found = available
-                .iter()
-                .any(|cmd| matches!(cmd, oc3_core::protocol::AvailableCommand::UnitAction { unit_id: uid, action_id, .. } if *uid == unit_id && action_id == "build_city"));
-            if !can_found {
-                return;
-            }
-
-            let result = game.engine.submit_command(
-                game.viewing_player,
-                Command::PerformAction {
-                    unit_id,
-                    action_id: "build_city".to_string(),
-                },
-            );
-            game.cached_view = None;
-            game.input.selected_unit = None;
-            game.input.goto_mode = false;
-
-            if result.errors.is_empty() {
-                // Engine auto-sets cheapest production; extract city_id from events
-                result.events.iter().find_map(|e| match e {
-                    Event::CityFounded { city_id, .. } => Some(*city_id),
-                    _ => None,
-                })
-            } else {
-                None
-            }
+        let game = match &mut self.game_state {
+            Some(g) => g,
+            None => return,
         };
-
-        // Open city view so player can change production (borrow released above)
-        if let Some(cid) = founded_city_id {
-            self.open_city_view(cid);
-        } else if let Some(game) = &mut self.game_state {
-            Self::select_next_unit(game);
+        if game.auto_play || game.game_over {
+            return;
         }
+        let unit_id = match game.input.selected_unit {
+            Some(uid) => uid,
+            None => return,
+        };
+        if game.engine.current_player() != game.viewing_player {
+            return;
+        }
+
+        // Check if build_city action is available for this unit
+        let available = game.engine.available_commands(game.viewing_player);
+        let can_found = available
+            .iter()
+            .any(|cmd| matches!(cmd, oc3_core::protocol::AvailableCommand::UnitAction { unit_id: uid, action_id, .. } if *uid == unit_id && action_id == "build_city"));
+        if !can_found {
+            return;
+        }
+
+        // Queue the BUILD animation before submitting the command — the settler
+        // should remain visible on screen until the animation finishes.
+        let unit_type = lookup_unit_type_name(&game.engine, unit_id);
+        game.animations
+            .queue_named_anim(unit_id, &unit_type, "BUILD", 0.4);
+        game.pending_found_city = Some(unit_id);
+        game.input.selected_unit = None;
+        game.input.goto_mode = false;
     }
 
     fn dispatch_action_box(&mut self, action_id: &str) {
@@ -2314,6 +2296,14 @@ impl DesktopApp {
             Self::select_next_unit(game);
         }
 
+        // When the BUILD animation finishes, submit the deferred build_city command
+        // and open the city view.
+        let deferred_found = if !game.animations.is_busy() {
+            game.pending_found_city.take()
+        } else {
+            None
+        };
+
         // --- Screen-specific rendering ---
         let screen = game.active_screen.clone();
         match screen {
@@ -2322,6 +2312,28 @@ impl DesktopApp {
             UIScreen::MainMenu { selected_index } => {
                 // Render overworld as background, then overlay the menu
                 self.render_overworld_and_menu(selected_index);
+            }
+        }
+
+        // Submit the deferred build_city command now that the animation is done
+        if let Some(unit_id) = deferred_found {
+            let game = match &mut self.game_state {
+                Some(g) => g,
+                None => return,
+            };
+            let result = game.engine.submit_command(
+                game.viewing_player,
+                Command::PerformAction {
+                    unit_id,
+                    action_id: "build_city".to_string(),
+                },
+            );
+            game.cached_view = None;
+            if let Some(cid) = result.events.iter().find_map(|e| match e {
+                Event::CityFounded { city_id, .. } => Some(*city_id),
+                _ => None,
+            }) {
+                self.open_city_view(cid);
             }
         }
     }
