@@ -144,6 +144,44 @@ impl UIAtlas {
         })
     }
 
+    /// Load a single PCX file with a caller-provided transparency predicate.
+    pub fn from_pcx_single(
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        pcx_path: &Path,
+        is_transparent: impl Fn(u8) -> bool,
+    ) -> Option<Self> {
+        let file_data = match std::fs::read(pcx_path) {
+            Ok(d) => d,
+            Err(e) => {
+                log::warn!("Failed to read PCX {}: {}", pcx_path.display(), e);
+                return None;
+            }
+        };
+        let image = match oc3_pcx::read_pcx_with_transparency(&file_data, is_transparent) {
+            Ok(img) => img,
+            Err(e) => {
+                log::warn!("Failed to decode PCX {}: {}", pcx_path.display(), e);
+                return None;
+            }
+        };
+        let w = image.width as u32;
+        let h = image.height as u32;
+        let (layout, bg) = create_atlas_texture(device, queue, w, h, &image.data);
+        log::info!(
+            "Loaded single PCX UI atlas: {}x{} from {}",
+            w,
+            h,
+            pcx_path.display()
+        );
+        Some(UIAtlas {
+            bind_group_layout: layout,
+            bind_group: bg,
+            width: w,
+            height: h,
+        })
+    }
+
     /// Create a 1x1 white fallback texture.
     pub fn fallback(device: &wgpu::Device, queue: &wgpu::Queue) -> Self {
         let (layout, bg) = create_atlas_texture(device, queue, 1, 1, &[255, 255, 255, 255]);

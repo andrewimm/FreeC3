@@ -13,7 +13,9 @@ pub struct TechItem {
 pub struct TechDialogProps {
     pub options: Vec<TechItem>,
     pub nine_slice_id: Option<NineSliceId>,
-    pub nine_slice_border: f32,
+    /// Pre-computed snap size: (tile_w, tile_h) for the 9-slice center piece.
+    /// Dialog dimensions are rounded up to exact multiples of these values.
+    pub nine_slice_tile: Option<(f32, f32)>,
 }
 
 pub enum TechDialogAction {
@@ -32,17 +34,14 @@ pub struct TechDialogState {
 // ── Visual Constants ─────────────────────────────────────────────────
 
 const DIALOG_WIDTH: f32 = 360.0;
-const ITEM_HEIGHT: f32 = 28.0;
-const HEADER_HEIGHT: f32 = 36.0;
+const ITEM_HEIGHT: f32 = 24.0;
+const HEADER_HEIGHT: f32 = 64.0; // title + flavor text
 const PADDING: f32 = 12.0;
 const MAX_VISIBLE: usize = 12;
 
 const BG_COLOR: [f32; 4] = [0.08, 0.08, 0.14, 0.95];
-const HOVER_COLOR: [f32; 4] = [0.25, 0.25, 0.40, 0.8];
-const SELECTED_COLOR: [f32; 4] = [0.30, 0.30, 0.55, 0.9];
-const TITLE_COLOR: [u8; 3] = [255, 255, 100];
-const ITEM_COLOR: [u8; 3] = [220, 220, 220];
-const DETAIL_COLOR: [u8; 3] = [160, 160, 180];
+const TEXT_COLOR: [u8; 3] = [0, 0, 0];
+const HOVER_COLOR: [u8; 3] = [0, 0, 200];
 
 // ── TechDialog Component ────────────────────────────────────────────
 
@@ -126,10 +125,16 @@ impl Component for TechDialog {
             }
         }
 
-        // Compute dialog dimensions
-        let content_height = HEADER_HEIGHT + max_visible as f32 * ITEM_HEIGHT + 2.0 * PADDING;
-        let dialog_w = DIALOG_WIDTH;
-        let dialog_h = content_height;
+        // Compute dialog dimensions, snapping to 9-slice tile multiples if available
+        let desired_w = DIALOG_WIDTH;
+        let desired_h = HEADER_HEIGHT + max_visible as f32 * ITEM_HEIGHT + 2.0 * PADDING;
+        let (dialog_w, dialog_h) = if let Some((tile_w, tile_h)) = props.nine_slice_tile {
+            let snap_w = (desired_w / tile_w).ceil() * tile_w;
+            let snap_h = (desired_h / tile_h).ceil() * tile_h;
+            (snap_w, snap_h)
+        } else {
+            (desired_w, desired_h)
+        };
 
         // Center on screen
         let dialog_x = (ctx.screen_width - dialog_w) / 2.0;
@@ -140,12 +145,23 @@ impl Component for TechDialog {
 
         // Title
         children.push(Element::Text {
-            text: "Choose Research".to_string(),
+            text: "Science Advisor".to_string(),
             x: PADDING,
             y: PADDING,
-            font_size: 18.0,
+            font_size: 20.0,
             max_width: dialog_w - 2.0 * PADDING,
-            color: TITLE_COLOR,
+            color: TEXT_COLOR,
+        });
+
+        // Flavor text
+        children.push(Element::Text {
+            text: "Master, our Prophets need direction.\nShall we look into the secrets of"
+                .to_string(),
+            x: PADDING,
+            y: PADDING + 28.0,
+            font_size: 12.0,
+            max_width: dialog_w - 2.0 * PADDING,
+            color: TEXT_COLOR,
         });
 
         // Items
@@ -177,33 +193,21 @@ impl Component for TechDialog {
                 state.selected_index = idx;
             }
 
-            // Highlight background
-            if is_hovered || is_selected {
-                let color = if is_selected {
-                    SELECTED_COLOR
-                } else {
-                    HOVER_COLOR
-                };
-                children.push(Element::Box {
-                    style: BoxStyle {
-                        x: 2.0,
-                        y: item_y,
-                        width: dialog_w - 4.0,
-                        height: ITEM_HEIGHT,
-                        background: Background::Color(color),
-                    },
-                    children: Vec::new(),
-                });
-            }
+            // Text color: blue on hover/selected, black otherwise
+            let color = if is_hovered || is_selected {
+                HOVER_COLOR
+            } else {
+                TEXT_COLOR
+            };
 
             // Item label
             children.push(Element::Text {
                 text: item.name.clone(),
                 x: PADDING + 4.0,
                 y: item_y + 4.0,
-                font_size: 16.0,
+                font_size: 14.0,
                 max_width: dialog_w * 0.6,
-                color: ITEM_COLOR,
+                color,
             });
 
             // Cost detail (right side)
@@ -211,9 +215,9 @@ impl Component for TechDialog {
                 text: format!("{} sci", item.cost),
                 x: dialog_w - PADDING - 80.0,
                 y: item_y + 4.0,
-                font_size: 14.0,
+                font_size: 12.0,
                 max_width: 80.0,
-                color: DETAIL_COLOR,
+                color,
             });
         }
 
@@ -225,7 +229,7 @@ impl Component for TechDialog {
                 y: PADDING + HEADER_HEIGHT - 14.0,
                 font_size: 12.0,
                 max_width: 40.0,
-                color: [180, 180, 180],
+                color: TEXT_COLOR,
             });
         }
         if state.scroll_offset + max_visible < item_count {
@@ -236,16 +240,13 @@ impl Component for TechDialog {
                 y: bottom_y,
                 font_size: 12.0,
                 max_width: 40.0,
-                color: [180, 180, 180],
+                color: TEXT_COLOR,
             });
         }
 
         // Background: 9-slice if available, otherwise solid color
         let background = match props.nine_slice_id {
-            Some(id) => Background::NineSlice {
-                image_id: id,
-                border: props.nine_slice_border,
-            },
+            Some(id) => Background::NineSlice { image_id: id },
             None => Background::Color(BG_COLOR),
         };
 

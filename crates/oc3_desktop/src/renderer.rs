@@ -331,15 +331,40 @@ impl Renderer {
         let mut nine_slice_registry = NineSliceRegistry::new();
         let (dialog_atlas, dialog_nine_slice_id) = match resource_dir {
             Some(dir) => {
-                let iface = dir.join("Art").join("interface");
-                let color = iface.join("popupborders color.pcx");
-                let alpha = iface.join("popupborders alpha.pcx");
-                match UIAtlas::from_color_alpha_pcx(&device, &queue, &color, &alpha) {
+                let pcx_path = dir.join("Art").join("popupborders.pcx");
+                match UIAtlas::from_pcx_single(&device, &queue, &pcx_path, |idx| idx >= 254) {
                     Some(atlas) => {
+                        // The sprite sheet is 500x300 with 9 pieces separated by
+                        // 1px gutters. UV rects use a half-texel inset to prevent
+                        // edge fragments from bleeding into adjacent separator pixels.
+                        //   Col 0: x=251  Col 1: x=313  Col 2: x=375
+                        //   Row 0: y=1    Row 1: y=46   Row 2: y=91
+                        let aw = atlas.width as f32;
+                        let ah = atlas.height as f32;
+                        let pieces: [(f32, f32, f32, f32); 9] = [
+                            (251.0, 1.0, 61.0, 44.0),  // NW
+                            (313.0, 1.0, 61.0, 44.0),  // N
+                            (375.0, 1.0, 61.0, 44.0),  // NE
+                            (251.0, 46.0, 61.0, 44.0), // W
+                            (313.0, 46.0, 61.0, 44.0), // C
+                            (375.0, 46.0, 61.0, 44.0), // E
+                            (251.0, 91.0, 61.0, 44.0), // SW
+                            (313.0, 91.0, 61.0, 44.0), // S
+                            (375.0, 91.0, 61.0, 44.0), // SE
+                        ];
+                        // Half-texel inset: shrink UV rect by 0.5 texels on each
+                        // side so edge samples land on texel centers, not boundaries.
+                        let uv_rects: [[f32; 4]; 9] = pieces.map(|(px, py, pw, ph)| {
+                            [
+                                (px + 0.5) / aw,
+                                (py + 0.5) / ah,
+                                (pw - 1.0) / aw,
+                                (ph - 1.0) / ah,
+                            ]
+                        });
                         let id = nine_slice_registry.register(NineSliceImage {
-                            uv_rect: (0.0, 0.0, 1.0, 1.0),
-                            pixel_width: atlas.width,
-                            pixel_height: atlas.height,
+                            uv_rects,
+                            sizes: [61.0, 61.0, 61.0, 44.0, 44.0, 44.0],
                         });
                         (Some(atlas), Some(id))
                     }

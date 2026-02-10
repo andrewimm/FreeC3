@@ -2659,7 +2659,11 @@ impl DesktopApp {
             game.dialog_scroll_delta = 0.0;
 
             let nine_slice_id = rs.renderer.dialog_nine_slice_id;
-            let nine_slice_border = 16.0;
+            let nine_slice_tile = nine_slice_id.and_then(|id| {
+                rs.renderer.nine_slice_registry.get(id).map(|img| {
+                    (img.sizes[1], img.sizes[4])
+                })
+            });
 
             let dialog_action = match &game.active_dialog {
                 Some(ActiveDialog::TechSelect { options }) => {
@@ -2673,7 +2677,7 @@ impl DesktopApp {
                             })
                             .collect(),
                         nine_slice_id,
-                        nine_slice_border,
+                        nine_slice_tile,
                     };
                     let mut ctx = BuildCtx::new(
                         &mut game.component_state,

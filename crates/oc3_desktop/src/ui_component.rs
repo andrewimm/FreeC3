@@ -8,13 +8,13 @@ use crate::ui_layer::{Rect, RectElement, TextElement};
 
 // ── 9-Slice Registry ─────────────────────────────────────────────────
 
-/// Describes a single 9-slice image within an atlas.
+/// Describes a 9-slice image as 9 explicit sprite regions within an atlas.
 pub struct NineSliceImage {
-    /// Normalized UV rect in atlas: (u, v, w, h)
-    pub uv_rect: (f32, f32, f32, f32),
-    /// Pixel dimensions of the source image.
-    pub pixel_width: u32,
-    pub pixel_height: u32,
+    /// UV rects for the 9 pieces: [NW, N, NE, W, C, E, SW, S, SE]
+    /// Each is [u, v, w, h] in normalized atlas coordinates.
+    pub uv_rects: [[f32; 4]; 9],
+    /// Pixel sizes: [left_w, center_w, right_w, top_h, center_h, bottom_h]
+    pub sizes: [f32; 6],
 }
 
 /// Identifier for a registered 9-slice image.
@@ -47,7 +47,7 @@ impl NineSliceRegistry {
 pub enum Background {
     None,
     Color([f32; 4]),
-    NineSlice { image_id: NineSliceId, border: f32 },
+    NineSlice { image_id: NineSliceId },
 }
 
 /// Style for a Box element.
@@ -249,18 +249,8 @@ pub fn flatten(
                         color: *color,
                     });
                 }
-                Background::NineSlice { image_id, border } => {
-                    emit_nine_slice(
-                        registry,
-                        *image_id,
-                        abs_x,
-                        abs_y,
-                        style.width,
-                        style.height,
-                        *border,
-                        vp,
-                        out,
-                    );
+                Background::NineSlice { image_id } => {
+                    emit_nine_slice(registry, *image_id, abs_x, abs_y, style.width, style.height, vp, out);
                 }
             }
 
@@ -289,7 +279,10 @@ pub fn flatten(
     }
 }
 
-/// Emit 9 textured quads for a 9-slice panel.
+/// Emit textured quads for a 9-slice panel.
+///
+/// Corners are drawn once at native size. Edges and center are tiled (repeated)
+/// at their native piece size, with a partial piece at the end if needed.
 #[allow(clippy::too_many_arguments)]
 fn emit_nine_slice(
     registry: &NineSliceRegistry,
@@ -298,7 +291,6 @@ fn emit_nine_slice(
     y: f32,
     w: f32,
     h: f32,
-    border: f32,
     vp: [f32; 2],
     out: &mut FlattenedUI,
 ) {
@@ -307,49 +299,81 @@ fn emit_nine_slice(
         None => return,
     };
 
-    let (uv_x, uv_y, uv_w, uv_h) = image.uv_rect;
-    let pw = image.pixel_width as f32;
-    let ph = image.pixel_height as f32;
+    // sizes: [left_w, center_w, right_w, top_h, center_h, bottom_h]
+    let piece_w = [image.sizes[0], image.sizes[1], image.sizes[2]];
+    let piece_h = [image.sizes[3], image.sizes[4], image.sizes[5]];
 
-    // Border in UV space
-    let bu = border / pw * uv_w;
-    let bv = border / ph * uv_h;
+    let left_w = piece_w[0].min(w / 2.0);
+    let right_w = piece_w[2].min(w / 2.0);
+    let center_w = (w - left_w - right_w).max(0.0);
 
-    // Clamp border to half the destination size
-    let bx = border.min(w / 2.0);
-    let by = border.min(h / 2.0);
+    let top_h = piece_h[0].min(h / 2.0);
+    let bottom_h = piece_h[2].min(h / 2.0);
+    let center_h = (h - top_h - bottom_h).max(0.0);
 
-    // Source UV regions:
-    //   left col:   uv_x .. uv_x + bu
-    //   center col: uv_x + bu .. uv_x + uv_w - bu
-    //   right col:  uv_x + uv_w - bu .. uv_x + uv_w
-    //   top row:    uv_y .. uv_y + bv
-    //   center row: uv_y + bv .. uv_y + uv_h - bv
-    //   bottom row: uv_y + uv_h - bv .. uv_y + uv_h
+    let col_x = [x, x + left_w, x + left_w + center_w];
+    let col_total_w = [left_w, center_w, right_w];
+    let row_y = [y, y + top_h, y + top_h + center_h];
+    let row_total_h = [top_h, center_h, bottom_h];
 
-    let col_uv = [uv_x, uv_x + bu, uv_x + uv_w - bu];
-    let col_uv_w = [bu, uv_w - 2.0 * bu, bu];
-    let row_uv = [uv_y, uv_y + bv, uv_y + uv_h - bv];
-    let row_uv_h = [bv, uv_h - 2.0 * bv, bv];
-
-    // Destination screen regions
-    let col_x = [x, x + bx, x + w - bx];
-    let col_w = [bx, w - 2.0 * bx, bx];
-    let row_y = [y, y + by, y + h - by];
-    let row_h = [by, h - 2.0 * by, by];
-
-    for r in 0..3 {
-        for c in 0..3 {
-            let dw = col_w[c];
-            let dh = row_h[r];
-            if dw <= 0.0 || dh <= 0.0 {
+    // uv_rects order: [NW, N, NE, W, C, E, SW, S, SE] = row-major
+    for r in 0..3usize {
+        for c in 0..3usize {
+            let total_w = col_total_w[c];
+            let total_h = row_total_h[r];
+            if total_w <= 0.0 || total_h <= 0.0 {
                 continue;
             }
+            let uv = image.uv_rects[r * 3 + c];
+            let is_corner = (r == 0 || r == 2) && (c == 0 || c == 2);
+            if is_corner {
+                // Corners: single quad at native size (already clamped above)
+                out.textured_rects.push(UITexturedRectInstance {
+                    rect: [col_x[c], row_y[r], total_w, total_h],
+                    atlas_rect: uv,
+                    viewport: vp,
+                });
+            } else {
+                // Edges and center: tile at native piece size
+                let tile_w = piece_w[c];
+                let tile_h = piece_h[r];
+                emit_tiled_quads(
+                    col_x[c], row_y[r], total_w, total_h, tile_w, tile_h, uv, vp, out,
+                );
+            }
+        }
+    }
+}
+
+/// Emit quads that tile a source piece across a destination rectangle.
+/// Partial tiles at the right/bottom edge use a cropped UV rect.
+#[allow(clippy::too_many_arguments)]
+fn emit_tiled_quads(
+    x: f32,
+    y: f32,
+    total_w: f32,
+    total_h: f32,
+    tile_w: f32,
+    tile_h: f32,
+    uv: [f32; 4],
+    vp: [f32; 2],
+    out: &mut FlattenedUI,
+) {
+    let mut dy = 0.0;
+    while dy < total_h {
+        let qh = tile_h.min(total_h - dy);
+        let uv_h = uv[3] * (qh / tile_h);
+        let mut dx = 0.0;
+        while dx < total_w {
+            let qw = tile_w.min(total_w - dx);
+            let uv_w = uv[2] * (qw / tile_w);
             out.textured_rects.push(UITexturedRectInstance {
-                rect: [col_x[c], row_y[r], dw, dh],
-                atlas_rect: [col_uv[c], row_uv[r], col_uv_w[c], row_uv_h[r]],
+                rect: [x + dx, y + dy, qw, qh],
+                atlas_rect: [uv[0], uv[1], uv_w, uv_h],
                 viewport: vp,
             });
+            dx += tile_w;
         }
+        dy += tile_h;
     }
 }
