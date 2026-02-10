@@ -322,16 +322,11 @@ fn build_tile_instances(
         .map(|t| ((t.coord.x, t.coord.y), t.terrain))
         .collect();
 
-    let mut vis_map: HashMap<(u32, u32), Visibility> = view
+    let vis_map: HashMap<(u32, u32), Visibility> = view
         .visible_tiles
         .iter()
         .map(|t| ((t.coord.x, t.coord.y), t.visibility))
         .collect();
-    // Treat fringe tiles as Visible for fog junction computation so the
-    // fog transition renders on the fringe rather than on discovered tiles.
-    for fringe in &view.fringe_tiles {
-        vis_map.insert((fringe.coord.x, fringe.coord.y), Visibility::Visible);
-    }
 
     let neighbor_terrain = |coord: TileCoord, dx: i32, dy: i32, fallback: Terrain| -> Terrain {
         let nx = (coord.x as i32 + dx).rem_euclid(view.map_width as i32) as u32;
