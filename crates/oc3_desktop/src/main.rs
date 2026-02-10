@@ -71,8 +71,8 @@ struct TextState {
 }
 
 struct RenderState {
+    text_state: TextState, // dropped before renderer so GPU resources release while device is alive
     renderer: Renderer,
-    text_state: TextState,
 }
 
 struct GameState {
@@ -981,6 +981,13 @@ impl ApplicationHandler for DesktopApp {
             }
             _ => {}
         }
+    }
+
+    fn exiting(&mut self, _event_loop: &ActiveEventLoop) {
+        // Drop render state while the event loop is still alive.
+        // On Linux the Vulkan surface drop needs a valid display connection;
+        // deferring this to after run_app() returns causes SIGSEGV.
+        self.render_state = None;
     }
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
