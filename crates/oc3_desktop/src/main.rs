@@ -208,7 +208,7 @@ impl DesktopApp {
         // On game start in human mode, select first moveable unit and center camera
         if !auto_play {
             if let Some(game) = &mut self.game_state {
-                Self::select_first_moveable_unit(game);
+                Self::select_next_unit(game);
             }
         }
     }
@@ -1638,7 +1638,7 @@ impl DesktopApp {
                 }
             }
             KeyCode::Enter | KeyCode::NumpadEnter => {
-                self.handle_end_turn();
+                self.handle_enter();
             }
             KeyCode::KeyF => {
                 self.handle_fortify();
@@ -1767,33 +1767,11 @@ impl DesktopApp {
             game.input.goto_mode = false;
 
             if result.errors.is_empty() {
-                // Set cheapest unit production on the new idle city
-                let available = game.engine.available_commands(game.viewing_player);
-                let mut cid = None;
-                for cmd in &available {
-                    if let oc3_core::protocol::AvailableCommand::SetProduction {
-                        city_id,
-                        options,
-                    } = cmd
-                    {
-                        let item = options
-                            .iter()
-                            .find(|o| !matches!(o.item, oc3_core::city::ProductionItem::Wealth))
-                            .or(options.first());
-                        if let Some(opt) = item {
-                            game.engine.submit_command(
-                                game.viewing_player,
-                                Command::SetProduction {
-                                    city_id: *city_id,
-                                    item: opt.item.clone(),
-                                },
-                            );
-                            cid = Some(*city_id);
-                        }
-                    }
-                }
-                game.cached_view = None;
-                cid
+                // Engine auto-sets cheapest production; extract city_id from events
+                result.events.iter().find_map(|e| match e {
+                    Event::CityFounded { city_id, .. } => Some(*city_id),
+                    _ => None,
+                })
             } else {
                 None
             }
@@ -1803,7 +1781,7 @@ impl DesktopApp {
         if let Some(cid) = founded_city_id {
             self.open_city_view(cid);
         } else if let Some(game) = &mut self.game_state {
-            Self::select_first_moveable_unit(game);
+            Self::select_next_unit(game);
         }
     }
 
@@ -1998,9 +1976,33 @@ impl DesktopApp {
         }
     }
 
+    /// Enter key handler: cycles through unhandled units, then ends the turn.
+    fn handle_enter(&mut self) {
+        // Check preconditions and try unit cycling
+        let has_units = {
+            let game = match &mut self.game_state {
+                Some(g) => g,
+                None => return,
+            };
+            if game.auto_play || game.game_over {
+                return;
+            }
+            if game.engine.current_player() != game.viewing_player {
+                return;
+            }
+            Self::select_next_unit(game)
+        };
+
+        if has_units {
+            return;
+        }
+
+        // No unhandled units — end turn
+        self.handle_end_turn();
+    }
+
     fn handle_end_turn(&mut self) {
-        // Check for idle cities first — redirect to city view if any need production
-        let idle_city_id = {
+        let needs_tech = {
             let game = match &mut self.game_state {
                 Some(g) => g,
                 None => return,
@@ -2012,63 +2014,36 @@ impl DesktopApp {
                 return;
             }
 
-            // Check if any owned city has no production set
-            if game.cached_view.is_none() {
-                game.cached_view = Some(game.get_view());
+            // Submit EndTurn for the human player
+            game.input.selected_unit = None;
+            game.input.goto_mode = false;
+            let result = game
+                .engine
+                .submit_command(game.viewing_player, Command::EndTurn);
+            game.cached_view = None;
+
+            if !result.errors.is_empty() {
+                return;
             }
-            let view = game.cached_view.as_ref().unwrap();
-            view.own_cities
-                .iter()
-                .find(|c| c.producing.is_none())
-                .map(|c| c.id)
+
+            // Process AI turns until it's the human's turn again (or game over)
+            Self::process_ai_turns(game);
+
+            // Reset cycle index for new turn and select first unit
+            game.input.unit_cycle_index = 0;
+            Self::select_next_unit(game);
+
+            // Check if tech popup needed at turn start:
+            // player has science income but no research selected
+            let view = game.get_view();
+            let needs = view.science_per_turn > 0 && view.researching.is_none();
+            game.cached_view = Some(view);
+            needs
         };
 
-        if let Some(cid) = idle_city_id {
-            // Open city view for the idle city — player must set production first
-            self.open_city_view(cid);
-            return;
-        }
-
-        // Check if research needs to be set
-        let needs_research = {
-            let game = match &mut self.game_state {
-                Some(g) => g,
-                None => return,
-            };
-            if game.cached_view.is_none() {
-                game.cached_view = Some(game.get_view());
-            }
-            let view = game.cached_view.as_ref().unwrap();
-            view.researching.is_none() && !view.own_cities.is_empty()
-        };
-
-        if needs_research {
+        if needs_tech {
             self.open_tech_popup();
-            return;
         }
-
-        let game = match &mut self.game_state {
-            Some(g) => g,
-            None => return,
-        };
-
-        // Submit EndTurn for the human player
-        game.input.selected_unit = None;
-        game.input.goto_mode = false;
-        let result = game
-            .engine
-            .submit_command(game.viewing_player, Command::EndTurn);
-        game.cached_view = None;
-
-        if !result.errors.is_empty() {
-            return;
-        }
-
-        // Process AI turns until it's the human's turn again (or game over)
-        Self::process_ai_turns(game);
-
-        // Auto-select first moveable unit
-        Self::select_first_moveable_unit(game);
     }
 
     /// Run all AI player turns until it's the human player's turn again.
@@ -2236,26 +2211,40 @@ impl DesktopApp {
         }
     }
 
-    /// Select the first unit belonging to the human player that still has movement
-    /// and hasn't been fortified, skipped, or assigned a destination.
-    fn select_first_moveable_unit(game: &mut GameState) {
+    /// Select the next unhandled unit belonging to the human player, cycling
+    /// through them by `unit_cycle_index`. Returns true if a unit was selected.
+    fn select_next_unit(game: &mut GameState) -> bool {
         let view = game.get_view();
-        let next = view.known_units.iter().find(|u| {
-            u.owner == game.viewing_player
-                && u.movement > 0
-                && !u.fortified
-                && !u.skipped
-                && u.current_action.is_none()
-                && u.destination.is_none()
-        });
-        if let Some(unit) = next {
-            game.input.selected_unit = Some(unit.id);
-            game.camera.center_on(unit.position);
-        } else {
-            game.input.selected_unit = None;
-        }
+        let mut eligible: Vec<_> = view
+            .known_units
+            .iter()
+            .filter(|u| {
+                u.owner == game.viewing_player
+                    && u.movement > 0
+                    && !u.fortified
+                    && !u.skipped
+                    && u.current_action.is_none()
+                    && u.destination.is_none()
+            })
+            .map(|u| (u.id, u.position))
+            .collect();
+        // Stable ordering by unit ID
+        eligible.sort_by_key(|(id, _)| (id.index, id.generation));
+
         game.input.goto_mode = false;
         game.cached_view = Some(view);
+
+        if eligible.is_empty() {
+            game.input.selected_unit = None;
+            return false;
+        }
+
+        let idx = game.input.unit_cycle_index % eligible.len();
+        let (uid, pos) = eligible[idx];
+        game.input.selected_unit = Some(uid);
+        game.camera.center_on(pos);
+        game.input.unit_cycle_index = idx + 1;
+        true
     }
 
     fn update_and_render(&mut self) {
@@ -2322,7 +2311,7 @@ impl DesktopApp {
         // Auto-cycle when queued animations finish
         if !game.animations.is_busy() && game.pending_auto_cycle {
             game.pending_auto_cycle = false;
-            Self::select_first_moveable_unit(game);
+            Self::select_next_unit(game);
         }
 
         // --- Screen-specific rendering ---
@@ -2380,18 +2369,19 @@ impl DesktopApp {
         let path_line_instances = apply_wrap_path_line(&path_lines, &wrap_offsets);
 
         // Build selection circle instance for the selected unit's tile
-        let selection_circle_instances: Vec<SelectionCircleInstance> = if let Some(tile) = selected_tile {
-            wrap_offsets
-                .iter()
-                .map(|off| SelectionCircleInstance {
-                    position: [tile.x as f32 + off, tile.y as f32],
-                    alpha: selection_pulse,
-                    _pad: 0.0,
-                })
-                .collect()
-        } else {
-            Vec::new()
-        };
+        let selection_circle_instances: Vec<SelectionCircleInstance> =
+            if let Some(tile) = selected_tile {
+                wrap_offsets
+                    .iter()
+                    .map(|off| SelectionCircleInstance {
+                        position: [tile.x as f32 + off, tile.y as f32],
+                        alpha: selection_pulse,
+                        _pad: 0.0,
+                    })
+                    .collect()
+            } else {
+                Vec::new()
+            };
 
         let (raw_units, raw_batches) =
             build_unit_instances(view, &game.animations, &rs.renderer.unit_atlas);
@@ -2624,7 +2614,8 @@ impl DesktopApp {
 
         rs.renderer.upload_tiles(&tile_instances);
         rs.renderer.upload_path_lines(&path_line_instances);
-        rs.renderer.upload_selection_circles(&selection_circle_instances);
+        rs.renderer
+            .upload_selection_circles(&selection_circle_instances);
         rs.renderer.upload_units(&unit_instances, unit_batches);
         rs.renderer.upload_cities(&city_instances);
 
@@ -2668,13 +2659,9 @@ impl DesktopApp {
         rs.renderer.upload_minimap_tiles(&minimap_tile_instances);
 
         // Use adaptive extent: zoom into revealed area when it's smaller than the full map
-        let (iso_map_cx, iso_map_cy, iso_map_w, iso_map_h) = minimap_visible_extent(
-            view,
-            map_width_f,
-            map_height_f,
-            view.wrap_y,
-        )
-        .unwrap_or_else(|| minimap_iso_extent(map_width_f, map_height_f, view.wrap_y));
+        let (iso_map_cx, iso_map_cy, iso_map_w, iso_map_h) =
+            minimap_visible_extent(view, map_width_f, map_height_f, view.wrap_y)
+                .unwrap_or_else(|| minimap_iso_extent(map_width_f, map_height_f, view.wrap_y));
         let minimap_zoom = (minimap_w / iso_map_w).min(minimap_h / iso_map_h);
         let minimap_camera = CameraUniform {
             center: [iso_map_cx, iso_map_cy],
@@ -3076,13 +3063,9 @@ impl DesktopApp {
         let minimap_tile_instances = build_minimap_tiles(view);
         rs.renderer.upload_minimap_tiles(&minimap_tile_instances);
 
-        let (iso_map_cx, iso_map_cy, iso_map_w, iso_map_h) = minimap_visible_extent(
-            view,
-            map_width_f,
-            map_height_f,
-            view.wrap_y,
-        )
-        .unwrap_or_else(|| minimap_iso_extent(map_width_f, map_height_f, view.wrap_y));
+        let (iso_map_cx, iso_map_cy, iso_map_w, iso_map_h) =
+            minimap_visible_extent(view, map_width_f, map_height_f, view.wrap_y)
+                .unwrap_or_else(|| minimap_iso_extent(map_width_f, map_height_f, view.wrap_y));
         let minimap_zoom = (minimap_w / iso_map_w).min(minimap_h / iso_map_h);
         let minimap_camera = CameraUniform {
             center: [iso_map_cx, iso_map_cy],

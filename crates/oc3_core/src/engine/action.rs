@@ -228,6 +228,8 @@ impl Engine {
                 ],
             );
             self.reassign_city_tiles(*city_id);
+            // Auto-set cheapest production (after hooks, which may add Palace)
+            self.auto_set_cheapest_production(*city_id);
         }
 
         // Update visibility

@@ -113,7 +113,7 @@ fn found_city(
         .expect("CityFounded event missing");
 
     // Auto-set research if player doesn't have research set yet
-    // (required for EndTurn to succeed when player has cities)
+    // (ensures science accumulates during tests)
     {
         let world = engine.world.borrow();
         let needs_research = world
@@ -153,7 +153,7 @@ fn set_production_warrior(engine: &mut Engine, player: PlayerId, city_id: crate:
 }
 
 /// Sets research to the first available tech. Used by tests that need
-/// EndTurn to succeed (which now requires research to be set if techs are available).
+/// science to accumulate (or that previously required research for EndTurn).
 fn set_research(engine: &mut Engine, player: PlayerId) {
     let techs = engine.available_techs(player);
     if let Some(tech) = techs.first() {

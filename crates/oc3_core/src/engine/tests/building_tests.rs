@@ -175,10 +175,10 @@ fn test_building_production_completes_and_adds_to_city() {
         "City should have granary after production completes"
     );
 
-    // Production should be cleared
+    // Production should be auto-set to next cheapest option
     assert!(
-        world.cities.producing[idx].is_none(),
-        "Production should be None after building completes"
+        world.cities.producing[idx].is_some(),
+        "Production should be auto-set after building completes"
     );
 }
 

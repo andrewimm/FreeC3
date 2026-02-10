@@ -215,7 +215,7 @@ fn test_tech_completion_with_overflow() {
 }
 
 #[test]
-fn test_end_turn_blocked_without_research() {
+fn test_end_turn_allowed_without_research() {
     let mut engine = Engine::new_game(&test_config()).unwrap();
     let city_id = found_city(&mut engine, PlayerId(0), TileCoord { x: 5, y: 5 }, "Rome");
     set_production_warrior(&mut engine, PlayerId(0), city_id);
@@ -240,10 +240,12 @@ fn test_end_turn_blocked_without_research() {
         engine.submit_command(PlayerId(0), Command::SkipUnit { unit_id: uid });
     }
 
+    // EndTurn should succeed even without research set (tech popup shown at turn start)
     let result = engine.submit_command(PlayerId(0), Command::EndTurn);
     assert!(
-        !result.is_ok(),
-        "EndTurn should be blocked when research is not set"
+        result.is_ok(),
+        "EndTurn should succeed without research set: {:?}",
+        result.errors
     );
 }
 
@@ -360,13 +362,13 @@ fn test_available_commands_includes_set_research() {
         "available_commands should include SetResearch when research not set"
     );
 
-    // EndTurn should NOT be available
+    // EndTurn should still be available (research no longer blocks EndTurn)
     let has_end_turn = commands
         .iter()
         .any(|c| matches!(c, crate::protocol::AvailableCommand::EndTurn));
     assert!(
-        !has_end_turn,
-        "EndTurn should not be available when research not set"
+        has_end_turn,
+        "EndTurn should be available even when research not set"
     );
 }
 

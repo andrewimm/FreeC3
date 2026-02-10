@@ -5,6 +5,27 @@ use crate::types::{PlayerId, TileCoord};
 use super::Engine;
 
 impl Engine {
+    /// Automatically sets the cheapest available production for a city.
+    /// Prefers the cheapest non-Wealth option; falls back to Wealth if nothing else.
+    /// Used after city founding (once hooks have run) and after production completion.
+    pub(super) fn auto_set_cheapest_production(&self, city_id: CityId) {
+        let options = self.buildable_options(city_id);
+        let chosen = options
+            .iter()
+            .filter(|o| !matches!(o.item, crate::city::ProductionItem::Wealth))
+            .min_by_key(|o| o.cost)
+            .or(options.first());
+        if let Some(opt) = chosen {
+            let cost = opt.cost;
+            let item = opt.item.clone();
+            let mut world = self.world.borrow_mut();
+            if let Some(idx) = world.cities.get(city_id) {
+                world.cities.producing[idx] = Some(item);
+                world.cities.production_cost[idx] = cost;
+            }
+        }
+    }
+
     /// Returns the tiles within a city's workable radius (Chebyshev distance 2, 21-tile "fat cross").
     /// Static method that takes a TileStore reference.
     // TODO: Refine to match actual Civ3 fat cross shape (exclude the 4 outermost corners)
@@ -892,16 +913,14 @@ impl Engine {
                         _ => {}
                     }
 
-                    // Reset production: clear producing and set overflow
-                    // Also reduce population by 2 (min 1) if a settler was produced
+                    // Reset production and set overflow shields.
+                    // Also reduce population by 2 (min 1) if a settler was produced.
                     {
                         let mut world = self.world.borrow_mut();
                         let idx = match world.cities.get(city_id) {
                             Some(i) => i,
                             None => continue,
                         };
-                        world.cities.producing[idx] = None;
-                        world.cities.production_cost[idx] = 0;
                         world.cities.shield_stockpile[idx] = overflow;
 
                         if is_settler_type {
@@ -919,6 +938,9 @@ impl Engine {
                     if matches!(producing, Some(crate::city::ProductionItem::Unit { .. })) {
                         self.update_visibility(player);
                     }
+
+                    // Auto-set cheapest production for the city
+                    self.auto_set_cheapest_production(city_id);
                 } else {
                     // Just update shield stockpile
                     let mut world = self.world.borrow_mut();

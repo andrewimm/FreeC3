@@ -949,20 +949,18 @@ fn test_city_production_overflow_carries_over() {
 }
 
 #[test]
-fn test_city_no_production_set_blocks_end_turn() {
+fn test_city_auto_production_allows_end_turn() {
     let mut engine = Engine::new_game(&test_config()).unwrap();
     let _city_id = found_city(&mut engine, PlayerId(0), TileCoord { x: 5, y: 5 }, "Rome");
 
-    // Don't set any production — EndTurn should be rejected
+    // City has auto-set production after founding, so EndTurn should succeed
+    // (assuming no unhandled units and research is set)
     let result = engine.submit_command(PlayerId(0), Command::EndTurn);
     assert!(
-        !result.is_ok(),
-        "EndTurn should fail when a city has no production set"
+        result.is_ok(),
+        "EndTurn should succeed when city has auto-set production: {:?}",
+        result.errors
     );
-    assert!(result.errors.iter().any(|e| matches!(
-        e,
-        GameError::Custom(msg) if msg.contains("production")
-    )));
 }
 
 #[test]
@@ -1168,7 +1166,7 @@ fn test_city_visibility_extends_from_border() {
 }
 
 #[test]
-fn test_production_completion_resets_producing_to_none() {
+fn test_production_completion_auto_sets_new_production() {
     let mut engine = Engine::new_game(&test_config()).unwrap();
     let city_id = found_city(&mut engine, PlayerId(0), TileCoord { x: 5, y: 5 }, "Rome");
     set_production_warrior(&mut engine, PlayerId(0), city_id);
@@ -1185,31 +1183,34 @@ fn test_production_completion_resets_producing_to_none() {
     engine.submit_command(PlayerId(0), Command::EndTurn);
     engine.submit_command(PlayerId(1), Command::EndTurn);
 
-    // After completion, producing should be None
+    // After completion, production should be auto-set to cheapest option
     let world = engine.world.borrow();
     let idx = world.cities.get(city_id).unwrap();
     assert!(
-        world.cities.producing[idx].is_none(),
-        "producing should reset to None after completion"
+        world.cities.producing[idx].is_some(),
+        "producing should be auto-set after completion"
     );
-    assert_eq!(
-        world.cities.production_cost[idx], 0,
-        "production cost should reset to 0 after completion"
+    assert!(
+        world.cities.production_cost[idx] > 0,
+        "production cost should be set for auto-selected item"
     );
 }
 
 #[test]
-fn test_end_turn_absent_from_available_commands_when_city_idle() {
+fn test_city_founding_auto_sets_production() {
     let mut engine = Engine::new_game(&test_config()).unwrap();
-    let _city_id = found_city(&mut engine, PlayerId(0), TileCoord { x: 5, y: 5 }, "Rome");
+    let city_id = found_city(&mut engine, PlayerId(0), TileCoord { x: 5, y: 5 }, "Rome");
 
-    let commands = engine.available_commands(PlayerId(0));
-    let has_end_turn = commands
-        .iter()
-        .any(|c| matches!(c, AvailableCommand::EndTurn));
+    // City should have production auto-set after founding
+    let world = engine.world.borrow();
+    let idx = world.cities.get(city_id).unwrap();
     assert!(
-        !has_end_turn,
-        "EndTurn should not appear when a city has no production set"
+        world.cities.producing[idx].is_some(),
+        "newly founded city should have production auto-set"
+    );
+    assert!(
+        world.cities.production_cost[idx] > 0,
+        "production cost should be set for auto-selected item"
     );
 }
 

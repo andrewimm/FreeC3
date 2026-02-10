@@ -311,7 +311,7 @@ impl Engine {
             Option<String>,
             Option<(i32, i32)>,
         )> = Vec::new();
-        let mut city_ids_for_player: Vec<(crate::id::CityId, bool)> = Vec::new();
+        let mut city_ids_for_player: Vec<crate::id::CityId> = Vec::new();
         let has_unhandled_unit;
 
         {
@@ -422,11 +422,10 @@ impl Engine {
                 }
             }
 
-            // Collect city info for production options (built outside borrow)
+            // Collect city IDs for production options (built outside borrow)
             for (cid, idx) in world.cities.iter_alive() {
                 if world.cities.owner[idx] == player {
-                    let has_prod = world.cities.producing[idx].is_some();
-                    city_ids_for_player.push((cid, has_prod));
+                    city_ids_for_player.push(cid);
                 }
             }
 
@@ -443,8 +442,7 @@ impl Engine {
         }
 
         // SetProduction: build options per city using can_produce callbacks
-        let has_idle_city = city_ids_for_player.iter().any(|(_, has_prod)| !has_prod);
-        for (city_id, _) in &city_ids_for_player {
+        for city_id in &city_ids_for_player {
             let options = self.buildable_options(*city_id);
             commands.push(AvailableCommand::SetProduction {
                 city_id: *city_id,
@@ -461,22 +459,15 @@ impl Engine {
                 .get(player.0 as usize)
                 .is_some_and(|p| p.researching.is_none())
         };
-        let tech_options = if needs_research {
+        if needs_research {
             let techs = self.available_techs(player);
             if !techs.is_empty() {
-                commands.push(AvailableCommand::SetResearch {
-                    options: techs.clone(),
-                });
+                commands.push(AvailableCommand::SetResearch { options: techs });
             }
-            techs
-        } else {
-            Vec::new()
-        };
-        let needs_research = needs_research && !tech_options.is_empty();
+        }
 
-        // EndTurn is only available when all cities have production set,
-        // all units have been handled, and research is set (if applicable)
-        if !has_idle_city && !has_unhandled_unit && !needs_research {
+        // EndTurn is only available when all units have been handled
+        if !has_unhandled_unit {
             commands.push(AvailableCommand::EndTurn);
         }
 
@@ -532,20 +523,8 @@ impl Engine {
     }
 
     fn handle_end_turn(&mut self, player: PlayerId) -> CommandResult {
-        // Track whether we need to check research (computed inside borrow, checked outside)
-        let needs_research_check;
-
         {
             let world = self.world.borrow();
-
-            // Validate all cities have production set
-            for (_, idx) in world.cities.iter_alive() {
-                if world.cities.owner[idx] == player && world.cities.producing[idx].is_none() {
-                    return CommandResult::err(GameError::Custom(
-                        "all cities must have production set".to_string(),
-                    ));
-                }
-            }
 
             // Validate all units have been handled (moved, fortified, skipped, performing an action,
             // or have a destination set for auto-move)
@@ -562,22 +541,6 @@ impl Engine {
                     "all units must be moved, fortified, or skipped".to_string(),
                 ));
             }
-
-            // Check if research validation is needed
-            needs_research_check = world.players.get(player.0 as usize).is_some_and(|p| {
-                p.researching.is_none()
-                    && world
-                        .cities
-                        .iter_alive()
-                        .any(|(_, idx)| world.cities.owner[idx] == player)
-            });
-        }
-
-        // Validate research is set (outside borrow since available_techs borrows world)
-        if needs_research_check && !self.available_techs(player).is_empty() {
-            return CommandResult::err(GameError::Custom(
-                "must set research before ending turn".to_string(),
-            ));
         }
 
         let mut events = Vec::new();

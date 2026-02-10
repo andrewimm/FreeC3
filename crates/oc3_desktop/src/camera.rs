@@ -148,7 +148,6 @@ impl Camera {
         self.constrain_position();
     }
 
-
     /// Update viewport dimensions (e.g., on window resize).
     pub fn set_viewport(&mut self, width: f32, height: f32) {
         self.viewport_width = width;

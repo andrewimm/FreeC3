@@ -19,6 +19,8 @@ pub struct InputState {
     pub mouse_buttons_held: HashSet<MouseButton>,
     /// Goto mode: press G to enter, left-click to commit move, Escape to cancel.
     pub goto_mode: bool,
+    /// Index for cycling through unhandled units with Enter.
+    pub unit_cycle_index: usize,
 }
 
 impl InputState {
@@ -30,6 +32,7 @@ impl InputState {
             keys_held: HashSet::new(),
             mouse_buttons_held: HashSet::new(),
             goto_mode: false,
+            unit_cycle_index: 0,
         }
     }
 }
