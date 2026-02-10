@@ -236,38 +236,36 @@ impl TerrainAtlas {
         }
     }
 
-    /// Returns atlas UV rect for a terrain tile given its center terrain and
-    /// 4 edge-sharing neighbors [N, W, E, S].
+    /// Returns atlas UV rect for a junction between 4 tiles.
     ///
-    /// The 9×9 grid in each PCX encodes 3^4 = 81 variants:
-    ///   index = N_slot×1 + W_slot×3 + E_slot×9 + S_slot×27
-    ///   col = index % 9,  row = index / 9
-    pub fn get_rect(&self, center: Terrain, neighbors: [Terrain; 4]) -> [f32; 4] {
+    /// `terrains` = [N, W, E, S] where each is the terrain of one of the 4
+    /// grid cells meeting at this junction point. Unlike `get_rect`, there is
+    /// no "center" terrain — the PCX tile represents the junction itself.
+    pub fn get_junction_rect(&self, terrains: [Terrain; 4]) -> [f32; 4] {
         if self.files.is_empty() {
             return [0.0; 4];
         }
 
-        // Collect all unique terrains we need to represent
-        let mut needed: HashSet<Terrain> = HashSet::new();
-        needed.insert(center);
-        for &n in &neighbors {
-            needed.insert(n);
-        }
-
-        // Find the best file: must contain all needed terrains (deduplicated).
-        // Prefer files that contain the center terrain.
-        let file = match self.select_file(center, &needed) {
+        let file = match self.select_file_for_junction(&terrains) {
             Some(f) => f,
             None => return [0.0; 4],
         };
 
-        // Map each neighbor to a slot (0, 1, or 2) in the file's terrain triplet.
-        // If a neighbor terrain isn't in the file, substitute the center terrain's slot.
-        let center_slot = terrain_slot(&file.terrains, center);
-        let n_slot = terrain_slot_or(&file.terrains, neighbors[0], center_slot);
-        let w_slot = terrain_slot_or(&file.terrains, neighbors[1], center_slot);
-        let e_slot = terrain_slot_or(&file.terrains, neighbors[2], center_slot);
-        let s_slot = terrain_slot_or(&file.terrains, neighbors[3], center_slot);
+        // Find a fallback slot: first junction terrain present in the file.
+        let fallback_slot = terrains
+            .iter()
+            .find_map(|&t| {
+                file.terrains
+                    .iter()
+                    .position(|&ft| ft == t)
+                    .map(|i| i as u32)
+            })
+            .unwrap_or(0);
+
+        let n_slot = terrain_slot_or(&file.terrains, terrains[0], fallback_slot);
+        let w_slot = terrain_slot_or(&file.terrains, terrains[1], fallback_slot);
+        let e_slot = terrain_slot_or(&file.terrains, terrains[2], fallback_slot);
+        let s_slot = terrain_slot_or(&file.terrains, terrains[3], fallback_slot);
 
         let index = n_slot + w_slot * 3 + e_slot * 9 + s_slot * 27;
         let col = index % 9;
@@ -284,10 +282,12 @@ impl TerrainAtlas {
         ]
     }
 
-    /// Select the best PCX file for the given center terrain and needed terrain set.
-    fn select_file(&self, center: Terrain, needed: &HashSet<Terrain>) -> Option<&LoadedFile> {
-        // Only terrains covered by PCX files
-        if !is_pcx_terrain(center) {
+    /// Select the best PCX file for a junction of 4 terrains (no center requirement).
+    /// Scores files by how many of the 4 junction terrains they contain.
+    /// Tiebreak: prefer files containing terrains[0] (the N terrain).
+    fn select_file_for_junction(&self, terrains: &[Terrain; 4]) -> Option<&LoadedFile> {
+        // Check that at least one junction terrain is a PCX terrain
+        if !terrains.iter().any(|t| is_pcx_terrain(*t)) {
             return None;
         }
 
@@ -297,20 +297,17 @@ impl TerrainAtlas {
         for file in &self.files {
             let file_set: HashSet<Terrain> = file.terrains.iter().copied().collect();
 
-            // File must contain the center terrain
-            if !file_set.contains(&center) {
-                continue;
-            }
-
-            // Score: how many of the needed terrains does this file cover?
+            // Score: how many of the 4 junction terrains does this file cover?
             let mut score: i32 = 0;
-            for t in needed {
-                if file_set.contains(t) {
+            for t in terrains {
+                if is_pcx_terrain(*t) && file_set.contains(t) {
                     score += 1;
                 }
             }
 
-            if score > best_score {
+            if score > best_score
+                || (score == best_score && file_set.contains(&terrains[0]))
+            {
                 best_score = score;
                 best = Some(file);
             }
@@ -359,17 +356,6 @@ fn is_pcx_terrain(t: Terrain) -> bool {
         t,
         Terrain::Grassland | Terrain::Plains | Terrain::Desert | Terrain::Tundra | Terrain::Coast
     )
-}
-
-/// Find the slot index (0, 1, or 2) for a terrain in a file's terrain triplet.
-/// Returns the first matching slot.
-fn terrain_slot(terrains: &[Terrain; 3], target: Terrain) -> u32 {
-    for (i, &t) in terrains.iter().enumerate() {
-        if t == target {
-            return i as u32;
-        }
-    }
-    0
 }
 
 /// Find the slot for a terrain, or return a fallback slot if not found.

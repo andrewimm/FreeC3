@@ -390,17 +390,23 @@ fn build_tile_instances(
         );
         let border_color = tile.owner.map(player_color).unwrap_or([0.0; 3]);
 
-        // For hills: render grassland base + hill overlay
+        // Junction-based terrain rendering: each diamond sits at the junction
+        // of 4 grid cells: N=tile itself, W=south, E=east, S=SE diagonal.
+        let hill_to_grass = |t: Terrain| -> Terrain {
+            if t == Terrain::Hill {
+                Terrain::Grassland
+            } else {
+                t
+            }
+        };
+
+        let jn = hill_to_grass(tile.terrain);
+        let jw = hill_to_grass(neighbor_terrain(tile.coord, 0, 1, tile.terrain));
+        let je = hill_to_grass(neighbor_terrain(tile.coord, 1, 0, tile.terrain));
+        let js = hill_to_grass(neighbor_terrain(tile.coord, 1, 1, tile.terrain));
+
         let (atlas_rect, overlay_rect) = if tile.terrain == Terrain::Hill {
-            let base = terrain_atlas.get_rect(
-                Terrain::Grassland,
-                [
-                    neighbor_terrain(tile.coord, 0, -1, Terrain::Grassland),
-                    neighbor_terrain(tile.coord, -1, 0, Terrain::Grassland),
-                    neighbor_terrain(tile.coord, 1, 0, Terrain::Grassland),
-                    neighbor_terrain(tile.coord, 0, 1, Terrain::Grassland),
-                ],
-            );
+            let base = terrain_atlas.get_junction_rect([jn, jw, je, js]);
             let is_elevated = |dx: i32, dy: i32| -> bool {
                 let t = neighbor_terrain(tile.coord, dx, dy, tile.terrain);
                 matches!(t, Terrain::Hill | Terrain::Mountain)
@@ -415,15 +421,7 @@ fn build_tile_instances(
             let overlay = terrain_atlas.get_hill_rect(diag);
             (base, overlay)
         } else {
-            let base = terrain_atlas.get_rect(
-                tile.terrain,
-                [
-                    neighbor_terrain(tile.coord, 0, -1, tile.terrain),
-                    neighbor_terrain(tile.coord, -1, 0, tile.terrain),
-                    neighbor_terrain(tile.coord, 1, 0, tile.terrain),
-                    neighbor_terrain(tile.coord, 0, 1, tile.terrain),
-                ],
-            );
+            let base = terrain_atlas.get_junction_rect([jn, jw, je, js]);
             (base, [0.0; 4])
         };
 
