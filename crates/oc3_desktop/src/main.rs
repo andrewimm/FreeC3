@@ -34,9 +34,11 @@ mod instances;
 mod menu;
 mod renderer;
 mod screen;
+mod tech_dialog;
 mod terrain_atlas;
 mod ui_atlas;
 mod ui_box;
+mod ui_component;
 mod ui_layer;
 mod unit_atlas;
 
@@ -51,7 +53,9 @@ use instances::{
 };
 use renderer::{Renderer, UnitDrawBatch};
 use screen::UIScreen;
+use tech_dialog::{TechDialog, TechDialogAction, TechDialogProps, TechItem};
 use ui_box::{BoxImage, BoxState, UIBox};
+use ui_component::{flatten, BuildCtx, FlattenedUI, StateStore};
 use ui_layer::{build_layer_visuals, LayerEvent, PopupMenu, PopupMenuItem, RectElement, UILayer};
 
 const MAP_WIDTH: u32 = 64;
@@ -73,6 +77,11 @@ struct TextState {
 struct RenderState {
     text_state: TextState, // dropped before renderer so GPU resources release while device is alive
     renderer: Renderer,
+}
+
+/// A component-based dialog currently active on screen.
+enum ActiveDialog {
+    TechSelect { options: Vec<TechItem> },
 }
 
 struct GameState {
@@ -113,6 +122,16 @@ struct GameState {
     hovered_box_index: Option<usize>,
     /// Which action box is currently being pressed (mouse down).
     active_box_index: Option<usize>,
+    /// Component system state store (persists across frames).
+    component_state: StateStore,
+    /// Active component-based dialog (if any).
+    active_dialog: Option<ActiveDialog>,
+    /// Consumed key for component dialog input (set during frame, cleared after build).
+    dialog_key_pressed: Option<KeyCode>,
+    /// Consumed scroll delta for component dialog input.
+    dialog_scroll_delta: f32,
+    /// Whether mouse was clicked this frame for component dialog input.
+    dialog_mouse_clicked: bool,
 }
 
 impl GameState {
@@ -206,6 +225,11 @@ impl DesktopApp {
             action_boxes: Vec::new(),
             hovered_box_index: None,
             active_box_index: None,
+            component_state: StateStore::new(),
+            active_dialog: None,
+            dialog_key_pressed: None,
+            dialog_scroll_delta: 0.0,
+            dialog_mouse_clicked: false,
         });
 
         // On game start in human mode, select first moveable unit and center camera
@@ -964,12 +988,15 @@ impl ApplicationHandler for DesktopApp {
             }
             WindowEvent::MouseWheel { delta, .. } => {
                 if let Some(game) = &mut self.game_state {
-                    // Pass scroll to top layer if any
-                    if !game.ui_layers.is_empty() {
-                        let scroll_delta = match delta {
-                            winit::event::MouseScrollDelta::LineDelta(_, y) => y,
-                            winit::event::MouseScrollDelta::PixelDelta(pos) => pos.y as f32,
-                        };
+                    let scroll_delta = match delta {
+                        winit::event::MouseScrollDelta::LineDelta(_, y) => y,
+                        winit::event::MouseScrollDelta::PixelDelta(pos) => pos.y as f32,
+                    };
+                    // Component dialog consumes scroll when active
+                    if game.active_dialog.is_some() {
+                        game.dialog_scroll_delta += scroll_delta;
+                    } else if !game.ui_layers.is_empty() {
+                        // Pass scroll to top layer if any
                         if let Some(top) = game.ui_layers.last_mut() {
                             top.handle_scroll(scroll_delta);
                         }
@@ -1079,6 +1106,14 @@ impl DesktopApp {
     }
 
     fn handle_mouse_click(&mut self, button: winit::event::MouseButton) {
+        // Component dialog consumes all clicks when active
+        if let Some(game) = &mut self.game_state {
+            if game.active_dialog.is_some() && button == winit::event::MouseButton::Left {
+                game.dialog_mouse_clicked = true;
+                return;
+            }
+        }
+
         // Layer-first input dispatch
         if let Some(game) = &mut self.game_state {
             if !game.ui_layers.is_empty() && button == winit::event::MouseButton::Left {
@@ -1385,14 +1420,6 @@ impl DesktopApp {
     }
 
     fn open_tech_popup(&mut self) {
-        let (w, h) = match &self.render_state {
-            Some(rs) => (
-                rs.renderer.config.width as f32,
-                rs.renderer.config.height as f32,
-            ),
-            None => return,
-        };
-
         let game = match &mut self.game_state {
             Some(g) => g,
             None => return,
@@ -1411,28 +1438,16 @@ impl DesktopApp {
                 return;
             }
 
-            let items: Vec<PopupMenuItem> = options
+            let items: Vec<TechItem> = options
                 .iter()
-                .map(|opt| PopupMenuItem {
-                    label: opt.name.clone(),
-                    detail: Some(format!("{} sci", opt.cost)),
-                    enabled: true,
+                .map(|opt| TechItem {
+                    id: opt.id.clone(),
+                    name: opt.name.clone(),
+                    cost: opt.cost,
                 })
                 .collect();
 
-            let menu = PopupMenu::new(
-                Some("Choose Research".to_string()),
-                items,
-                w / 2.0 - 160.0,
-                h / 3.0,
-                w,
-                h,
-            );
-
-            game.ui_layers.push(UILayer::TechPopup {
-                menu,
-                options: options.clone(),
-            });
+            game.active_dialog = Some(ActiveDialog::TechSelect { options: items });
         }
     }
 
@@ -1568,6 +1583,14 @@ impl DesktopApp {
     }
 
     fn handle_key(&mut self, key: KeyCode) {
+        // Component dialog consumes all keys when active
+        if let Some(game) = &mut self.game_state {
+            if game.active_dialog.is_some() {
+                game.dialog_key_pressed = Some(key);
+                return;
+            }
+        }
+
         // Layer-first input dispatch
         if let Some(game) = &mut self.game_state {
             if !game.ui_layers.is_empty() {
@@ -2169,12 +2192,6 @@ impl DesktopApp {
                     }
                 }
             }
-            LayerEvent::TechSelected { tech_id } => {
-                game.engine
-                    .submit_command(game.viewing_player, Command::SetResearch { tech_id });
-                game.cached_view = None;
-                game.ui_layers.pop();
-            }
             LayerEvent::DebugCommand { command } => {
                 Self::process_debug_command(game, &command);
             }
@@ -2621,12 +2638,85 @@ impl DesktopApp {
                 (ix, iy, turns.to_string())
             });
 
-        let (layer_rects, layer_texts) = build_layer_visuals(&game.ui_layers);
+        let (mut layer_rects, mut layer_texts) = build_layer_visuals(&game.ui_layers);
+
+        // Build component dialog (if active)
+        let width = rs.renderer.config.width;
+        let height = rs.renderer.config.height;
+        let vw = width as f32;
+        let vh = height as f32;
+
+        let mut dialog_nine_slices: Vec<UITexturedRectInstance> = Vec::new();
+        // Deferred action from component dialog (processed after view borrow is dropped)
+        let mut deferred_tech_select: Option<String> = None;
+        let mut deferred_dialog_close = false;
+        if game.active_dialog.is_some() {
+            let mouse_pos = game.input.mouse_screen_pos;
+            let mouse_clicked = game.dialog_mouse_clicked;
+            let key_pressed = game.dialog_key_pressed.take();
+            let scroll_delta = game.dialog_scroll_delta;
+            game.dialog_mouse_clicked = false;
+            game.dialog_scroll_delta = 0.0;
+
+            let nine_slice_id = rs.renderer.dialog_nine_slice_id;
+            let nine_slice_border = 16.0;
+
+            let dialog_action = match &game.active_dialog {
+                Some(ActiveDialog::TechSelect { options }) => {
+                    let props = TechDialogProps {
+                        options: options
+                            .iter()
+                            .map(|o| TechItem {
+                                id: o.id.clone(),
+                                name: o.name.clone(),
+                                cost: o.cost,
+                            })
+                            .collect(),
+                        nine_slice_id,
+                        nine_slice_border,
+                    };
+                    let mut ctx = BuildCtx::new(
+                        &mut game.component_state,
+                        mouse_pos,
+                        mouse_clicked,
+                        key_pressed,
+                        scroll_delta,
+                        vw,
+                        vh,
+                    );
+                    let (element, action) = ctx.component::<TechDialog>(&props);
+                    let mut flat = FlattenedUI::new();
+                    flatten(
+                        &element,
+                        0.0,
+                        0.0,
+                        [vw, vh],
+                        &rs.renderer.nine_slice_registry,
+                        &mut flat,
+                    );
+                    layer_rects.extend(flat.rects);
+                    layer_texts.extend(flat.texts);
+                    dialog_nine_slices = flat.textured_rects;
+                    action
+                }
+                None => None,
+            };
+
+            // Defer dialog action processing (view borrow still active)
+            if let Some(action) = dialog_action {
+                match action {
+                    TechDialogAction::SelectTech { tech_id } => {
+                        deferred_tech_select = Some(tech_id);
+                    }
+                    TechDialogAction::Close => {
+                        deferred_dialog_close = true;
+                    }
+                }
+            }
+        }
 
         rs.renderer.update_camera(&camera_uniform);
 
-        let width = rs.renderer.config.width;
-        let height = rs.renderer.config.height;
         rs.text_state
             .viewport
             .update(&rs.renderer.queue, Resolution { width, height });
@@ -2638,13 +2728,14 @@ impl DesktopApp {
         rs.renderer.upload_units(&unit_instances, unit_batches);
         rs.renderer.upload_cities(&city_instances);
 
+        // Upload dialog 9-slice quads
+        rs.renderer.upload_dialog_nine_slices(&dialog_nine_slices);
+
         // Upload UI layer rects
-        let ui_rect_instances = rects_to_instances(&layer_rects, width as f32, height as f32);
+        let ui_rect_instances = rects_to_instances(&layer_rects, vw, vh);
         rs.renderer.upload_ui_rects(&ui_rect_instances);
 
         // Upload UI chrome (box left/right)
-        let vw = width as f32;
-        let vh = height as f32;
         rs.renderer.upload_ui_chrome(vw, vh);
 
         // Upload action box textured rects
@@ -3001,6 +3092,16 @@ impl DesktopApp {
             }
         }
 
+        // Process deferred component dialog actions (after view borrow is released)
+        if let Some(tech_id) = deferred_tech_select {
+            game.engine
+                .submit_command(game.viewing_player, Command::SetResearch { tech_id });
+            game.cached_view = None;
+            game.active_dialog = None;
+        } else if deferred_dialog_close {
+            game.active_dialog = None;
+        }
+
         let status = if game_over {
             let w = winner.map(|p| p.0).unwrap_or(0);
             format!("GAME OVER — Player {} wins!", w)
@@ -3067,6 +3168,7 @@ impl DesktopApp {
         rs.renderer.upload_cities(&city_instances);
         rs.renderer.upload_ui_rects(&[]);
         rs.renderer.upload_ui_textured_rects(&[]);
+        rs.renderer.upload_dialog_nine_slices(&[]);
         rs.renderer.ui_chrome_buffer = None;
         rs.renderer.ui_chrome_count = 0;
         rs.renderer.ui_chrome_batches.clear();
@@ -3391,6 +3493,7 @@ impl DesktopApp {
         let ui_rect_instances = rects_to_instances(&layer_rects, width_f, height_f);
         rs.renderer.upload_ui_rects(&ui_rect_instances);
         rs.renderer.upload_ui_textured_rects(&[]);
+        rs.renderer.upload_dialog_nine_slices(&[]);
         rs.renderer.ui_chrome_buffer = None;
         rs.renderer.ui_chrome_count = 0;
         rs.renderer.ui_chrome_batches.clear();

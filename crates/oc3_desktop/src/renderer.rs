@@ -12,6 +12,7 @@ use crate::instances::{
 };
 use crate::terrain_atlas::TerrainAtlas;
 use crate::ui_atlas::UIAtlas;
+use crate::ui_component::{NineSliceId, NineSliceImage, NineSliceRegistry};
 use crate::unit_atlas::UnitAtlasSet;
 
 /// A batch of unit instances sharing the same texture atlas (same unit type + animation).
@@ -97,6 +98,13 @@ pub struct Renderer {
     pub ui_rect_count: u32,
     pub ui_textured_rect_buffer: Option<wgpu::Buffer>,
     pub ui_textured_rect_count: u32,
+
+    // Dialog atlas (9-slice panel background)
+    pub dialog_atlas: Option<UIAtlas>,
+    pub nine_slice_registry: NineSliceRegistry,
+    pub dialog_nine_slice_buffer: Option<wgpu::Buffer>,
+    pub dialog_nine_slice_count: u32,
+    pub dialog_nine_slice_id: Option<NineSliceId>,
 }
 
 impl Renderer {
@@ -319,6 +327,28 @@ impl Renderer {
             None => (None, [0.0, 0.0]),
         };
 
+        // Load dialog atlas for 9-slice panel backgrounds
+        let mut nine_slice_registry = NineSliceRegistry::new();
+        let (dialog_atlas, dialog_nine_slice_id) = match resource_dir {
+            Some(dir) => {
+                let iface = dir.join("Art").join("interface");
+                let color = iface.join("popupborders color.pcx");
+                let alpha = iface.join("popupborders alpha.pcx");
+                match UIAtlas::from_color_alpha_pcx(&device, &queue, &color, &alpha) {
+                    Some(atlas) => {
+                        let id = nine_slice_registry.register(NineSliceImage {
+                            uv_rect: (0.0, 0.0, 1.0, 1.0),
+                            pixel_width: atlas.width,
+                            pixel_height: atlas.height,
+                        });
+                        (Some(atlas), Some(id))
+                    }
+                    None => (None, None),
+                }
+            }
+            None => (None, None),
+        };
+
         Renderer {
             surface,
             device,
@@ -367,6 +397,11 @@ impl Renderer {
             ui_rect_count: 0,
             ui_textured_rect_buffer: None,
             ui_textured_rect_count: 0,
+            dialog_atlas,
+            nine_slice_registry,
+            dialog_nine_slice_buffer: None,
+            dialog_nine_slice_count: 0,
+            dialog_nine_slice_id,
         }
     }
 
@@ -729,6 +764,21 @@ impl Renderer {
         ));
     }
 
+    pub fn upload_dialog_nine_slices(&mut self, instances: &[UITexturedRectInstance]) {
+        self.dialog_nine_slice_count = instances.len() as u32;
+        if instances.is_empty() {
+            self.dialog_nine_slice_buffer = None;
+            return;
+        }
+        self.dialog_nine_slice_buffer = Some(self.device.create_buffer_init(
+            &wgpu::util::BufferInitDescriptor {
+                label: Some("dialog_nine_slice_instances"),
+                contents: bytemuck::cast_slice(instances),
+                usage: wgpu::BufferUsages::VERTEX,
+            },
+        ));
+    }
+
     fn create_ui_textured_rect_pipeline(
         device: &wgpu::Device,
         atlas_layout: &wgpu::BindGroupLayout,
@@ -946,6 +996,16 @@ impl Renderer {
                 render_pass.set_pipeline(&self.ui_rect_pipeline);
                 render_pass.set_vertex_buffer(0, buf.slice(..));
                 render_pass.draw(0..6, 0..self.ui_rect_count);
+            }
+
+            // Pass 3.55: Dialog 9-slice panels (screen-space, dialog atlas)
+            if let Some(ref buf) = self.dialog_nine_slice_buffer {
+                if let Some(ref atlas) = self.dialog_atlas {
+                    render_pass.set_pipeline(&self.ui_textured_rect_pipeline);
+                    render_pass.set_bind_group(0, &atlas.bind_group, &[]);
+                    render_pass.set_vertex_buffer(0, buf.slice(..));
+                    render_pass.draw(0..6, 0..self.dialog_nine_slice_count);
+                }
             }
 
             // Pass 3.6: UI chrome boxes (box left, box right — each with own atlas)
