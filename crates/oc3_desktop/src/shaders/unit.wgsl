@@ -36,6 +36,7 @@ struct VertexOutput {
     @location(3) hp_frac: f32,
     @location(4) atlas_rect: vec4<f32>,
     @location(5) stack_count: f32,
+    @location(6) sprite_size: vec2<f32>,
 };
 
 var<private> QUAD_VERTICES: array<vec2<f32>, 6> = array<vec2<f32>, 6>(
@@ -76,8 +77,10 @@ fn vs_main(
         // sprite_size is in iso units (pixel dimensions / 64.0, matching terrain density)
         half_w = instance.sprite_size.x * 0.5;
         half_h = instance.sprite_size.y * 0.5;
-        // Shift sprite up so its base sits on the tile center
-        vert_offset = -half_h * 0.3;
+        // Anchor bottom of sprite below tile center — sprite grows upward
+        // local.y=1 (feet) → +0.25, local.y=0 (head) → +0.25 - 2*half_h
+        // The +0.25 nudge places feet at the lower quarter of the tile diamond
+        vert_offset = -half_h * 2.0 + 0.25;
     } else {
         // SDF fallback: original fixed-size quad
         let unit_size = 0.6;
@@ -88,7 +91,7 @@ fn vs_main(
 
     let world_pos = iso_center + vec2<f32>(
         (local.x - 0.5) * half_w * 2.0,
-        (local.y - 0.5) * half_h * 2.0 + vert_offset
+        local.y * half_h * 2.0 + vert_offset
     );
 
     let offset = (world_pos - camera.center) * camera.zoom;
@@ -103,18 +106,38 @@ fn vs_main(
     out.hp_frac = instance.hp_frac;
     out.atlas_rect = instance.atlas_rect;
     out.stack_count = instance.stack_count;
+    out.sprite_size = instance.sprite_size;
     return out;
 }
+
+// Fixed iso-space dimensions for HP bar and stack indicator
+const BAR_W: f32 = 0.06;       // bar width in iso units
+const BAR_H: f32 = 0.5;        // bar height in iso units
+const BAR_MARGIN: f32 = 0.02;  // gap from right edge of sprite
+const BAR_BOTTOM: f32 = 0.08;  // gap from bottom (feet) of sprite
+const STACK_H: f32 = 0.12;     // stack indicator region height
+const STACK_GAP: f32 = 0.02;   // gap between HP bar bottom and stack indicator top
 
 @fragment
 fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     // Textured path: sample from atlas
     if in.atlas_rect.z > 0.0 {
-        // Vertical HP bar on the right edge (renders over transparent and opaque alike)
-        let bar_x = in.local_uv.x;
-        if bar_x > 0.92 && in.local_uv.y > 0.2 && in.local_uv.y < 0.8 {
-            // Bar fills from bottom to top: y=0.8 is empty, y=0.2 is full
-            let bar_frac = (0.8 - in.local_uv.y) / 0.6;
+        // Convert UV to iso-space coordinates measured from sprite edges
+        let iso_x = in.local_uv.x * in.sprite_size.x;
+        let iso_y = in.local_uv.y * in.sprite_size.y;
+        let dist_from_right = in.sprite_size.x - iso_x;
+        let dist_from_bottom = in.sprite_size.y - iso_y;
+
+        // HP bar: fixed-size, anchored to right edge near bottom
+        let bar_right = BAR_MARGIN;
+        let bar_left = BAR_MARGIN + BAR_W;
+        let bar_bot = BAR_BOTTOM;
+        let bar_top = BAR_BOTTOM + BAR_H;
+
+        if dist_from_right >= bar_right && dist_from_right < bar_left
+           && dist_from_bottom >= bar_bot && dist_from_bottom < bar_top {
+            // Bar fills from bottom to top
+            let bar_frac = (dist_from_bottom - bar_bot) / BAR_H;
             if bar_frac <= in.hp_frac {
                 let hp_color = mix(vec3<f32>(1.0, 0.0, 0.0), vec3<f32>(0.0, 1.0, 0.0), in.hp_frac);
                 return vec4<f32>(hp_color, 1.0);
@@ -123,16 +146,16 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
             }
         }
 
-        // Stack indicator lines below the HP bar
-        if in.stack_count > 1.5 && bar_x > 0.92 && in.local_uv.y >= 0.82 && in.local_uv.y <= 0.95 {
+        // Stack indicator lines: same column, just below HP bar
+        if in.stack_count > 1.5
+           && dist_from_right >= bar_right && dist_from_right < bar_left
+           && dist_from_bottom >= (bar_bot - STACK_GAP - STACK_H)
+           && dist_from_bottom < (bar_bot - STACK_GAP) {
             let n = i32(in.stack_count);
-            let region_top = 0.82;
-            let region_bot = 0.95;
-            let region_h = region_bot - region_top;
-            let line_h = region_h / f32(n * 2 - 1);
-            let local_y = in.local_uv.y - region_top;
+            let region_bot = bar_bot - STACK_GAP - STACK_H;
+            let local_y = dist_from_bottom - region_bot;
+            let line_h = STACK_H / f32(n * 2 - 1);
             let slot = i32(local_y / line_h);
-            // Even slots are lines, odd slots are gaps
             if slot % 2 == 0 && slot / 2 < n {
                 return vec4<f32>(1.0, 1.0, 1.0, 1.0);
             }
@@ -179,7 +202,6 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     if bar_y > 0.85 && in.local_uv.x > 0.15 && in.local_uv.x < 0.85 {
         let bar_frac = (in.local_uv.x - 0.15) / 0.7;
         if bar_frac <= in.hp_frac {
-            // Green for healthy, red for damaged
             let hp_color = mix(vec3<f32>(1.0, 0.0, 0.0), vec3<f32>(0.0, 1.0, 0.0), in.hp_frac);
             return vec4<f32>(hp_color, 1.0);
         } else {
