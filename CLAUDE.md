@@ -12,36 +12,6 @@ OpenC3 is an open-source, moddable game engine for Civilization 3. The architect
 
 The core engine must NEVER depend on platform-specific, rendering, or async I/O crates.
 
-## How to Follow the Checklist
-
-The implementation plan lives in `CHECKLIST.md`. This is your task queue.
-
-### Workflow
-
-1. **Find the next unchecked task** in the current phase. Tasks within a phase are ordered — do them in sequence.
-2. **Read the task fully** — note the acceptance criteria (AC) and dependencies.
-3. **Implement it.** Write the code, write the tests.
-4. **Verify the AC.** Run the specific tests mentioned. Then run `cargo test -p oc3_core` to make sure nothing else broke.
-5. **Commit.** One commit per task (see Git section below). Write the short hash next to "Commit: ___" in the checklist.
-6. **Check the box** in `CHECKLIST.md`. Commit the checklist update in the same commit or as a follow-up.
-7. **Move to the next task.**
-
-### Rules
-
-- **Never skip a task.** If a task seems wrong or unnecessary, add a `[NOTE]` explaining why, but still complete it or propose a revision.
-- **Never start a new phase** until ALL exit criteria of the current phase are checked.
-- **If you discover something missing**, add a task with `[ADDED]` tag in the right place. Then do it when you reach it in the sequence.
-- **If a task needs to change**, don't delete it. Strikethrough the original, add a replacement with `[REVISED]` tag.
-- **If blocked**, add `[BLOCKED: reason]` and skip to the next unblocked task within the same phase.
-
-### What "done" means
-
-A task is done when:
-- All acceptance criteria pass
-- `cargo test -p oc3_core` passes (or `--workspace` if the task touches multiple crates)
-- `cargo clippy --workspace -- -D warnings` is clean
-- The code is committed with the checklist updated
-
 ## Rust Conventions
 
 ### Style
@@ -190,8 +160,7 @@ around the unit's new position.
 
 ### What to Commit
 
-- Commit one task at a time. Each commit should correspond to exactly one checklist item.
-- Include the checklist update (checking the box) in the same commit.
+- Commit one logical change at a time.
 - Include new tests in the same commit as the code they test.
 - Do NOT commit: `target/`, `.DS_Store`, IDE settings, `*.log`.
 
@@ -221,7 +190,7 @@ These are rules that must never be violated. If a task seems to require violatin
 
 **Borrowing World across Lua calls.** — This is the #1 source of panics. The `RefCell<World>` will panic if you hold a `borrow()` while Lua code tries to `borrow_mut()`. Keep borrows short and never hold them across hook fires.
 
-**Overdesigning early.** — Don't build systems you don't need yet. No diplomacy system in Phase 1. No tech tree before cities exist. Follow the checklist.
+**Overdesigning early.** — Don't build systems you don't need yet. Build what's needed now, not what might be needed later.
 
 **Tests that depend on HashMap order or floating point equality.** — Use integer math for game logic (multiply by 100 instead of using floats). Compare floats with epsilon if unavoidable.
 
@@ -254,7 +223,6 @@ cargo clippy --workspace -- -D warnings
 
 | What | Where |
 |------|-------|
-| Implementation checklist | `docs/CHECKLIST.md` |
 | This file | `CLAUDE.md` |
 | Core engine source | `crates/oc3_core/src/` |
 | Core engine tests | `crates/oc3_core/src/*.rs` (unit) + `crates/oc3_core/tests/` (integration) |

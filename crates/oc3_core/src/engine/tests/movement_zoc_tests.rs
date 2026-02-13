@@ -819,6 +819,7 @@ fn test_naval_unit_moves_on_ocean() {
 #[test]
 fn test_naval_unit_cannot_enter_land() {
     // Galley on ocean cannot move to adjacent grassland tile.
+    // Start adjacent so the galley can see the grassland through fog of war.
     let mut engine = Engine::new_game(&test_config_no_wrap()).unwrap();
     {
         let mut world = engine.world.borrow_mut();
@@ -831,7 +832,7 @@ fn test_naval_unit_cannot_enter_land() {
         world.tiles.terrain[idx] = crate::tile::Terrain::Grassland;
     }
 
-    let galley = spawn_unit_by_name(&engine, "galley", PlayerId(0), TileCoord { x: 0, y: 3 });
+    let galley = spawn_unit_by_name(&engine, "galley", PlayerId(0), TileCoord { x: 4, y: 3 });
     engine.update_visibility(PlayerId(0));
 
     // Try to move to the grassland tile (5,3) — should be blocked
@@ -842,7 +843,7 @@ fn test_naval_unit_cannot_enter_land() {
             destination: TileCoord { x: 5, y: 3 },
         },
     );
-    // The pathfinder should fail to find a path since (5,3) is impassable for naval
+    // The pathfinder should fail to find a path since (5,3) is visible and impassable for naval
     let blocked = result
         .events
         .iter()

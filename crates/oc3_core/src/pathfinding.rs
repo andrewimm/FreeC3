@@ -110,15 +110,22 @@ struct AStarNode {
     g_cost: i32,
     /// Number of tiles in the path so far (for tie-breaking: prefer fewer tiles).
     steps: u32,
+    /// Absolute cross-product of (node−start) × (goal−start). Measures how far
+    /// this node deviates from the straight line between start and goal.
+    /// Used as a third-level tie-breaker so that equal-cost paths prefer
+    /// straighter lines instead of wandering.
+    line_deviation: u64,
 }
 
 impl Ord for AStarNode {
     fn cmp(&self, other: &Self) -> Ordering {
-        // Min-heap: lower f_cost is better. Tie-break on fewer steps.
+        // Min-heap: lower f_cost is better. Tie-break on fewer steps,
+        // then on smaller deviation from the start→goal line.
         other
             .f_cost
             .cmp(&self.f_cost)
             .then(other.steps.cmp(&self.steps))
+            .then(other.line_deviation.cmp(&self.line_deviation))
     }
 }
 
@@ -162,12 +169,19 @@ pub fn find_path(
     let mut g_costs: HashMap<TileCoord, i32> = HashMap::new();
     let mut came_from: HashMap<TileCoord, TileCoord> = HashMap::new();
 
+    // Precompute the start→goal vector for cross-product tie-breaking.
+    // This measures how far each explored node deviates from the straight
+    // line, so equal-cost paths prefer going in a direct line.
+    let dx_goal = goal.x as i64 - start.x as i64;
+    let dy_goal = goal.y as i64 - start.y as i64;
+
     let h = heuristic_fn(start, goal);
     open.push(AStarNode {
         coord: start,
         f_cost: h,
         g_cost: 0,
         steps: 0,
+        line_deviation: 0,
     });
     g_costs.insert(start, 0);
 
@@ -218,11 +232,15 @@ pub fn find_path(
                 g_costs.insert(neighbor, new_g);
                 came_from.insert(neighbor, current.coord);
                 let h = heuristic_fn(neighbor, goal);
+                let dx = neighbor.x as i64 - start.x as i64;
+                let dy = neighbor.y as i64 - start.y as i64;
+                let cross = (dx * dy_goal - dx_goal * dy).unsigned_abs();
                 open.push(AStarNode {
                     coord: neighbor,
                     f_cost: new_g.saturating_add(h),
                     g_cost: new_g,
                     steps: current.steps + 1,
+                    line_deviation: cross,
                 });
             }
         }
@@ -507,6 +525,55 @@ mod tests {
         // Diagonal: 4 steps (0,0)->(1,1)->(2,2)->(3,3)->(4,4)
         assert_eq!(path.tiles.len(), 5);
         assert_eq!(path.total_cost, 4);
+    }
+
+    #[test]
+    fn test_path_prefers_straight_line_on_uniform_terrain() {
+        // 10x10 grassland. Going from (0,2) to (9,5), the path should stay
+        // close to the direct line, not wander north then come back.
+        let tiles = map_from_ascii(
+            "..........
+             ..........
+             ..........
+             ..........
+             ..........
+             ..........
+             ..........
+             ..........
+             ..........
+             ..........",
+            false,
+        );
+        let start = TileCoord { x: 0, y: 2 };
+        let goal = TileCoord { x: 9, y: 5 };
+        let result = find_path(
+            start,
+            goal,
+            simple_cost_fn(&tiles),
+            make_neighbors_fn(&tiles),
+            make_heuristic(tiles.width, tiles.wrap_x, tiles.height, tiles.wrap_y),
+        );
+        let path = result.unwrap();
+
+        // The path should never go above y=2 (the start row). On uniform terrain
+        // with this start/goal, a straight-ish path goes from y=2 down to y=5.
+        for tile in &path.tiles {
+            assert!(
+                tile.y >= 2,
+                "path wandered north to {:?} — should stay on or below start row",
+                tile
+            );
+        }
+
+        // The y-coordinates should be monotonically non-decreasing (moving toward goal)
+        for i in 1..path.tiles.len() {
+            assert!(
+                path.tiles[i].y >= path.tiles[i - 1].y,
+                "path went north from {:?} to {:?}",
+                path.tiles[i - 1],
+                path.tiles[i]
+            );
+        }
     }
 
     #[test]

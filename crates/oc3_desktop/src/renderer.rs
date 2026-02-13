@@ -110,6 +110,11 @@ pub struct Renderer {
     pub advisor_atlas: Option<UIAtlas>,
     pub advisor_buffer: Option<wgpu::Buffer>,
     pub advisor_count: u32,
+
+    // Menu button atlas (single PCX with all states baked in)
+    pub menu_button_atlas: Option<UIAtlas>,
+    pub menu_button_buffer: Option<wgpu::Buffer>,
+    pub menu_button_count: u32,
 }
 
 impl Renderer {
@@ -391,6 +396,18 @@ impl Renderer {
             None => None,
         };
 
+        // Menu button atlas (single PCX with normal/hover/active states at known offsets)
+        let menu_button_atlas = match resource_dir {
+            Some(dir) => {
+                let pcx_path = dir
+                    .join("Art")
+                    .join("interface")
+                    .join("menuButtons.pcx");
+                UIAtlas::from_pcx_single(&device, &queue, &pcx_path, |idx| idx >= 254)
+            }
+            None => None,
+        };
+
         Renderer {
             surface,
             device,
@@ -447,6 +464,9 @@ impl Renderer {
             advisor_atlas,
             advisor_buffer: None,
             advisor_count: 0,
+            menu_button_atlas,
+            menu_button_buffer: None,
+            menu_button_count: 0,
         }
     }
 
@@ -809,6 +829,21 @@ impl Renderer {
         ));
     }
 
+    pub fn upload_menu_buttons(&mut self, instances: &[UITexturedRectInstance]) {
+        self.menu_button_count = instances.len() as u32;
+        if instances.is_empty() {
+            self.menu_button_buffer = None;
+            return;
+        }
+        self.menu_button_buffer = Some(self.device.create_buffer_init(
+            &wgpu::util::BufferInitDescriptor {
+                label: Some("menu_button_instances"),
+                contents: bytemuck::cast_slice(instances),
+                usage: wgpu::BufferUsages::VERTEX,
+            },
+        ));
+    }
+
     pub fn upload_advisor_rects(&mut self, instances: &[UITexturedRectInstance]) {
         self.advisor_count = instances.len() as u32;
         if instances.is_empty() {
@@ -1130,6 +1165,16 @@ impl Renderer {
                 render_pass.set_bind_group(0, &self.ui_atlas.bind_group, &[]);
                 render_pass.set_vertex_buffer(0, buf.slice(..));
                 render_pass.draw(0..6, 0..self.ui_textured_rect_count);
+            }
+
+            // Pass 3.9: Menu buttons (top-left, own atlas)
+            if let (Some(ref buf), Some(ref atlas)) =
+                (&self.menu_button_buffer, &self.menu_button_atlas)
+            {
+                render_pass.set_pipeline(&self.ui_textured_rect_pipeline);
+                render_pass.set_bind_group(0, &atlas.bind_group, &[]);
+                render_pass.set_vertex_buffer(0, buf.slice(..));
+                render_pass.draw(0..6, 0..self.menu_button_count);
             }
 
             // Pass 4: Text overlays

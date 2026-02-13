@@ -47,7 +47,9 @@ mod unit_atlas;
 use animation::AnimationState;
 use camera::{adjust_y_for_wrap, logical_to_iso, Camera, CameraUniform};
 use city_view::CityViewData;
-use colors::{improvement_tint, ownership_tint, player_color, road_tint, terrain_color, vegetation_tint};
+use colors::{
+    improvement_tint, ownership_tint, player_color, road_tint, terrain_color, vegetation_tint,
+};
 use input::{InputState, DOUBLE_CLICK_MS};
 use instances::{
     CityInstance, PathLineInstance, SelectionCircleInstance, TileInstance, UIRectInstance,
@@ -60,8 +62,8 @@ use ui_box::{BoxImage, BoxState, UIBox};
 use ui_component::{flatten, BuildCtx, FlattenedUI, StateStore};
 use ui_layer::{build_layer_visuals, LayerEvent, PopupMenu, PopupMenuItem, RectElement, UILayer};
 
-const MAP_WIDTH: u32 = 64;
-const MAP_HEIGHT: u32 = 32;
+const MAP_WIDTH: u32 = 60;
+const MAP_HEIGHT: u32 = 60;
 const NUM_PLAYERS: u8 = 3;
 const MAX_TURNS: u32 = 100;
 const SEED: u64 = 42;
@@ -124,6 +126,12 @@ struct GameState {
     hovered_box_index: Option<usize>,
     /// Which action box is currently being pressed (mouse down).
     active_box_index: Option<usize>,
+    /// Menu buttons displayed at the top-left of the screen.
+    menu_boxes: Vec<UIBox>,
+    /// Which menu button the mouse is currently hovering over.
+    hovered_menu_index: Option<usize>,
+    /// Which menu button is currently being pressed (mouse down).
+    active_menu_index: Option<usize>,
     /// Component system state store (persists across frames).
     component_state: StateStore,
     /// Active component-based dialog (if any).
@@ -227,6 +235,9 @@ impl DesktopApp {
             action_boxes: Vec::new(),
             hovered_box_index: None,
             active_box_index: None,
+            menu_boxes: Vec::new(),
+            hovered_menu_index: None,
+            active_menu_index: None,
             component_state: StateStore::new(),
             active_dialog: None,
             dialog_key_pressed: None,
@@ -307,6 +318,28 @@ struct TileOverlays {
     /// Pulsing alpha for selection highlight (0.0 to 1.0 sine wave).
     selection_pulse: f32,
 }
+
+/// Pre-computed city banner data for rendering the Civ3-style city label box.
+struct CityBannerInfo {
+    screen_x: f32,
+    screen_y: f32,
+    pop: i32,
+    color: [f32; 3],
+    line1: String,
+    line2: String,
+    text_w: f32,
+}
+
+const BANNER_BORDER: f32 = 2.0;
+const BANNER_POP_W: f32 = 22.0;
+const BANNER_RIGHT_W: f32 = 22.0;
+const BANNER_INNER_H: f32 = 30.0;
+const BANNER_Y_OFFSET: f32 = 10.0;
+const BANNER_CHAR_W: f32 = 6.5;
+const BANNER_TEXT_PAD: f32 = 8.0;
+const BANNER_FONT_SIZE: f32 = 11.0;
+const BANNER_LINE_H: f32 = 13.0;
+const BANNER_POP_FONT: f32 = 14.0;
 
 fn build_tile_instances(
     view: &PlayerView,
@@ -557,10 +590,7 @@ fn build_unit_instances(
     // Group units by tile position
     let mut units_by_tile: HashMap<TileCoord, Vec<usize>> = HashMap::new();
     for (i, unit) in view.known_units.iter().enumerate() {
-        units_by_tile
-            .entry(unit.position)
-            .or_default()
-            .push(i);
+        units_by_tile.entry(unit.position).or_default().push(i);
     }
 
     // For each tile, pick one unit to display
@@ -962,6 +992,13 @@ impl ApplicationHandler for DesktopApp {
             }
         }
 
+        // Build static menu buttons from menu button atlas dimensions
+        if let (Some(ref rs), Some(ref mut game)) = (&self.render_state, &mut self.game_state) {
+            if let Some(ref atlas) = rs.renderer.menu_button_atlas {
+                game.menu_boxes = build_menu_boxes(atlas.width, atlas.height);
+            }
+        }
+
         if let Some(game) = &mut self.game_state {
             let size = window.inner_size();
             game.camera
@@ -1035,10 +1072,11 @@ impl ApplicationHandler for DesktopApp {
                             game.input.mouse_buttons_held.insert(button);
                         }
                     } else {
-                        // Track active box on left press
+                        // Track active box/menu on left press
                         if button == winit::event::MouseButton::Left {
                             if let Some(game) = &mut self.game_state {
                                 game.active_box_index = game.hovered_box_index;
+                                game.active_menu_index = game.hovered_menu_index;
                             }
                         }
                         self.handle_mouse_click(button);
@@ -1048,6 +1086,7 @@ impl ApplicationHandler for DesktopApp {
                     if button == winit::event::MouseButton::Left {
                         if let Some(game) = &mut self.game_state {
                             game.active_box_index = None;
+                            game.active_menu_index = None;
                         }
                     }
                     if button == winit::event::MouseButton::Right {
@@ -1097,14 +1136,17 @@ impl ApplicationHandler for DesktopApp {
                             .unwrap_or((MAP_WIDTH, MAP_HEIGHT));
                         game.input.hovered_tile = game.camera.screen_to_tile(sx, sy, mw, mh);
 
-                        // Update hovered action box (only when no layers open)
+                        // Update hovered action box and menu button (only when no layers open)
                         if game.ui_layers.is_empty() {
                             game.hovered_box_index = game
                                 .action_boxes
                                 .iter()
                                 .position(|(b, _)| b.contains(sx, sy));
+                            game.hovered_menu_index =
+                                game.menu_boxes.iter().position(|b| b.contains(sx, sy));
                         } else {
                             game.hovered_box_index = None;
+                            game.hovered_menu_index = None;
                         }
                     }
                 }
@@ -1296,6 +1338,26 @@ impl DesktopApp {
                 self.dispatch_action_box(&action_id);
                 return;
             }
+
+            // Check menu button clicks
+            let clicked_menu = {
+                let game = match &self.game_state {
+                    Some(g) => g,
+                    None => return,
+                };
+                let (sx, sy) = game.input.mouse_screen_pos;
+                game.menu_boxes.iter().position(|b| b.contains(sx, sy))
+            };
+            if let Some(idx) = clicked_menu {
+                if idx == 0 {
+                    // Left button: open main menu (same as Escape with nothing selected)
+                    if let Some(game) = &mut self.game_state {
+                        game.input.keys_held.clear();
+                        game.active_screen = UIScreen::MainMenu { selected_index: 0 };
+                    }
+                }
+                return;
+            }
         }
 
         // Goto mode: left-click commits the move and exits goto mode
@@ -1343,12 +1405,9 @@ impl DesktopApp {
         if button == winit::event::MouseButton::Left {
             // Detect double-click: same tile within threshold
             let now = Instant::now();
-            let is_double_click = game
-                .input
-                .last_left_click
-                .is_some_and(|(tile, time)| {
-                    tile == hovered && now.duration_since(time).as_millis() < DOUBLE_CLICK_MS
-                });
+            let is_double_click = game.input.last_left_click.is_some_and(|(tile, time)| {
+                tile == hovered && now.duration_since(time).as_millis() < DOUBLE_CLICK_MS
+            });
             game.input.last_left_click = Some((hovered, now));
 
             // Double-click on own city: open city view (regardless of units)
@@ -2586,15 +2645,14 @@ impl DesktopApp {
                 Vec::new()
             };
 
-        let (raw_units, raw_batches) =
-            build_unit_instances(
-                view,
-                &game.animations,
-                &rs.renderer.unit_atlas,
-                game.input.selected_unit,
-                &game.input.tile_stack_index,
-                game.viewing_player,
-            );
+        let (raw_units, raw_batches) = build_unit_instances(
+            view,
+            &game.animations,
+            &rs.renderer.unit_atlas,
+            game.input.selected_unit,
+            &game.input.tile_stack_index,
+            game.viewing_player,
+        );
         let (unit_instances, unit_batches) =
             apply_wrap_unit_batched(&raw_units, &raw_batches, &wrap_offsets);
         let city_rect = rs.renderer.city_atlas.get_rect(0, 0); // ancient era town
@@ -2793,22 +2851,6 @@ impl DesktopApp {
             right_box_unit_lines.push("ENTER for next turn".to_string());
         }
 
-        let city_info: Vec<(f32, f32, &str, i32)> = view
-            .own_cities
-            .iter()
-            .chain(view.known_cities.iter())
-            .flat_map(|c| {
-                let cx = c.position.x as f32 + 0.5;
-                let cy = c.position.y as f32 + 0.5;
-                wrap_offsets.iter().map(move |off| {
-                    let lx = cx + off;
-                    let display_y = camera::adjust_y_for_wrap(lx, cy, map_height_f, view.wrap_y);
-                    let (ix, iy) = logical_to_iso(lx, display_y);
-                    (ix, iy, c.name.as_str(), c.population)
-                })
-            })
-            .collect();
-
         // Compute screen position for path turns label
         let path_turns_screen: Option<(f32, f32, String)> =
             path_turns_info.map(|(coord, turns)| {
@@ -2826,6 +2868,63 @@ impl DesktopApp {
         let height = rs.renderer.config.height;
         let vw = width as f32;
         let vh = height as f32;
+
+        // Build city banner data (screen positions + text lines)
+        let mut city_banners: Vec<CityBannerInfo> = Vec::new();
+        for c in view.own_cities.iter().chain(view.known_cities.iter()) {
+            let cx = c.position.x as f32 + 0.5;
+            let cy = c.position.y as f32 + 0.5;
+            let color = player_color(c.owner);
+
+            let turns_to_growth = match (c.food_per_turn, c.food_stockpile, c.food_growth_threshold)
+            {
+                (Some(fpt), Some(fs), Some(fgt)) if fpt > 0 => Some(((fgt - fs) + fpt - 1) / fpt),
+                _ => None,
+            };
+            let turns_to_production =
+                match (c.shields_per_turn, c.shield_stockpile, c.production_cost) {
+                    (Some(spt), Some(ss), Some(pc)) if spt > 0 => Some(((pc - ss) + spt - 1) / spt),
+                    _ => None,
+                };
+
+            let line1 = match turns_to_growth {
+                Some(t) => format!("{}: {}", c.name, t),
+                None => c.name.clone(),
+            };
+            let line2 = match (&c.producing, turns_to_production) {
+                (Some(prod), Some(t)) => format!("{}: {}", prod, t),
+                (Some(prod), None) => prod.clone(),
+                _ => String::new(),
+            };
+            let text_w =
+                line1.len().max(line2.len().max(1)) as f32 * BANNER_CHAR_W + BANNER_TEXT_PAD;
+
+            for off in &wrap_offsets {
+                let lx = cx + off;
+                let display_y = camera::adjust_y_for_wrap(lx, cy, map_height_f, view.wrap_y);
+                let (ix, iy) = logical_to_iso(lx, display_y);
+                let screen_x = (ix - camera_center_x) * camera_zoom + vw / 2.0;
+                let screen_y = (iy - camera_center_y) * camera_zoom + vh / 2.0;
+
+                if screen_x < -200.0
+                    || screen_x > vw + 200.0
+                    || screen_y < -50.0
+                    || screen_y > vh + 50.0
+                {
+                    continue;
+                }
+
+                city_banners.push(CityBannerInfo {
+                    screen_x,
+                    screen_y,
+                    pop: c.population,
+                    color,
+                    line1: line1.clone(),
+                    line2: line2.clone(),
+                    text_w,
+                });
+            }
+        }
 
         let mut dialog_nine_slices: Vec<UITexturedRectInstance> = Vec::new();
         let mut advisor_rects: Vec<UITexturedRectInstance> = Vec::new();
@@ -2931,8 +3030,58 @@ impl DesktopApp {
         rs.renderer.upload_dialog_nine_slices(&dialog_nine_slices);
         rs.renderer.upload_advisor_rects(&advisor_rects);
 
-        // Upload UI layer rects
-        let ui_rect_instances = rects_to_instances(&layer_rects, vw, vh);
+        // Build city banner background rects
+        let mut city_banner_rects: Vec<UIRectInstance> = Vec::new();
+        for b in &city_banners {
+            let total_w = BANNER_POP_W + b.text_w + BANNER_RIGHT_W + BANNER_BORDER * 2.0;
+            let total_h = BANNER_INNER_H + BANNER_BORDER * 2.0;
+            let bx = b.screen_x - total_w / 2.0;
+            let by = b.screen_y + BANNER_Y_OFFSET;
+
+            // Outer border (player color)
+            city_banner_rects.push(UIRectInstance {
+                rect: [bx, by, total_w, total_h],
+                color: [b.color[0], b.color[1], b.color[2], 1.0],
+                viewport: [vw, vh],
+            });
+            // Left pop square (darker shade)
+            city_banner_rects.push(UIRectInstance {
+                rect: [
+                    bx + BANNER_BORDER,
+                    by + BANNER_BORDER,
+                    BANNER_POP_W,
+                    BANNER_INNER_H,
+                ],
+                color: [b.color[0] * 0.6, b.color[1] * 0.6, b.color[2] * 0.6, 1.0],
+                viewport: [vw, vh],
+            });
+            // Middle text bg (semi-transparent black)
+            city_banner_rects.push(UIRectInstance {
+                rect: [
+                    bx + BANNER_BORDER + BANNER_POP_W,
+                    by + BANNER_BORDER,
+                    b.text_w,
+                    BANNER_INNER_H,
+                ],
+                color: [0.0, 0.0, 0.0, 0.7],
+                viewport: [vw, vh],
+            });
+            // Right square (darker shade)
+            city_banner_rects.push(UIRectInstance {
+                rect: [
+                    bx + BANNER_BORDER + BANNER_POP_W + b.text_w,
+                    by + BANNER_BORDER,
+                    BANNER_RIGHT_W,
+                    BANNER_INNER_H,
+                ],
+                color: [b.color[0] * 0.6, b.color[1] * 0.6, b.color[2] * 0.6, 1.0],
+                viewport: [vw, vh],
+            });
+        }
+
+        // Upload UI layer rects + city banner rects
+        let mut ui_rect_instances = rects_to_instances(&layer_rects, vw, vh);
+        ui_rect_instances.extend(city_banner_rects);
         rs.renderer.upload_ui_rects(&ui_rect_instances);
 
         // Upload UI chrome (box left/right)
@@ -2956,6 +3105,24 @@ impl DesktopApp {
             .collect();
         rs.renderer
             .upload_ui_textured_rects(&textured_rect_instances);
+
+        // Upload menu button textured rects
+        let menu_instances: Vec<UITexturedRectInstance> = game
+            .menu_boxes
+            .iter()
+            .enumerate()
+            .map(|(i, b)| {
+                let state = if game.active_menu_index == Some(i) {
+                    BoxState::Active
+                } else if game.hovered_menu_index == Some(i) {
+                    BoxState::Hovered
+                } else {
+                    BoxState::Default
+                };
+                b.to_instance(&state, vw, vh)
+            })
+            .collect();
+        rs.renderer.upload_menu_buttons(&menu_instances);
 
         // Minimap
         let minimap_w = 200.0f32;
@@ -3135,46 +3302,117 @@ impl DesktopApp {
                 });
             }
 
-            let mut city_buffers: Vec<(TextBuffer, f32, f32, f32)> = Vec::new();
-            for &(cx, cy, name, pop) in &city_info {
-                let screen_x = (cx - camera_center_x) * camera_zoom + width_f / 2.0;
-                let screen_y = (cy - camera_center_y) * camera_zoom + height_f / 2.0;
+            // City banner text: pop number, line1 (name:growth), line2 (production:turns)
+            let mut city_pop_bufs: Vec<(TextBuffer, f32, f32)> = Vec::new();
+            let mut city_line1_bufs: Vec<(TextBuffer, f32, f32)> = Vec::new();
+            let mut city_line2_bufs: Vec<(TextBuffer, f32, f32)> = Vec::new();
 
-                if screen_x < -100.0
-                    || screen_x > width_f + 100.0
-                    || screen_y < -50.0
-                    || screen_y > height_f + 50.0
-                {
-                    continue;
-                }
+            for b in &city_banners {
+                let total_w = BANNER_POP_W + b.text_w + BANNER_RIGHT_W + BANNER_BORDER * 2.0;
+                let bx = b.screen_x - total_w / 2.0;
+                let by = b.screen_y + BANNER_Y_OFFSET;
 
-                let label = format!("{} ({})", name, pop);
-                let label_width = label.len() as f32 * 8.0 + 16.0;
-                let mut buf = TextBuffer::new(&mut ts.font_system, Metrics::new(14.0, 16.0));
-                buf.set_size(&mut ts.font_system, Some(label_width), Some(20.0));
-                buf.set_text(
+                // Population number (centered in left square)
+                let pop_str = b.pop.to_string();
+                let mut pop_buf = TextBuffer::new(
                     &mut ts.font_system,
-                    &label,
+                    Metrics::new(BANNER_POP_FONT, BANNER_INNER_H),
+                );
+                pop_buf.set_size(
+                    &mut ts.font_system,
+                    Some(BANNER_POP_W),
+                    Some(BANNER_INNER_H),
+                );
+                pop_buf.set_text(
+                    &mut ts.font_system,
+                    &pop_str,
+                    &Attrs::new().family(ui_family),
+                    Shaping::Basic,
+                    Some(glyphon::cosmic_text::Align::Center),
+                );
+                pop_buf.shape_until_scroll(&mut ts.font_system, false);
+                city_pop_bufs.push((pop_buf, bx + BANNER_BORDER, by + BANNER_BORDER));
+
+                // Line 1: city name : growth turns
+                let text_x = bx + BANNER_BORDER + BANNER_POP_W + 4.0;
+                let text_area_w = b.text_w - 8.0;
+                let mut buf1 = TextBuffer::new(
+                    &mut ts.font_system,
+                    Metrics::new(BANNER_FONT_SIZE, BANNER_LINE_H),
+                );
+                buf1.set_size(
+                    &mut ts.font_system,
+                    Some(text_area_w),
+                    Some(BANNER_LINE_H + 2.0),
+                );
+                buf1.set_text(
+                    &mut ts.font_system,
+                    &b.line1,
                     &Attrs::new().family(ui_family),
                     Shaping::Basic,
                     None,
                 );
-                buf.shape_until_scroll(&mut ts.font_system, false);
-                city_buffers.push((buf, screen_x, screen_y, label_width));
+                buf1.shape_until_scroll(&mut ts.font_system, false);
+                city_line1_bufs.push((buf1, text_x, by + BANNER_BORDER + 1.0));
+
+                // Line 2: production : turns
+                if !b.line2.is_empty() {
+                    let mut buf2 = TextBuffer::new(
+                        &mut ts.font_system,
+                        Metrics::new(BANNER_FONT_SIZE, BANNER_LINE_H),
+                    );
+                    buf2.set_size(
+                        &mut ts.font_system,
+                        Some(text_area_w),
+                        Some(BANNER_LINE_H + 2.0),
+                    );
+                    buf2.set_text(
+                        &mut ts.font_system,
+                        &b.line2,
+                        &Attrs::new().family(ui_family),
+                        Shaping::Basic,
+                        None,
+                    );
+                    buf2.shape_until_scroll(&mut ts.font_system, false);
+                    city_line2_bufs.push((buf2, text_x, by + BANNER_BORDER + 1.0 + BANNER_LINE_H));
+                }
             }
 
-            for (buf, sx, sy, lw) in &city_buffers {
+            let text_bounds = TextBounds {
+                left: 0,
+                top: 0,
+                right: width_f as i32,
+                bottom: height_f as i32,
+            };
+            for (buf, x, y) in &city_pop_bufs {
                 all_text_areas.push(TextArea {
                     buffer: buf,
-                    left: sx - lw / 2.0,
-                    top: sy - 8.0,
+                    left: *x,
+                    top: *y,
                     scale: 1.0,
-                    bounds: TextBounds {
-                        left: 0,
-                        top: 0,
-                        right: width_f as i32,
-                        bottom: height_f as i32,
-                    },
+                    bounds: text_bounds,
+                    default_color: TextColor::rgb(255, 255, 255),
+                    custom_glyphs: &[],
+                });
+            }
+            for (buf, x, y) in &city_line1_bufs {
+                all_text_areas.push(TextArea {
+                    buffer: buf,
+                    left: *x,
+                    top: *y,
+                    scale: 1.0,
+                    bounds: text_bounds,
+                    default_color: TextColor::rgb(255, 255, 255),
+                    custom_glyphs: &[],
+                });
+            }
+            for (buf, x, y) in &city_line2_bufs {
+                all_text_areas.push(TextArea {
+                    buffer: buf,
+                    left: *x,
+                    top: *y,
+                    scale: 1.0,
+                    bounds: text_bounds,
                     default_color: TextColor::rgb(255, 255, 255),
                     custom_glyphs: &[],
                 });
@@ -3339,15 +3577,14 @@ impl DesktopApp {
             &build_tile_instances(view, &[], &overlays, &rs.renderer.terrain_atlas),
             &wrap_offsets,
         );
-        let (raw_units, raw_batches) =
-            build_unit_instances(
-                view,
-                &game.animations,
-                &rs.renderer.unit_atlas,
-                game.input.selected_unit,
-                &game.input.tile_stack_index,
-                game.viewing_player,
-            );
+        let (raw_units, raw_batches) = build_unit_instances(
+            view,
+            &game.animations,
+            &rs.renderer.unit_atlas,
+            game.input.selected_unit,
+            &game.input.tile_stack_index,
+            game.viewing_player,
+        );
         let (unit_instances, unit_batches) =
             apply_wrap_unit_batched(&raw_units, &raw_batches, &wrap_offsets);
         let city_rect = rs.renderer.city_atlas.get_rect(0, 0); // ancient era town
@@ -4261,6 +4498,54 @@ fn build_action_uibox(x: f32, y: f32, uvs: [[f32; 4]; 3]) -> UIBox {
             h: uvs[2][3],
         }),
     }
+}
+
+/// Build the three top-left menu buttons from the menuButtons.pcx atlas.
+/// The atlas contains all 3 states in one image at known pixel offsets:
+///   Normal at y=0, Hover at y=61, Active at y=120
+/// Button positions: (0,0) 36x30, (37,0) 36x30, (74,0) 32x30
+fn build_menu_boxes(atlas_w: u32, atlas_h: u32) -> Vec<UIBox> {
+    let aw = atlas_w.max(1) as f32;
+    let ah = atlas_h.max(1) as f32;
+    // (px_x, px_y_normal, btn_w, btn_h)
+    let buttons: [(f32, f32, f32); 3] = [(0.0, 36.0, 30.0), (37.0, 36.0, 30.0), (74.0, 32.0, 30.0)];
+    let gap = 2.0;
+    let mut boxes = Vec::with_capacity(3);
+    let mut screen_x = 30.0;
+    for &(px_x, btn_w, btn_h) in &buttons {
+        let u = px_x / aw;
+        let w = btn_w / aw;
+        let h = btn_h / ah;
+        let v_normal = 0.0 / ah;
+        let v_hover = 60.0 / ah;
+        let v_active = 120.0 / ah;
+        boxes.push(UIBox {
+            x: screen_x,
+            y: 20.0,
+            width: btn_w,
+            height: btn_h,
+            default_image: BoxImage::Atlas {
+                u,
+                v: v_normal,
+                w,
+                h,
+            },
+            hover_image: Some(BoxImage::Atlas {
+                u,
+                v: v_hover,
+                w,
+                h,
+            }),
+            active_image: Some(BoxImage::Atlas {
+                u,
+                v: v_active,
+                w,
+                h,
+            }),
+        });
+        screen_x += btn_w + gap;
+    }
+    boxes
 }
 
 fn main() {
