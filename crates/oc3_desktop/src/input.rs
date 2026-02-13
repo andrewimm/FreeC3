@@ -1,4 +1,5 @@
 use std::collections::{HashMap, HashSet};
+use std::time::Instant;
 
 use oc3_core::id::UnitId;
 use oc3_core::types::TileCoord;
@@ -23,7 +24,12 @@ pub struct InputState {
     pub unit_cycle_index: usize,
     /// Which unit index to display per tile for stacked units the player has cycled through.
     pub tile_stack_index: HashMap<TileCoord, usize>,
+    /// Last left-click tile and timestamp for double-click detection.
+    pub last_left_click: Option<(TileCoord, Instant)>,
 }
+
+/// Maximum time between two clicks to count as a double-click.
+pub const DOUBLE_CLICK_MS: u128 = 400;
 
 impl InputState {
     pub fn new() -> Self {
@@ -36,6 +42,7 @@ impl InputState {
             goto_mode: false,
             unit_cycle_index: 0,
             tile_stack_index: HashMap::new(),
+            last_left_click: None,
         }
     }
 }

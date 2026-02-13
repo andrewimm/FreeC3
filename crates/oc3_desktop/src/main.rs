@@ -48,7 +48,7 @@ use animation::AnimationState;
 use camera::{adjust_y_for_wrap, logical_to_iso, Camera, CameraUniform};
 use city_view::CityViewData;
 use colors::{improvement_tint, ownership_tint, player_color, road_tint, terrain_color, vegetation_tint};
-use input::InputState;
+use input::{InputState, DOUBLE_CLICK_MS};
 use instances::{
     CityInstance, PathLineInstance, SelectionCircleInstance, TileInstance, UIRectInstance,
     UITexturedRectInstance, UnitInstance,
@@ -1341,7 +1341,27 @@ impl DesktopApp {
         let view = game.cached_view.as_ref().unwrap();
 
         if button == winit::event::MouseButton::Left {
-            // Collect friendly units on the hovered tile
+            // Detect double-click: same tile within threshold
+            let now = Instant::now();
+            let is_double_click = game
+                .input
+                .last_left_click
+                .is_some_and(|(tile, time)| {
+                    tile == hovered && now.duration_since(time).as_millis() < DOUBLE_CLICK_MS
+                });
+            game.input.last_left_click = Some((hovered, now));
+
+            // Double-click on own city: open city view (regardless of units)
+            if is_double_click {
+                let found_city = view.own_cities.iter().find(|c| c.position == hovered);
+                if let Some(city) = found_city {
+                    let city_id = city.id;
+                    self.open_city_view(city_id);
+                    return;
+                }
+            }
+
+            // Single-click: select/cycle friendly units
             let friendly_units: Vec<UnitId> = view
                 .known_units
                 .iter()
@@ -1381,15 +1401,9 @@ impl DesktopApp {
                     game.input.goto_mode = false;
                 }
             } else {
-                // No friendly unit — check for own city to open city view
-                let found_city = view.own_cities.iter().find(|c| c.position == hovered);
-                if let Some(city) = found_city {
-                    let city_id = city.id;
-                    self.open_city_view(city_id);
-                } else {
-                    game.input.selected_unit = None;
-                    game.input.goto_mode = false;
-                }
+                // No friendly unit on this tile — deselect
+                game.input.selected_unit = None;
+                game.input.goto_mode = false;
             }
         }
     }
