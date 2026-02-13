@@ -18,6 +18,7 @@ use winit::window::{WindowAttributes, WindowId};
 
 use oc3_core::ai::{Agent, SimpleAgent};
 use oc3_core::engine::{Engine, GameConfig};
+use oc3_core::id::UnitId;
 use oc3_core::protocol::{Command, Event, PlayerView, TileSnapshot};
 use oc3_core::tile::{Terrain, Vegetation, Visibility};
 use oc3_core::types::{PlayerId, TileCoord};
@@ -549,21 +550,62 @@ fn build_unit_instances(
     view: &PlayerView,
     animations: &AnimationState,
     atlas: &unit_atlas::UnitAtlasSet,
+    selected_unit: Option<UnitId>,
+    tile_stack_index: &HashMap<TileCoord, usize>,
+    viewing_player: PlayerId,
 ) -> (Vec<UnitInstance>, Vec<UnitDrawBatch>) {
-    let mut units_per_tile: HashMap<(u32, u32), u32> = HashMap::new();
-    let mut tile_counter: HashMap<(u32, u32), u32> = HashMap::new();
+    // Group units by tile position
+    let mut units_by_tile: HashMap<TileCoord, Vec<usize>> = HashMap::new();
+    for (i, unit) in view.known_units.iter().enumerate() {
+        units_by_tile
+            .entry(unit.position)
+            .or_default()
+            .push(i);
+    }
 
-    for unit in &view.known_units {
-        *units_per_tile
-            .entry((unit.position.x, unit.position.y))
-            .or_insert(0) += 1;
+    // For each tile, pick one unit to display
+    let mut chosen_units: Vec<(usize, usize)> = Vec::new(); // (unit_index, stack_count)
+    for (tile, indices) in &units_by_tile {
+        let stack_count = indices.len().min(5);
+
+        // If the selected unit is on this tile, always show it
+        if let Some(sel_id) = selected_unit {
+            if let Some(&idx) = indices.iter().find(|&&i| view.known_units[i].id == sel_id) {
+                chosen_units.push((idx, stack_count));
+                continue;
+            }
+        }
+
+        // Check tile_stack_index for cycling (only for friendly tiles)
+        let has_friendly = indices
+            .iter()
+            .any(|&i| view.known_units[i].owner == viewing_player);
+        if has_friendly {
+            if let Some(&cycle_idx) = tile_stack_index.get(tile) {
+                // Filter to friendly units for cycling
+                let friendly: Vec<usize> = indices
+                    .iter()
+                    .copied()
+                    .filter(|&i| view.known_units[i].owner == viewing_player)
+                    .collect();
+                if !friendly.is_empty() {
+                    let picked = friendly[cycle_idx % friendly.len()];
+                    chosen_units.push((picked, stack_count));
+                    continue;
+                }
+            }
+        }
+
+        // Default: show the first unit
+        chosen_units.push((indices[0], stack_count));
     }
 
     // Group units by (type_name, anim_name), preserving order within each group
     let mut groups: Vec<((String, String), Vec<UnitInstance>)> = Vec::new();
     let mut group_index: HashMap<(String, String), usize> = HashMap::new();
 
-    for unit in &view.known_units {
+    for &(unit_idx, stack_count) in &chosen_units {
+        let unit = &view.known_units[unit_idx];
         let visual_pos = animations.visual_position(unit.id, unit.position);
         let color = player_color(unit.owner);
         let shape = if unit.category == "civilian" {
@@ -577,16 +619,7 @@ fn build_unit_instances(
             1.0
         };
 
-        let key = (unit.position.x, unit.position.y);
-        let count = units_per_tile.get(&key).copied().unwrap_or(1);
-        let idx = tile_counter.entry(key).or_insert(0);
-        let offset = if count > 1 {
-            let offset_val = (*idx as f32 - (count - 1) as f32 / 2.0) * 0.12;
-            [offset_val, offset_val]
-        } else {
-            [0.0, 0.0]
-        };
-        *idx += 1;
+        let offset = [0.0, 0.0];
 
         // Choose animation priority: RUN > named transition > looping action > FORTIFY idle > DEFAULT
         let is_moving = animations.is_moving(unit.id);
@@ -661,6 +694,7 @@ fn build_unit_instances(
             color,
             shape,
             hp_frac,
+            stack_count: stack_count as f32,
             offset,
             atlas_rect: sprite.atlas_rect,
             sprite_size: sprite.sprite_size,
@@ -1307,15 +1341,45 @@ impl DesktopApp {
         let view = game.cached_view.as_ref().unwrap();
 
         if button == winit::event::MouseButton::Left {
-            // Check for friendly unit on the hovered tile
-            let found_unit = view
+            // Collect friendly units on the hovered tile
+            let friendly_units: Vec<UnitId> = view
                 .known_units
                 .iter()
-                .find(|u| u.position == hovered && u.owner == game.viewing_player);
+                .filter(|u| u.position == hovered && u.owner == game.viewing_player)
+                .map(|u| u.id)
+                .collect();
 
-            if let Some(u) = found_unit {
-                game.input.selected_unit = Some(u.id);
-                game.input.goto_mode = false;
+            if !friendly_units.is_empty() {
+                // Check if clicking a tile that already contains the selected unit
+                let selected_on_tile = game
+                    .input
+                    .selected_unit
+                    .is_some_and(|sel| friendly_units.contains(&sel));
+
+                if selected_on_tile && friendly_units.len() > 1 {
+                    // Cycle to the next unit in the stack
+                    let current_idx = game
+                        .input
+                        .tile_stack_index
+                        .get(&hovered)
+                        .copied()
+                        .unwrap_or(0);
+                    let next_idx = (current_idx + 1) % friendly_units.len();
+                    game.input.tile_stack_index.insert(hovered, next_idx);
+                    game.input.selected_unit = Some(friendly_units[next_idx]);
+                    game.input.goto_mode = false;
+                } else {
+                    // Select the first friendly unit (or the displayed one per stack index)
+                    let idx = game
+                        .input
+                        .tile_stack_index
+                        .get(&hovered)
+                        .copied()
+                        .unwrap_or(0)
+                        % friendly_units.len();
+                    game.input.selected_unit = Some(friendly_units[idx]);
+                    game.input.goto_mode = false;
+                }
             } else {
                 // No friendly unit — check for own city to open city view
                 let found_city = view.own_cities.iter().find(|c| c.position == hovered);
@@ -2509,7 +2573,14 @@ impl DesktopApp {
             };
 
         let (raw_units, raw_batches) =
-            build_unit_instances(view, &game.animations, &rs.renderer.unit_atlas);
+            build_unit_instances(
+                view,
+                &game.animations,
+                &rs.renderer.unit_atlas,
+                game.input.selected_unit,
+                &game.input.tile_stack_index,
+                game.viewing_player,
+            );
         let (unit_instances, unit_batches) =
             apply_wrap_unit_batched(&raw_units, &raw_batches, &wrap_offsets);
         let city_rect = rs.renderer.city_atlas.get_rect(0, 0); // ancient era town
@@ -3255,7 +3326,14 @@ impl DesktopApp {
             &wrap_offsets,
         );
         let (raw_units, raw_batches) =
-            build_unit_instances(view, &game.animations, &rs.renderer.unit_atlas);
+            build_unit_instances(
+                view,
+                &game.animations,
+                &rs.renderer.unit_atlas,
+                game.input.selected_unit,
+                &game.input.tile_stack_index,
+                game.viewing_player,
+            );
         let (unit_instances, unit_batches) =
             apply_wrap_unit_batched(&raw_units, &raw_batches, &wrap_offsets);
         let city_rect = rs.renderer.city_atlas.get_rect(0, 0); // ancient era town

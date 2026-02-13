@@ -22,9 +22,10 @@ struct UnitInstance {
     @location(1) color: vec3<f32>,     // player color
     @location(2) shape: f32,           // 0=circle, 1=diamond
     @location(3) hp_frac: f32,         // 0.0-1.0 HP fraction
-    @location(4) offset: vec2<f32>,    // stacking offset
-    @location(5) atlas_rect: vec4<f32>, // [u, v, w, h]; z==0 means SDF fallback
-    @location(6) sprite_size: vec2<f32>, // iso-space [width, height]
+    @location(4) stack_count: f32,     // 1.0=single, 2.0-5.0=stacked
+    @location(5) offset: vec2<f32>,    // stacking offset
+    @location(6) atlas_rect: vec4<f32>, // [u, v, w, h]; z==0 means SDF fallback
+    @location(7) sprite_size: vec2<f32>, // iso-space [width, height]
 };
 
 struct VertexOutput {
@@ -34,6 +35,7 @@ struct VertexOutput {
     @location(2) shape: f32,
     @location(3) hp_frac: f32,
     @location(4) atlas_rect: vec4<f32>,
+    @location(5) stack_count: f32,
 };
 
 var<private> QUAD_VERTICES: array<vec2<f32>, 6> = array<vec2<f32>, 6>(
@@ -100,6 +102,7 @@ fn vs_main(
     out.shape = instance.shape;
     out.hp_frac = instance.hp_frac;
     out.atlas_rect = instance.atlas_rect;
+    out.stack_count = instance.stack_count;
     return out;
 }
 
@@ -117,6 +120,21 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
                 return vec4<f32>(hp_color, 1.0);
             } else {
                 return vec4<f32>(0.2, 0.2, 0.2, 1.0);
+            }
+        }
+
+        // Stack indicator lines below the HP bar
+        if in.stack_count > 1.5 && bar_x > 0.92 && in.local_uv.y >= 0.82 && in.local_uv.y <= 0.95 {
+            let n = i32(in.stack_count);
+            let region_top = 0.82;
+            let region_bot = 0.95;
+            let region_h = region_bot - region_top;
+            let line_h = region_h / f32(n * 2 - 1);
+            let local_y = in.local_uv.y - region_top;
+            let slot = i32(local_y / line_h);
+            // Even slots are lines, odd slots are gaps
+            if slot % 2 == 0 && slot / 2 < n {
+                return vec4<f32>(1.0, 1.0, 1.0, 1.0);
             }
         }
 
@@ -166,6 +184,20 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
             return vec4<f32>(hp_color, 1.0);
         } else {
             return vec4<f32>(0.2, 0.2, 0.2, 1.0);
+        }
+    }
+
+    // Stack indicator lines for SDF path (below HP bar, right side)
+    if in.stack_count > 1.5 && in.local_uv.y > 0.92 && in.local_uv.x > 0.6 && in.local_uv.x < 0.85 {
+        let n = i32(in.stack_count);
+        let region_top = 0.92;
+        let region_bot = 0.99;
+        let region_h = region_bot - region_top;
+        let line_h = region_h / f32(n * 2 - 1);
+        let local_y = in.local_uv.y - region_top;
+        let slot = i32(local_y / line_h);
+        if slot % 2 == 0 && slot / 2 < n {
+            return vec4<f32>(1.0, 1.0, 1.0, 1.0);
         }
     }
 

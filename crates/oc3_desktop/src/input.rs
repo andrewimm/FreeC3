@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use oc3_core::id::UnitId;
 use oc3_core::types::TileCoord;
@@ -21,6 +21,8 @@ pub struct InputState {
     pub goto_mode: bool,
     /// Index for cycling through unhandled units with Enter.
     pub unit_cycle_index: usize,
+    /// Which unit index to display per tile for stacked units the player has cycled through.
+    pub tile_stack_index: HashMap<TileCoord, usize>,
 }
 
 impl InputState {
@@ -33,6 +35,7 @@ impl InputState {
             mouse_buttons_held: HashSet::new(),
             goto_mode: false,
             unit_cycle_index: 0,
+            tile_stack_index: HashMap::new(),
         }
     }
 }
