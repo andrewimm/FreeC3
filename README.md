@@ -1,8 +1,8 @@
-# OpenC3
+# FreeC3
 
 An open-source, moddable game engine for Civilization 3. Built in Rust with Lua scripting for game rules.
 
-[![CI](https://github.com/anthropics/oc3/actions/workflows/ci.yml/badge.svg)](https://github.com/anthropics/oc3/actions/workflows/ci.yml)
+[![CI](https://github.com/anthropics/fc3/actions/workflows/ci.yml/badge.svg)](https://github.com/anthropics/fc3/actions/workflows/ci.yml)
 [![License: GPL-3.0](https://img.shields.io/badge/License-GPL--3.0-blue.svg)](LICENSE)
 
 ## What's implemented
@@ -35,7 +35,7 @@ An open-source, moddable game engine for Civilization 3. Built in Rust with Lua 
 ┌─────────────────────────────────────────────────────┐
 │  Clients                                            │
 │  ┌──────────────┐  ┌───────────┐  ┌─────────────┐  │
-│  │ oc3_desktop   │  │ oc3_headless│  │ (future     │  │
+│  │ fc3_desktop   │  │ fc3_headless│  │ (future     │  │
 │  │ wgpu + winit  │  │ CLI + ASCII │  │  server)    │  │
 │  └──────┬───────┘  └─────┬─────┘  └──────┬──────┘  │
 │         │                │               │          │
@@ -44,7 +44,7 @@ An open-source, moddable game engine for Civilization 3. Built in Rust with Lua 
 │              Commands ↓  │  ↑ Events/PlayerView     │
 │                          │                          │
 │  ┌───────────────────────┴──────────────────────┐   │
-│  │              oc3_core (headless)              │   │
+│  │              fc3_core (headless)              │   │
 │  │                                              │   │
 │  │  Engine ← submit_command() → CommandResult   │   │
 │  │    │                                         │   │
@@ -66,7 +66,7 @@ An open-source, moddable game engine for Civilization 3. Built in Rust with Lua 
 └─────────────────────────────────────────────────────┘
 ```
 
-**Separation of concerns:** The core engine (`oc3_core`) is a headless Rust library with no I/O, rendering, or platform dependencies. It owns all game state and exposes a command/event protocol. Clients are thin binaries that submit commands and render the resulting player views.
+**Separation of concerns:** The core engine (`fc3_core`) is a headless Rust library with no I/O, rendering, or platform dependencies. It owns all game state and exposes a command/event protocol. Clients are thin binaries that submit commands and render the resulting player views.
 
 **Game rules live in Lua, not Rust.** The engine doesn't know what a "warrior" is or how combat damage is calculated. It provides storage, hooks, and execution machinery. Lua scripts in `mods/base/` define all unit types, costs, combat formulas, growth thresholds, and building effects. This makes the game fully moddable without recompiling.
 
@@ -78,11 +78,11 @@ An open-source, moddable game engine for Civilization 3. Built in Rust with Lua 
 
 ```
 crates/
-  oc3_core/          Core engine library (~13k LOC, 468 tests)
-  oc3_desktop/       Desktop client (wgpu + winit, isometric renderer)
-  oc3_headless/      CLI client (AI-vs-AI runner, ASCII output)
-  oc3_pcx/           Civ3 .PCX image format loader
-  oc3_flic/          Civ3 .FLIC animation format loader
+  fc3_core/          Core engine library (~13k LOC, 468 tests)
+  fc3_desktop/       Desktop client (wgpu + winit, isometric renderer)
+  fc3_headless/      CLI client (AI-vs-AI runner, ASCII output)
+  fc3_pcx/           Civ3 .PCX image format loader
+  fc3_flic/          Civ3 .FLIC animation format loader
 mods/
   base/              Vanilla Civ3 rules in Lua
 ```
@@ -94,7 +94,7 @@ mods/
 Renders an isometric map with unit sprites, fog of war, cities, and UI overlays. Currently runs AI-vs-AI in spectator mode.
 
 ```bash
-cargo run -p oc3_desktop
+cargo run -p fc3_desktop
 ```
 
 Requires Civ3 asset files for full sprite rendering. Falls back to colored rectangles without them.
@@ -105,20 +105,20 @@ Runs AI-vs-AI games in the terminal. Useful for testing, stress-testing, and rep
 
 ```bash
 # Default game (2 players, 40x25 map, 500 turns)
-cargo run -p oc3_headless
+cargo run -p fc3_headless
 
 # Watch turn-by-turn with ASCII map
-cargo run -p oc3_headless -- --verbose
+cargo run -p fc3_headless -- --verbose
 
 # Large map, more players
-cargo run -p oc3_headless -- --width 80 --height 50 --players 4 --max-turns 1000
+cargo run -p fc3_headless -- --width 80 --height 50 --players 4 --max-turns 1000
 
 # Batch mode: run 100 games, print aggregate stats
-cargo run -p oc3_headless -- --batch 100
+cargo run -p fc3_headless -- --batch 100
 
 # Save and replay a game
-cargo run -p oc3_headless -- --save-log game.json
-cargo run -p oc3_headless -- --replay game.json --verbose
+cargo run -p fc3_headless -- --save-log game.json
+cargo run -p fc3_headless -- --replay game.json --verbose
 ```
 
 | Flag | Default | Description |
@@ -141,10 +141,10 @@ cargo run -p oc3_headless -- --replay game.json --verbose
 cargo test --workspace
 
 # Core engine tests only (fastest feedback loop)
-cargo test -p oc3_core
+cargo test -p fc3_core
 
 # A specific test
-cargo test -p oc3_core test_warrior_movement_blocked
+cargo test -p fc3_core test_warrior_movement_blocked
 
 # Lint
 cargo clippy --workspace -- -D warnings

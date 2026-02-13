@@ -1,9 +1,9 @@
 [workspace]
 members = [
-    "crates/oc3_core",
-    "crates/oc3_headless",
-    "crates/oc3_desktop",
-    "crates/oc3_pcx",
-    "crates/oc3_flic",
+    "crates/fc3_core",
+    "crates/fc3_headless",
+    "crates/fc3_desktop",
+    "crates/fc3_pcx",
+    "crates/fc3_flic",
 ]
 resolver = "2"

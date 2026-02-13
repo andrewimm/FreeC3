@@ -635,6 +635,57 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "37909eebbb50d72f9059c3b6d82c0463f2ff062c9e95845c43a6c9c0355411be"
 
 [[package]]
+name = "fc3_core"
+version = "0.1.0"
+dependencies = [
+ "insta",
+ "mlua",
+ "noise",
+ "rand",
+ "rand_chacha",
+ "serde",
+ "serde_json",
+ "thiserror 1.0.69",
+]
+
+[[package]]
+name = "fc3_desktop"
+version = "0.1.0"
+dependencies = [
+ "bytemuck",
+ "env_logger",
+ "fc3_core",
+ "fc3_flic",
+ "fc3_pcx",
+ "glyphon",
+ "log",
+ "pollster",
+ "rand",
+ "rand_chacha",
+ "wgpu",
+ "winit",
+]
+
+[[package]]
+name = "fc3_flic"
+version = "0.1.0"
+
+[[package]]
+name = "fc3_headless"
+version = "0.1.0"
+dependencies = [
+ "clap",
+ "fc3_core",
+ "rand",
+ "rand_chacha",
+ "serde_json",
+]
+
+[[package]]
+name = "fc3_pcx"
+version = "0.1.0"
+
+[[package]]
 name = "find-msvc-tools"
 version = "0.1.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1484,57 +1535,6 @@ dependencies = [
  "objc2-core-location",
  "objc2-foundation",
 ]
-
-[[package]]
-name = "oc3_core"
-version = "0.1.0"
-dependencies = [
- "insta",
- "mlua",
- "noise",
- "rand",
- "rand_chacha",
- "serde",
- "serde_json",
- "thiserror 1.0.69",
-]
-
-[[package]]
-name = "oc3_desktop"
-version = "0.1.0"
-dependencies = [
- "bytemuck",
- "env_logger",
- "glyphon",
- "log",
- "oc3_core",
- "oc3_flic",
- "oc3_pcx",
- "pollster",
- "rand",
- "rand_chacha",
- "wgpu",
- "winit",
-]
-
-[[package]]
-name = "oc3_flic"
-version = "0.1.0"
-
-[[package]]
-name = "oc3_headless"
-version = "0.1.0"
-dependencies = [
- "clap",
- "oc3_core",
- "rand",
- "rand_chacha",
- "serde_json",
-]
-
-[[package]]
-name = "oc3_pcx"
-version = "0.1.0"
 
 [[package]]
 name = "once_cell"

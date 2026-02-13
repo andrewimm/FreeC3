@@ -1,13 +1,13 @@
-# CLAUDE.md — Development Guide for OpenC3
+# CLAUDE.md — Development Guide for FreeC3
 
 This file is the source of truth for how to work in this codebase. Read it fully before making any changes.
 
 ## Project Overview
 
-OpenC3 is an open-source, moddable game engine for Civilization 3. The architecture has three layers:
+FreeC3 is an open-source, moddable game engine for Civilization 3. The architecture has three layers:
 
-1. **Core engine** (`crates/oc3_core/`) — a headless Rust library with no I/O or rendering dependencies. Owns all game state, exposes a Command/Event protocol, embeds Lua for scripting.
-2. **Clients** (`crates/oc3_headless/`, `crates/oc3_desktop/`, future `crates/oc3_server/`) — thin binaries that consume the core library.
+1. **Core engine** (`crates/fc3_core/`) — a headless Rust library with no I/O or rendering dependencies. Owns all game state, exposes a Command/Event protocol, embeds Lua for scripting.
+2. **Clients** (`crates/fc3_headless/`, `crates/fc3_desktop/`, future `crates/fc3_server/`) — thin binaries that consume the core library.
 3. **Mods** (`mods/`) — Lua scripts that define game rules. The `base` mod implements vanilla Civ3 rules.
 
 The core engine must NEVER depend on platform-specific, rendering, or async I/O crates.
@@ -18,7 +18,7 @@ The core engine must NEVER depend on platform-specific, rendering, or async I/O 
 
 - Run `cargo fmt` before every commit. CI enforces this.
 - Run `cargo clippy --workspace -- -D warnings` before every commit. Treat all clippy warnings as errors.
-- No `unwrap()` in library code (`oc3_core`). Use `Result` or `Option` with proper error handling. `unwrap()` is acceptable in tests and in binaries (`main.rs`) for top-level setup.
+- No `unwrap()` in library code (`fc3_core`). Use `Result` or `Option` with proper error handling. `unwrap()` is acceptable in tests and in binaries (`main.rs`) for top-level setup.
 - No `unsafe` unless absolutely necessary and documented with a `// SAFETY:` comment.
 - Prefer `&str` over `String` in function parameters. Return `String` when ownership transfer is needed.
 - Use `#[inline]` only on trivially small functions called in hot loops (like `TileStore::idx()`). Don't over-annotate.
@@ -34,7 +34,7 @@ The core engine must NEVER depend on platform-specific, rendering, or async I/O 
 ### Module Organization
 
 ```
-crates/oc3_core/src/
+crates/fc3_core/src/
 ├── lib.rs              # Public re-exports only. No logic here.
 ├── id.rs               # GenId, UnitId, CityId
 ├── types.rs            # PlayerId, TileCoord, UnitTypeId, etc.
@@ -77,9 +77,9 @@ Use `thiserror` for the library. Use `anyhow` in binaries if needed.
 
 ### Testing
 
-- Every public function in `oc3_core` should have at least one non-trivial test.
+- Every public function in `fc3_core` should have at least one non-trivial test.
 - Unit tests go in the same file: `#[cfg(test)] mod tests { ... }` at the bottom.
-- Integration tests go in `oc3_core/tests/` — these test cross-module behavior and Lua integration.
+- Integration tests go in `fc3_core/tests/` — these test cross-module behavior and Lua integration.
 - Use `insta` for snapshot testing of complex outputs (PlayerView JSON, combat event sequences).
 - Seed all RNG in tests. Never use `thread_rng()` in tests. Use `ChaCha8Rng::seed_from_u64(KNOWN_SEED)`.
 - Name tests descriptively: `test_warrior_movement_blocked_by_mountain`, not `test_move_1`.
@@ -168,7 +168,7 @@ around the unit's new position.
 
 These are rules that must never be violated. If a task seems to require violating one, stop and reconsider.
 
-1. **`oc3_core` has no I/O.** No file system access (except in tests). No networking. No rendering. No `std::fs`, no `tokio`, no `wgpu`. The only exception is `mlua` loading Lua from embedded strings or from paths passed in by the binary.
+1. **`fc3_core` has no I/O.** No file system access (except in tests). No networking. No rendering. No `std::fs`, no `tokio`, no `wgpu`. The only exception is `mlua` loading Lua from embedded strings or from paths passed in by the binary.
 
 2. **Game rules live in Lua, not Rust.** The engine does not know what a "warrior" is or how combat works. It provides storage, hooks, and execution. Lua provides the rules. If you find yourself writing an `if unit_type == "warrior"` in Rust, you're doing it wrong.
 
@@ -204,13 +204,13 @@ cargo build --workspace
 cargo test --workspace
 
 # Run core tests only (fastest feedback loop)
-cargo test -p oc3_core
+cargo test -p fc3_core
 
 # Run a specific test
-cargo test -p oc3_core test_warrior_movement_blocked
+cargo test -p fc3_core test_warrior_movement_blocked
 
 # Run the headless client
-cargo run -p oc3_headless
+cargo run -p fc3_headless
 
 # Check formatting
 cargo fmt --check
@@ -224,9 +224,9 @@ cargo clippy --workspace -- -D warnings
 | What | Where |
 |------|-------|
 | This file | `CLAUDE.md` |
-| Core engine source | `crates/oc3_core/src/` |
-| Core engine tests | `crates/oc3_core/src/*.rs` (unit) + `crates/oc3_core/tests/` (integration) |
-| Headless client | `crates/oc3_headless/src/main.rs` |
-| Desktop client | `crates/oc3_desktop/src/main.rs` |
+| Core engine source | `crates/fc3_core/src/` |
+| Core engine tests | `crates/fc3_core/src/*.rs` (unit) + `crates/fc3_core/tests/` (integration) |
+| Headless client | `crates/fc3_headless/src/main.rs` |
+| Desktop client | `crates/fc3_desktop/src/main.rs` |
 | Base mod (Lua) | `mods/base/` |
 | CI config | `.github/workflows/ci.yml` |
