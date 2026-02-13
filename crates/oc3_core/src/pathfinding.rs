@@ -234,7 +234,7 @@ pub fn find_path(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::tile::{Terrain, TileStore};
+    use crate::tile::{Terrain, TileStore, Vegetation};
 
     // ── Movement Cost Cache tests ──────────────────────────────────
 
@@ -306,8 +306,8 @@ mod tests {
     /// - `.` = Grassland
     /// - `M` = Mountain
     /// - `H` = Hill
-    /// - `F` = Forest
-    /// - `J` = Jungle
+    /// - `F` = Forest (Grassland + Vegetation::Forest)
+    /// - `J` = Jungle (Grassland + Vegetation::Jungle)
     /// - `O` = Ocean
     /// - `C` = Coast
     /// - `P` = Plains
@@ -333,8 +333,14 @@ mod tests {
                     '.' => store.terrain[idx] = Terrain::Grassland,
                     'M' => store.terrain[idx] = Terrain::Mountain,
                     'H' => store.terrain[idx] = Terrain::Hill,
-                    'F' => store.terrain[idx] = Terrain::Forest,
-                    'J' => store.terrain[idx] = Terrain::Jungle,
+                    'F' => {
+                        store.terrain[idx] = Terrain::Grassland;
+                        store.vegetation[idx] = Vegetation::Forest;
+                    }
+                    'J' => {
+                        store.terrain[idx] = Terrain::Grassland;
+                        store.vegetation[idx] = Vegetation::Jungle;
+                    }
                     'O' => store.terrain[idx] = Terrain::Ocean,
                     'C' => store.terrain[idx] = Terrain::Coast,
                     'P' => store.terrain[idx] = Terrain::Plains,
@@ -362,8 +368,14 @@ mod tests {
             }
             match tiles.terrain[idx] {
                 Terrain::Mountain | Terrain::Ocean | Terrain::Ice => IMPASSABLE,
-                Terrain::Hill | Terrain::Forest | Terrain::Jungle => 2,
-                _ => 1,
+                Terrain::Hill => 2,
+                _ => {
+                    // Check vegetation overlay
+                    match tiles.vegetation[idx] {
+                        Vegetation::Forest | Vegetation::Jungle => 2,
+                        Vegetation::None => 1,
+                    }
+                }
             }
         }
     }
@@ -634,14 +646,15 @@ mod tests {
             for x in 0..width {
                 let idx = tiles.idx(x, y);
                 let r: f32 = rng.gen();
-                tiles.terrain[idx] = if r < 0.15 {
-                    Terrain::Mountain
+                if r < 0.15 {
+                    tiles.terrain[idx] = Terrain::Mountain;
                 } else if r < 0.35 {
-                    Terrain::Hill
+                    tiles.terrain[idx] = Terrain::Hill;
                 } else if r < 0.50 {
-                    Terrain::Forest
+                    tiles.terrain[idx] = Terrain::Grassland;
+                    tiles.vegetation[idx] = Vegetation::Forest;
                 } else {
-                    Terrain::Grassland
+                    tiles.terrain[idx] = Terrain::Grassland;
                 };
             }
         }

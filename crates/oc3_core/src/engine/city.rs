@@ -130,24 +130,14 @@ impl Engine {
 
     /// Calculates the yield (food, shields, commerce) for a tile by firing the Lua hook.
     pub fn calculate_tile_yield(&self, x: u32, y: u32) -> (i32, i32, i32) {
-        let (terrain_str, road_level, improvement) = {
+        let (terrain_str, vegetation_str, road_level, improvement) = {
             let world = self.world.borrow();
             let tile_idx = world.tiles.idx(x, y);
-            let terrain = match world.tiles.terrain[tile_idx] {
-                crate::tile::Terrain::Grassland => "grassland",
-                crate::tile::Terrain::Plains => "plains",
-                crate::tile::Terrain::Desert => "desert",
-                crate::tile::Terrain::Tundra => "tundra",
-                crate::tile::Terrain::Ocean => "ocean",
-                crate::tile::Terrain::Coast => "coast",
-                crate::tile::Terrain::Mountain => "mountain",
-                crate::tile::Terrain::Hill => "hill",
-                crate::tile::Terrain::Forest => "forest",
-                crate::tile::Terrain::Jungle => "jungle",
-                crate::tile::Terrain::Ice => "ice",
-            };
+            let terrain = super::terrain_to_str(world.tiles.terrain[tile_idx]);
+            let vegetation = super::vegetation_to_str(world.tiles.vegetation[tile_idx]);
             (
                 terrain.to_string(),
+                vegetation.to_string(),
                 world.tiles.road_level[tile_idx],
                 world.tiles.improvement[tile_idx],
             )
@@ -164,6 +154,7 @@ impl Engine {
                 x = {x},
                 y = {y},
                 terrain = "{terrain}",
+                vegetation = "{vegetation}",
                 road_level = {road_level},
                 improvement = {improvement},
                 food = 0,
@@ -174,6 +165,7 @@ impl Engine {
             return ctx
             "#,
             terrain = terrain_str,
+            vegetation = vegetation_str,
             road_level = road_level,
             improvement = improvement_str,
         );

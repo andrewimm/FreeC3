@@ -2,7 +2,7 @@ use crate::pathfinding::{self, IMPASSABLE};
 use crate::protocol::{CommandResult, Event, GameError};
 use crate::types::{Direction, PlayerId, TileCoord};
 
-use super::{terrain_to_str, Engine};
+use super::{terrain_to_str, vegetation_to_str, Engine};
 
 /// Computes the shortest-path delta between two tiles, accounting for wrapping.
 /// Returns (dx, dy) where each component is in [-w/2, w/2] (or [-h/2, h/2]).
@@ -311,19 +311,22 @@ impl Engine {
 
     /// Calculates movement cost by firing the Lua hook. Returns the cost,
     /// or a negative value if movement is blocked.
+    #[allow(clippy::too_many_arguments)]
     fn calculate_movement_cost(
         &self,
         unit_id_lua: i64,
         from: crate::types::TileCoord,
         to: crate::types::TileCoord,
         terrain: &str,
+        vegetation: &str,
         road_level: u8,
         unit_category: &str,
     ) -> i32 {
         // Default costs if no hook modifies (integer-thirds: 3 = 1 movement point)
         let default_cost = match terrain {
             "mountain" | "ocean" => -1,
-            "hill" | "forest" | "jungle" => 6,
+            "hill" => 6,
+            _ if vegetation == "forest" || vegetation == "jungle" => 6,
             _ => 3,
         };
 
@@ -339,6 +342,7 @@ impl Engine {
                 to_x = {to_x},
                 to_y = {to_y},
                 terrain = "{terrain}",
+                vegetation = "{vegetation}",
                 road_level = {road_level},
                 unit_category = "{unit_category}",
                 cost = {default_cost},
@@ -373,7 +377,7 @@ impl Engine {
         from: crate::types::TileCoord,
         to: crate::types::TileCoord,
     ) -> i32 {
-        let (terrain, road_level, category) = {
+        let (terrain, vegetation, road_level, category) = {
             let world = self.world.borrow();
             let tile_idx = world.tiles.idx(to.x, to.y);
             let cat = world
@@ -383,11 +387,13 @@ impl Engine {
                 .unwrap_or_default();
             (
                 world.tiles.terrain[tile_idx],
+                world.tiles.vegetation[tile_idx],
                 world.tiles.road_level[tile_idx],
                 cat,
             )
         };
         let terrain_str = terrain_to_str(terrain);
+        let vegetation_str = vegetation_to_str(vegetation);
 
         // Check cache
         if let Some(&cost) = self.movement_cache.costs.get(&(unit_type_id, to)) {
@@ -395,8 +401,15 @@ impl Engine {
         }
 
         // Cache miss: compute via Lua
-        let raw_cost =
-            self.calculate_movement_cost(unit_id_lua, from, to, terrain_str, road_level, &category);
+        let raw_cost = self.calculate_movement_cost(
+            unit_id_lua,
+            from,
+            to,
+            terrain_str,
+            vegetation_str,
+            road_level,
+            &category,
+        );
         let cost = if raw_cost < 0 { IMPASSABLE } else { raw_cost };
         self.movement_cache.costs.insert((unit_type_id, to), cost);
         cost
@@ -450,20 +463,23 @@ impl Engine {
                 let base_cost = if let Some(&cost) = cache.costs.get(&(unit_type_id, edge_to)) {
                     cost
                 } else {
-                    let (terrain, road_level) = {
+                    let (terrain, vegetation, road_level) = {
                         let world = self.world.borrow();
                         let tile_idx = world.tiles.idx(edge_to.x, edge_to.y);
                         (
                             world.tiles.terrain[tile_idx],
+                            world.tiles.vegetation[tile_idx],
                             world.tiles.road_level[tile_idx],
                         )
                     };
                     let terrain_str = terrain_to_str(terrain);
+                    let vegetation_str = vegetation_to_str(vegetation);
                     let raw_cost = self.calculate_movement_cost(
                         unit_id_lua,
                         edge_from,
                         edge_to,
                         terrain_str,
+                        vegetation_str,
                         road_level,
                         &unit_category,
                     );

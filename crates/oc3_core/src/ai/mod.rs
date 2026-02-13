@@ -199,9 +199,14 @@ impl SimpleAgent {
                     crate::tile::Terrain::Grassland => 2,
                     crate::tile::Terrain::Plains => 1,
                     crate::tile::Terrain::Coast => 1,
-                    crate::tile::Terrain::Forest => 1,
                     _ => 0,
                 };
+                // Forest vegetation provides 1 food (like forest terrain used to)
+                if tile.vegetation == crate::tile::Vegetation::Forest {
+                    // Forest on grassland: terrain gives 2, but forest overrides to 1 food
+                    // So reduce by 1 compared to base terrain
+                    score -= 1;
+                }
             }
         }
         score

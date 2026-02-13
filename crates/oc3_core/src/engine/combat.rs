@@ -101,6 +101,7 @@ impl Engine {
             defender_hp,
             defender_max_hp,
             defender_terrain_str,
+            defender_vegetation_str,
             defender_in_city,
         ) = {
             let world = self.world.borrow();
@@ -108,19 +109,9 @@ impl Engine {
             let d_idx = world.units.get(defender_id).unwrap();
             let d_tile = world.tiles.idx(defender_pos.x, defender_pos.y);
             let terrain = world.tiles.terrain[d_tile];
-            let terrain_str = match terrain {
-                crate::tile::Terrain::Grassland => "grassland",
-                crate::tile::Terrain::Plains => "plains",
-                crate::tile::Terrain::Desert => "desert",
-                crate::tile::Terrain::Tundra => "tundra",
-                crate::tile::Terrain::Ocean => "ocean",
-                crate::tile::Terrain::Coast => "coast",
-                crate::tile::Terrain::Mountain => "mountain",
-                crate::tile::Terrain::Hill => "hill",
-                crate::tile::Terrain::Forest => "forest",
-                crate::tile::Terrain::Jungle => "jungle",
-                crate::tile::Terrain::Ice => "ice",
-            };
+            let vegetation = world.tiles.vegetation[d_tile];
+            let terrain_str = super::terrain_to_str(terrain);
+            let vegetation_str = super::vegetation_to_str(vegetation);
             let in_city = world
                 .cities
                 .iter_alive()
@@ -131,6 +122,7 @@ impl Engine {
                 world.units.hp[d_idx],
                 world.units.max_hp[d_idx],
                 terrain_str.to_string(),
+                vegetation_str.to_string(),
                 in_city,
             )
         };
@@ -160,6 +152,7 @@ impl Engine {
                 defender_hp = {defender_hp},
                 defender_max_hp = {defender_max_hp},
                 defender_terrain = "{defender_terrain}",
+                defender_vegetation = "{defender_vegetation}",
                 defender_fortified = {defender_fortified},
                 defender_in_city = {defender_in_city},
                 rounds = {{}}
@@ -181,6 +174,7 @@ impl Engine {
             defender_hp = defender_hp,
             defender_max_hp = defender_max_hp,
             defender_terrain = defender_terrain_str,
+            defender_vegetation = defender_vegetation_str,
             defender_fortified = if defender_fortified { "true" } else { "false" },
             defender_in_city = if defender_in_city { "true" } else { "false" },
         );

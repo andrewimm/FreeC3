@@ -15,9 +15,17 @@ pub enum Terrain {
     Coast,
     Mountain,
     Hill,
+    Ice,
+}
+
+/// Vegetation overlay on a tile. Forest and jungle are separate from terrain —
+/// clearing vegetation reveals the base terrain underneath.
+#[repr(u8)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum Vegetation {
+    None,
     Forest,
     Jungle,
-    Ice,
 }
 
 /// Per-player tile visibility level.
@@ -40,6 +48,7 @@ pub struct TileStore {
     pub wrap_x: bool,
     pub wrap_y: bool,
     pub terrain: Vec<Terrain>,
+    pub vegetation: Vec<Vegetation>,
     pub river_edges: Vec<u8>,
     pub resource: Vec<Option<ResourceId>>,
     pub improvement: Vec<Option<ImprovementId>>,
@@ -70,6 +79,7 @@ impl TileStore {
             wrap_x,
             wrap_y,
             terrain: vec![default_terrain; len],
+            vegetation: vec![Vegetation::None; len],
             river_edges: vec![0; len],
             resource: vec![None; len],
             improvement: vec![None; len],

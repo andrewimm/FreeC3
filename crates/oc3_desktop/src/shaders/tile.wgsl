@@ -25,7 +25,8 @@ struct TileInstance {
     @location(3) border_mask: f32,     // 4-bit bitmask: N=1, E=2, S=4, W=8
     @location(4) atlas_rect: vec4<f32>, // [u, v, w, h] in atlas UV space; all-zero = color-only
     @location(5) overlay_rect: vec4<f32>, // second atlas layer; all-zero = none
-    @location(6) fog_rect: vec4<f32>,  // fog of war overlay; all-zero = none
+    @location(6) veg_rect: vec4<f32>,  // vegetation overlay (forest/jungle); all-zero = none
+    @location(7) fog_rect: vec4<f32>,  // fog of war overlay; all-zero = none
 };
 
 struct VertexOutput {
@@ -36,7 +37,8 @@ struct VertexOutput {
     @location(3) border_mask: f32,
     @location(4) atlas_rect: vec4<f32>,
     @location(5) overlay_rect: vec4<f32>,
-    @location(6) fog_rect: vec4<f32>,
+    @location(6) veg_rect: vec4<f32>,
+    @location(7) fog_rect: vec4<f32>,
 };
 
 // Diamond vertices relative to iso center (width=2, height=1 in iso space)
@@ -90,6 +92,7 @@ fn vs_main(
     out.border_mask = instance.border_mask;
     out.atlas_rect = instance.atlas_rect;
     out.overlay_rect = instance.overlay_rect;
+    out.veg_rect = instance.veg_rect;
     out.fog_rect = instance.fog_rect;
     return out;
 }
@@ -116,6 +119,15 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
         let overlay = textureSample(terrain_texture, terrain_sampler, overlay_uv);
         if overlay.a > 0.5 {
             color = overlay.rgb;
+        }
+    }
+
+    // Vegetation overlay (forest/jungle): blend on top of terrain+hills
+    if in.veg_rect.z > 0.0 {
+        let veg_uv = in.veg_rect.xy + in.local_uv * in.veg_rect.zw;
+        let veg = textureSample(terrain_texture, terrain_sampler, veg_uv);
+        if veg.a > 0.5 {
+            color = veg.rgb;
         }
     }
 
@@ -146,6 +158,8 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
 
     // Fog of war (applied last so it darkens everything including grid/borders).
     // Multiply filter: black (0,0,0) fully hides, white (1,1,1) no change, gray dims.
+    // Fog tiles are cell-centered, so offset UV by half a tile to align the fog
+    // sprite center with the grid cell (at the diamond's top vertex).
     if in.fog_rect.z > 0.0 {
         let fog_uv = in.fog_rect.xy + in.local_uv * in.fog_rect.zw;
         let fog = textureSample(terrain_texture, terrain_sampler, fog_uv);

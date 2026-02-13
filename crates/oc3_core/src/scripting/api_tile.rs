@@ -3,7 +3,7 @@ use std::rc::Rc;
 
 use mlua::{Lua, Result as LuaResult, Value};
 
-use crate::tile::Terrain;
+use crate::tile::{Terrain, Vegetation};
 use crate::types::PlayerId;
 use crate::world::World;
 
@@ -17,8 +17,6 @@ fn terrain_to_str(t: Terrain) -> &'static str {
         Terrain::Coast => "coast",
         Terrain::Mountain => "mountain",
         Terrain::Hill => "hill",
-        Terrain::Forest => "forest",
-        Terrain::Jungle => "jungle",
         Terrain::Ice => "ice",
     }
 }
@@ -33,9 +31,24 @@ fn str_to_terrain(s: &str) -> Option<Terrain> {
         "coast" => Some(Terrain::Coast),
         "mountain" => Some(Terrain::Mountain),
         "hill" => Some(Terrain::Hill),
-        "forest" => Some(Terrain::Forest),
-        "jungle" => Some(Terrain::Jungle),
         "ice" => Some(Terrain::Ice),
+        _ => None,
+    }
+}
+
+fn vegetation_to_str(v: Vegetation) -> &'static str {
+    match v {
+        Vegetation::None => "none",
+        Vegetation::Forest => "forest",
+        Vegetation::Jungle => "jungle",
+    }
+}
+
+fn str_to_vegetation(s: &str) -> Option<Vegetation> {
+    match s {
+        "none" => Some(Vegetation::None),
+        "forest" => Some(Vegetation::Forest),
+        "jungle" => Some(Vegetation::Jungle),
         _ => None,
     }
 }
@@ -62,6 +75,9 @@ pub fn register(lua: &Lua) -> LuaResult<()> {
             let val: Value = match attr.as_str() {
                 "terrain" => {
                     Value::String(lua.create_string(terrain_to_str(world.tiles.terrain[idx]))?)
+                }
+                "vegetation" => {
+                    Value::String(lua.create_string(vegetation_to_str(world.tiles.vegetation[idx]))?)
                 }
                 "road_level" => Value::Integer(world.tiles.road_level[idx] as i64),
                 "river_edges" => Value::Integer(world.tiles.river_edges[idx] as i64),
@@ -104,6 +120,16 @@ pub fn register(lua: &Lua) -> LuaResult<()> {
                         if let Ok(s) = s.to_str() {
                             if let Some(t) = str_to_terrain(&s) {
                                 world.tiles.terrain[idx] = t;
+                                return Ok(true);
+                            }
+                        }
+                    }
+                }
+                "vegetation" => {
+                    if let Value::String(s) = value {
+                        if let Ok(s) = s.to_str() {
+                            if let Some(v) = str_to_vegetation(&s) {
+                                world.tiles.vegetation[idx] = v;
                                 return Ok(true);
                             }
                         }

@@ -6,25 +6,39 @@ TILE_YIELDS = {
     desert    = {food = 0, shields = 1, commerce = 0},
     tundra    = {food = 1, shields = 0, commerce = 0},
     hill      = {food = 1, shields = 2, commerce = 0},
-    forest    = {food = 1, shields = 2, commerce = 0},
-    jungle    = {food = 1, shields = 0, commerce = 0},
     coast     = {food = 1, shields = 0, commerce = 2},
     ocean     = {food = 1, shields = 0, commerce = 2},
     mountain  = {food = 0, shields = 1, commerce = 0},
     ice       = {food = 0, shields = 0, commerce = 0},
 }
 
+-- Vegetation overlays override base terrain yields
+VEGETATION_YIELDS = {
+    forest = {food = 1, shields = 2, commerce = 0},
+    jungle = {food = 1, shields = 0, commerce = 0},
+}
+
 -- on_calculate_tile_yield: returns {food, shields, commerce} for a tile
 register_hook("on_calculate_tile_yield", function(ctx)
-    local yields = TILE_YIELDS[ctx.terrain]
-    if yields then
-        ctx.food = yields.food
-        ctx.shields = yields.shields
-        ctx.commerce = yields.commerce
+    local vegetation = ctx.vegetation or "none"
+
+    -- Vegetation overrides base terrain yields
+    local veg_yields = VEGETATION_YIELDS[vegetation]
+    if veg_yields then
+        ctx.food = veg_yields.food
+        ctx.shields = veg_yields.shields
+        ctx.commerce = veg_yields.commerce
     else
-        ctx.food = 0
-        ctx.shields = 0
-        ctx.commerce = 0
+        local yields = TILE_YIELDS[ctx.terrain]
+        if yields then
+            ctx.food = yields.food
+            ctx.shields = yields.shields
+            ctx.commerce = yields.commerce
+        else
+            ctx.food = 0
+            ctx.shields = 0
+            ctx.commerce = 0
+        end
     end
 
     -- Road bonus: +1 commerce

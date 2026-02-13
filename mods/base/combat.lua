@@ -4,14 +4,16 @@
 -- Terrain defense bonus (priority 40, before resolution)
 register_hook("on_pre_combat", function(ctx)
     local terrain = ctx.defender_terrain
+    local vegetation = ctx.defender_vegetation or "none"
 
     local bonus = 0
+    -- Hill terrain bonus (50%)
     if terrain == "hill" then
-        bonus = 0.5
-    elseif terrain == "forest" then
-        bonus = 0.25
-    elseif terrain == "jungle" then
-        bonus = 0.25
+        bonus = bonus + 0.5
+    end
+    -- Vegetation bonus (25%) — stacks with hill
+    if vegetation == "forest" or vegetation == "jungle" then
+        bonus = bonus + 0.25
     end
 
     if bonus > 0 then

@@ -66,8 +66,9 @@ register_hook("on_calculate_movement_cost", function(ctx)
         end
     end
 
-    -- Terrain costs (integer-thirds: 3 = 1 movement point)
-    if terrain == "hill" or terrain == "forest" or terrain == "jungle" then
+    -- Terrain/vegetation costs (integer-thirds: 3 = 1 movement point)
+    local vegetation = ctx.vegetation or "none"
+    if terrain == "hill" or vegetation == "forest" or vegetation == "jungle" then
         ctx.cost = 6
     elseif terrain == "grassland" or terrain == "plains" or terrain == "desert"
         or terrain == "tundra" then

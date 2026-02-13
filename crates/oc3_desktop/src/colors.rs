@@ -1,4 +1,4 @@
-use oc3_core::tile::Terrain;
+use oc3_core::tile::{Terrain, Vegetation};
 use oc3_core::types::{ImprovementId, PlayerId};
 
 /// Map terrain types to RGB colors for rendering.
@@ -10,12 +10,25 @@ pub fn terrain_color(terrain: Terrain) -> [f32; 3] {
         Terrain::Tundra => [0.70, 0.75, 0.70],
         Terrain::Hill => [0.55, 0.50, 0.30],
         Terrain::Mountain => [0.50, 0.48, 0.45],
-        Terrain::Forest => [0.15, 0.45, 0.15],
-        Terrain::Jungle => [0.10, 0.40, 0.10],
         Terrain::Coast => [0.35, 0.55, 0.80],
         Terrain::Ocean => [0.15, 0.30, 0.60],
         Terrain::Ice => [0.85, 0.90, 0.95],
     }
+}
+
+/// Apply a vegetation tint over a base terrain color.
+/// Uses 75% vegetation color + 25% base terrain for strong visual distinction.
+pub fn vegetation_tint(base: [f32; 3], vegetation: Vegetation) -> [f32; 3] {
+    let (tint, t) = match vegetation {
+        Vegetation::None => return base,
+        Vegetation::Forest => ([0.15, 0.45, 0.15], 0.75),
+        Vegetation::Jungle => ([0.10, 0.40, 0.10], 0.75),
+    };
+    [
+        base[0] * (1.0 - t) + tint[0] * t,
+        base[1] * (1.0 - t) + tint[1] * t,
+        base[2] * (1.0 - t) + tint[2] * t,
+    ]
 }
 
 /// Map player IDs to distinct, high-contrast colors.

@@ -68,11 +68,17 @@ impl Engine {
         };
 
         // Get terrain string and map info for context
-        let (terrain_str, map_width, wrap_x) = {
+        let (terrain_str, vegetation_str, map_width, wrap_x) = {
             let world = self.world.borrow();
             let tile_idx = world.tiles.idx(pos.x, pos.y);
             let terrain = super::terrain_to_str(world.tiles.terrain[tile_idx]);
-            (terrain.to_string(), world.tiles.width, world.tiles.wrap_x)
+            let vegetation = super::vegetation_to_str(world.tiles.vegetation[tile_idx]);
+            (
+                terrain.to_string(),
+                vegetation.to_string(),
+                world.tiles.width,
+                world.tiles.wrap_x,
+            )
         };
 
         // Build context and call valid_conditions
@@ -89,6 +95,7 @@ impl Engine {
                 x = {x},
                 y = {y},
                 terrain = "{terrain}",
+                vegetation = "{vegetation}",
                 action_id = "{action_id}",
                 map_width = {map_width},
                 wrap_x = {wrap_x},
@@ -101,6 +108,7 @@ impl Engine {
             x = pos.x,
             y = pos.y,
             terrain = terrain_str,
+            vegetation = vegetation_str,
             wrap_x = if wrap_x { "true" } else { "false" },
         );
 
@@ -133,6 +141,7 @@ impl Engine {
                         x = {x},
                         y = {y},
                         terrain = "{terrain}",
+                        vegetation = "{vegetation}",
                         action_id = "{action_id}",
                         map_width = {map_width},
                         wrap_x = {wrap_x}
@@ -144,6 +153,7 @@ impl Engine {
                 x = pos.x,
                 y = pos.y,
                 terrain = terrain_str,
+                vegetation = vegetation_str,
                 wrap_x = if wrap_x { "true" } else { "false" },
             );
             let _ = self.scripts.lua.load(&complete_code).exec();
@@ -301,11 +311,17 @@ impl Engine {
 
             if turns_left <= 0 {
                 // Action complete: call on_complete
-                let (terrain_str, map_width, wrap_x) = {
+                let (terrain_str, vegetation_str, map_width, wrap_x) = {
                     let world = self.world.borrow();
                     let tile_idx = world.tiles.idx(pos.x, pos.y);
                     let terrain = super::terrain_to_str(world.tiles.terrain[tile_idx]);
-                    (terrain.to_string(), world.tiles.width, world.tiles.wrap_x)
+                    let vegetation = super::vegetation_to_str(world.tiles.vegetation[tile_idx]);
+                    (
+                        terrain.to_string(),
+                        vegetation.to_string(),
+                        world.tiles.width,
+                        world.tiles.wrap_x,
+                    )
                 };
 
                 let uid_lua = unit_id_to_lua(uid);
@@ -319,6 +335,7 @@ impl Engine {
                             x = {x},
                             y = {y},
                             terrain = "{terrain}",
+                            vegetation = "{vegetation}",
                             action_id = "{action_id}",
                             map_width = {map_width},
                             wrap_x = {wrap_x}
@@ -330,6 +347,7 @@ impl Engine {
                     x = pos.x,
                     y = pos.y,
                     terrain = terrain_str,
+                    vegetation = vegetation_str,
                     wrap_x = if wrap_x { "true" } else { "false" },
                 );
                 let _ = self.scripts.lua.load(&complete_code).exec();
@@ -347,7 +365,7 @@ impl Engine {
     pub(super) fn check_action_valid(&self, unit_id: UnitId, action_id: &str) -> Option<String> {
         use crate::scripting::api_unit::unit_id_to_lua;
 
-        let (pos, player, map_width, wrap_x, terrain_str) = {
+        let (pos, player, map_width, wrap_x, terrain_str, vegetation_str) = {
             let world = self.world.borrow();
             let idx = match world.units.get(unit_id) {
                 Some(i) => i,
@@ -357,12 +375,14 @@ impl Engine {
             let player = world.units.owner[idx];
             let tile_idx = world.tiles.idx(pos.x, pos.y);
             let terrain = super::terrain_to_str(world.tiles.terrain[tile_idx]);
+            let vegetation = super::vegetation_to_str(world.tiles.vegetation[tile_idx]);
             (
                 pos,
                 player,
                 world.tiles.width,
                 world.tiles.wrap_x,
                 terrain.to_string(),
+                vegetation.to_string(),
             )
         };
 
@@ -379,6 +399,7 @@ impl Engine {
                 x = {x},
                 y = {y},
                 terrain = "{terrain}",
+                vegetation = "{vegetation}",
                 action_id = "{action_id}",
                 map_width = {map_width},
                 wrap_x = {wrap_x},
@@ -391,6 +412,7 @@ impl Engine {
             x = pos.x,
             y = pos.y,
             terrain = terrain_str,
+            vegetation = vegetation_str,
             wrap_x = if wrap_x { "true" } else { "false" },
         );
 

@@ -19,7 +19,7 @@ use winit::window::{WindowAttributes, WindowId};
 use oc3_core::ai::{Agent, SimpleAgent};
 use oc3_core::engine::{Engine, GameConfig};
 use oc3_core::protocol::{Command, Event, PlayerView, TileSnapshot};
-use oc3_core::tile::{Terrain, Visibility};
+use oc3_core::tile::{Terrain, Vegetation, Visibility};
 use oc3_core::types::{PlayerId, TileCoord};
 use oc3_core::world::WorldConfig;
 
@@ -46,7 +46,7 @@ mod unit_atlas;
 use animation::AnimationState;
 use camera::{adjust_y_for_wrap, logical_to_iso, Camera, CameraUniform};
 use city_view::CityViewData;
-use colors::{improvement_tint, ownership_tint, player_color, road_tint, terrain_color};
+use colors::{improvement_tint, ownership_tint, player_color, road_tint, terrain_color, vegetation_tint};
 use input::InputState;
 use instances::{
     CityInstance, PathLineInstance, SelectionCircleInstance, TileInstance, UIRectInstance,
@@ -359,6 +359,7 @@ fn build_tile_instances(
 
     for tile in &view.visible_tiles {
         let mut color = terrain_color(tile.terrain);
+        color = vegetation_tint(color, tile.vegetation);
 
         if tile.road_level > 0 {
             color = road_tint(color);
@@ -441,15 +442,13 @@ fn build_tile_instances(
             (base, [0.0; 4])
         };
 
-        // Fog junction: same layout as terrain — N=tile, W=south, E=east, S=SE
-        let x = tile.coord.x as i32;
-        let y = tile.coord.y as i32;
-        let fog_rect = terrain_atlas.get_fog_rect([
-            neighbor_vis(x, y),
-            neighbor_vis(x, y + 1),
-            neighbor_vis(x + 1, y),
-            neighbor_vis(x + 1, y + 1),
-        ]);
+        // Vegetation overlay sprite (forest/jungle)
+        let veg_variant = (tile.coord.x + tile.coord.y) % 4;
+        let veg_rect =
+            terrain_atlas.get_vegetation_rect(tile.terrain, tile.vegetation, veg_variant);
+
+        // Visible tiles don't get any fog overlay, they're visible!
+        let fog_rect = [0.0; 4];
 
         instances.push(TileInstance {
             position: [tile.coord.x as f32, tile.coord.y as f32],
@@ -458,6 +457,7 @@ fn build_tile_instances(
             border_mask: border_mask as f32,
             atlas_rect,
             overlay_rect,
+            veg_rect,
             fog_rect,
         });
     }
@@ -465,7 +465,7 @@ fn build_tile_instances(
     // Fringe tiles: undiscovered neighbors of discovered tiles, rendered with real
     // terrain so the fog transition shows slivers of content underneath.
     for fringe in &view.fringe_tiles {
-        let fringe_color = terrain_color(fringe.terrain);
+        let fringe_color = vegetation_tint(terrain_color(fringe.terrain), fringe.vegetation);
 
         // Junction-based terrain: use fringe terrain for self, look up neighbors from
         // terrain_map (discovered tiles) or fall back to fringe terrain.
@@ -497,16 +497,21 @@ fn build_tile_instances(
         let je = hill_to_grass(fringe_neighbor(1, 0));
         let js = hill_to_grass(fringe_neighbor(1, 1));
         let atlas_rect = terrain_atlas.get_junction_rect([jn, jw, je, js]);
+        let fringe_veg_variant = (fringe.coord.x + fringe.coord.y) % 4;
+        let veg_rect = terrain_atlas.get_vegetation_rect(
+            fringe.terrain,
+            fringe.vegetation,
+            fringe_veg_variant,
+        );
 
-        // Fog junction: fringe tiles are in vis_map as Visible, so neighbors
-        // that are truly unseen (beyond fringe) will produce the transition.
+        // Cell-centered fog for fringe tiles (same cardinal neighbor lookup).
         let x = fringe.coord.x as i32;
         let y = fringe.coord.y as i32;
         let fog_rect = terrain_atlas.get_fog_rect([
-            neighbor_vis(x, y),
-            neighbor_vis(x, y + 1),
-            neighbor_vis(x + 1, y),
-            neighbor_vis(x + 1, y + 1),
+            neighbor_vis(x, y - 1), // N neighbor
+            neighbor_vis(x - 1, y), // W neighbor
+            neighbor_vis(x + 1, y), // E neighbor
+            neighbor_vis(x, y + 1), // S neighbor
         ]);
 
         instances.push(TileInstance {
@@ -516,6 +521,7 @@ fn build_tile_instances(
             border_mask: 0.0,
             atlas_rect,
             overlay_rect: [0.0; 4],
+            veg_rect,
             fog_rect,
         });
     }
@@ -2638,7 +2644,14 @@ impl DesktopApp {
                     .visible_tiles
                     .iter()
                     .find(|t| t.coord == u.position)
-                    .map(|t| format!("{:?}", t.terrain))
+                    .map(|t| {
+                        let veg = match t.vegetation {
+                            Vegetation::Forest => "Forest ",
+                            Vegetation::Jungle => "Jungle ",
+                            Vegetation::None => "",
+                        };
+                        format!("{}{:?}", veg, t.terrain)
+                    })
                     .unwrap_or_default();
                 Some(vec![
                     u.unit_type_name.clone(),
@@ -3517,6 +3530,7 @@ impl DesktopApp {
 
         for ts in &cvd.tile_snapshots {
             let mut color = terrain_color(ts.terrain);
+            color = vegetation_tint(color, ts.vegetation);
             if ts.road_level > 0 {
                 color = road_tint(color);
             }
@@ -3543,6 +3557,7 @@ impl DesktopApp {
                 border_mask: 0.0,
                 atlas_rect: [0.0; 4],
                 overlay_rect: [0.0; 4],
+                veg_rect: [0.0; 4],
                 fog_rect: [0.0; 4],
             });
         }
@@ -3915,6 +3930,7 @@ fn build_minimap_tiles(view: &PlayerView) -> Vec<TileInstance> {
 
     for tile in &view.visible_tiles {
         let mut color = terrain_color(tile.terrain);
+        color = vegetation_tint(color, tile.vegetation);
 
         // Ownership tint
         if let Some(owner) = tile.owner {
@@ -3940,6 +3956,7 @@ fn build_minimap_tiles(view: &PlayerView) -> Vec<TileInstance> {
             border_mask: 0.0,
             atlas_rect: [0.0; 4],
             overlay_rect: [0.0; 4],
+            veg_rect: [0.0; 4],
             fog_rect: [0.0; 4],
         });
     }

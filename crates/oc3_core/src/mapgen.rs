@@ -1,7 +1,7 @@
 use noise::{NoiseFn, Perlin};
 use rand::Rng;
 
-use crate::tile::{Terrain, TileStore};
+use crate::tile::{Terrain, TileStore, Vegetation};
 use crate::types::TileCoord;
 
 /// Generates a map with noise-based terrain.
@@ -66,8 +66,9 @@ pub fn generate_map(
                 1.0 - (2.0 * ny - 1.0).abs()
             };
 
-            let terrain = assign_terrain(elevation, moisture, vegetation, latitude);
+            let (terrain, veg) = assign_terrain(elevation, moisture, vegetation, latitude);
             tiles.terrain[idx] = terrain;
+            tiles.vegetation[idx] = veg;
         }
     }
 
@@ -79,6 +80,7 @@ pub fn generate_map(
                 if sum == 0 || sum == height - 1 {
                     let idx = tiles.idx(x, y);
                     tiles.terrain[idx] = Terrain::Ice;
+                    tiles.vegetation[idx] = Vegetation::None;
                 }
             }
         }
@@ -87,27 +89,32 @@ pub fn generate_map(
     tiles
 }
 
-/// Assigns terrain based on elevation, moisture, vegetation, and latitude.
-fn assign_terrain(elevation: f64, moisture: f64, vegetation: f64, latitude: f64) -> Terrain {
+/// Assigns terrain and vegetation based on elevation, moisture, vegetation noise, and latitude.
+fn assign_terrain(
+    elevation: f64,
+    moisture: f64,
+    vegetation: f64,
+    latitude: f64,
+) -> (Terrain, Vegetation) {
     // Deep water
     if elevation < -0.3 {
-        return Terrain::Ocean;
+        return (Terrain::Ocean, Vegetation::None);
     }
     // Shallow water
     if elevation < -0.1 {
-        return Terrain::Coast;
+        return (Terrain::Coast, Vegetation::None);
     }
     // Mountains
     if elevation > 0.6 {
-        return Terrain::Mountain;
+        return (Terrain::Mountain, Vegetation::None);
     }
     // Hills
     if elevation > 0.3 {
         // Check for forest overlay on hills
         if vegetation > 0.3 && latitude > 0.25 && latitude < 0.85 {
-            return Terrain::Forest;
+            return (Terrain::Hill, Vegetation::Forest);
         }
-        return Terrain::Hill;
+        return (Terrain::Hill, Vegetation::None);
     }
 
     // Lowlands: assign by latitude
@@ -117,15 +124,15 @@ fn assign_terrain(elevation: f64, moisture: f64, vegetation: f64, latitude: f64)
     if matches!(base, Terrain::Grassland | Terrain::Plains) && vegetation > 0.3 {
         if latitude > 0.6 {
             // Tropical zone -> jungle
-            return Terrain::Jungle;
+            return (base, Vegetation::Jungle);
         }
         if latitude > 0.25 {
             // Temperate zone -> forest
-            return Terrain::Forest;
+            return (base, Vegetation::Forest);
         }
     }
 
-    base
+    (base, Vegetation::None)
 }
 
 /// Assigns lowland biome based on latitude and moisture.
@@ -170,11 +177,9 @@ pub fn compute_starting_positions(
             let idx = tiles.idx(x, y);
             match tiles.terrain[idx] {
                 Terrain::Grassland | Terrain::Plains => preferred.push(TileCoord { x, y }),
-                Terrain::Desert
-                | Terrain::Tundra
-                | Terrain::Hill
-                | Terrain::Forest
-                | Terrain::Jungle => acceptable.push(TileCoord { x, y }),
+                Terrain::Desert | Terrain::Tundra | Terrain::Hill => {
+                    acceptable.push(TileCoord { x, y })
+                }
                 Terrain::Ocean | Terrain::Coast | Terrain::Mountain | Terrain::Ice => {}
             }
         }
@@ -276,6 +281,7 @@ mod tests {
         let tiles1 = generate_map(40, 25, true, false, 2, 42);
         let tiles2 = generate_map(40, 25, true, false, 2, 42);
         assert_eq!(tiles1.terrain, tiles2.terrain);
+        assert_eq!(tiles1.vegetation, tiles2.vegetation);
     }
 
     #[test]

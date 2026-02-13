@@ -18,7 +18,7 @@ use crate::protocol::{
     AvailableCommand, Command, CommandResult, Event, GameError, PlayerView, TechOption,
 };
 use crate::scripting::ScriptEngine;
-use crate::tile::Terrain;
+use crate::tile::{Terrain, Vegetation};
 use crate::turn::{TurnStateMachine, TurnTransition};
 use crate::types::PlayerId;
 use crate::world::{World, WorldConfig};
@@ -47,9 +47,16 @@ pub fn terrain_to_str(terrain: Terrain) -> &'static str {
         Terrain::Coast => "coast",
         Terrain::Mountain => "mountain",
         Terrain::Hill => "hill",
-        Terrain::Forest => "forest",
-        Terrain::Jungle => "jungle",
         Terrain::Ice => "ice",
+    }
+}
+
+/// Converts a Vegetation enum to the lowercase string used in Lua hooks.
+pub fn vegetation_to_str(v: Vegetation) -> &'static str {
+    match v {
+        Vegetation::None => "none",
+        Vegetation::Forest => "forest",
+        Vegetation::Jungle => "jungle",
     }
 }
 

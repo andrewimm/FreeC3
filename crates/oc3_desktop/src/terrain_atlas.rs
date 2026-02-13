@@ -1,7 +1,7 @@
 use std::collections::HashSet;
 use std::path::Path;
 
-use oc3_core::tile::Terrain;
+use oc3_core::tile::{Terrain, Vegetation};
 
 /// Configuration for a Civ3 terrain PCX file.
 /// Each PCX is a 9×9 grid of tiles encoding 3^4 = 81 neighbor-transition variants
@@ -50,6 +50,46 @@ fn terrain_file_configs() -> Vec<TerrainFileConfig> {
     ]
 }
 
+/// Configuration for a vegetation (forest/jungle) PCX file.
+/// Each file has 4 rows × N columns of 126×81 sprites.
+/// Rows: 0=jungle large, 1=jungle small, 2=forest large, 3=forest small.
+/// We use row 2 (forest large) and row 0 (jungle large), 4 variants each.
+struct VegetationFileConfig {
+    filename: &'static str,
+    terrain: Terrain,
+}
+
+/// The vegetation PCX files for each base terrain type.
+fn vegetation_file_configs() -> Vec<VegetationFileConfig> {
+    vec![
+        VegetationFileConfig {
+            filename: "grassland forests.pcx",
+            terrain: Terrain::Grassland,
+        },
+        VegetationFileConfig {
+            filename: "plains forests.pcx",
+            terrain: Terrain::Plains,
+        },
+        VegetationFileConfig {
+            filename: "tundra forests.pcx",
+            terrain: Terrain::Tundra,
+        },
+        VegetationFileConfig {
+            filename: "hill forests.pcx",
+            terrain: Terrain::Hill,
+        },
+    ]
+}
+
+/// Metadata for a loaded vegetation overlay file within the atlas.
+struct VegetationFile {
+    terrain: Terrain,
+    tile_w: u32,
+    tile_h: u32,
+    cols: u32,     // number of variants per row
+    y_offset: u32, // pixel offset in the vertical atlas
+}
+
 /// Metadata for a loaded overlay file (e.g. hills) within the atlas.
 struct OverlayFile {
     tile_w: u32,
@@ -65,6 +105,7 @@ pub struct TerrainAtlas {
     files: Vec<LoadedFile>,
     hill: Option<OverlayFile>,
     fog: Option<OverlayFile>,
+    veg_files: Vec<VegetationFile>,
     atlas_w: u32,
     atlas_h: u32,
 }
@@ -80,6 +121,7 @@ impl TerrainAtlas {
             files: Vec::new(),
             hill: None,
             fog: None,
+            veg_files: Vec::new(),
             atlas_w: 1,
             atlas_h: 1,
         }
@@ -178,6 +220,36 @@ impl TerrainAtlas {
             }
         }
 
+        // Load vegetation overlay PCX files (forest/jungle per terrain)
+        struct RawVeg {
+            terrain: Terrain,
+            width: u32,
+            height: u32,
+            data: Vec<u8>,
+        }
+        let mut veg_raws: Vec<RawVeg> = Vec::new();
+        for config in &vegetation_file_configs() {
+            let pcx_path = terrain_art_dir.join(config.filename);
+            match std::fs::read(&pcx_path) {
+                Ok(file_data) => match oc3_pcx::read_pcx(&file_data) {
+                    Ok(image) => {
+                        veg_raws.push(RawVeg {
+                            terrain: config.terrain,
+                            width: image.width as u32,
+                            height: image.height as u32,
+                            data: image.data,
+                        });
+                    }
+                    Err(e) => {
+                        log::warn!("Failed to decode {}: {}", config.filename, e);
+                    }
+                },
+                Err(e) => {
+                    log::warn!("Failed to read {}: {}", pcx_path.display(), e);
+                }
+            }
+        }
+
         // All PCX files should have the same width; use the first as canonical
         let atlas_w = raw_files[0].width;
         let mut atlas_h: u32 = 0;
@@ -218,6 +290,26 @@ impl TerrainAtlas {
             atlas_h += f.height;
             ov
         });
+
+        // Add vegetation overlays to atlas height
+        let mut veg_files: Vec<VegetationFile> = Vec::new();
+        for raw in &veg_raws {
+            // Vegetation files: 4 rows of sprites, N columns per row
+            // Sprite size is 126×81, rows: jungle-large, jungle-small, forest-large, forest-small
+            let tile_w = 126u32;
+            let rows = 4u32;
+            let cols = raw.width / tile_w;
+            // We only use 4 variants per type
+            let cols = cols.min(4);
+            veg_files.push(VegetationFile {
+                terrain: raw.terrain,
+                tile_w,
+                tile_h: raw.height / rows,
+                cols,
+                y_offset: atlas_h,
+            });
+            atlas_h += raw.height;
+        }
 
         // Build vertical atlas: stack all PCX images top to bottom
         let mut atlas_data = vec![0u8; (atlas_w * atlas_h * 4) as usize];
@@ -263,14 +355,32 @@ impl TerrainAtlas {
                     atlas_data[dst_start..dst_end].copy_from_slice(&f.data[src_start..src_end]);
                 }
             }
+            y_cursor += f.height;
+        }
+
+        // Append vegetation overlay images
+        for raw in &veg_raws {
+            let copy_w = raw.width.min(atlas_w);
+            for row in 0..raw.height {
+                let src_start = (row * raw.width * 4) as usize;
+                let src_end = src_start + (copy_w * 4) as usize;
+                let dst_start = ((y_cursor + row) * atlas_w * 4) as usize;
+                let dst_end = dst_start + (copy_w * 4) as usize;
+                if src_end <= raw.data.len() && dst_end <= atlas_data.len() {
+                    atlas_data[dst_start..dst_end]
+                        .copy_from_slice(&raw.data[src_start..src_end]);
+                }
+            }
+            y_cursor += raw.height;
         }
 
         log::info!(
-            "Built terrain atlas: {}x{} with {} terrain + {} overlay PCX file(s)",
+            "Built terrain atlas: {}x{} with {} terrain + {} overlay + {} vegetation PCX file(s)",
             atlas_w,
             atlas_h,
             files.len(),
             u32::from(hill.is_some()) + u32::from(fog.is_some()),
+            veg_files.len(),
         );
 
         let (bind_group_layout, bind_group) =
@@ -282,6 +392,7 @@ impl TerrainAtlas {
             files,
             hill,
             fog,
+            veg_files,
             atlas_w,
             atlas_h,
         }
@@ -423,6 +534,54 @@ impl TerrainAtlas {
             px_y as f32 / self.atlas_h as f32,
             fog.tile_w as f32 / self.atlas_w as f32,
             fog.tile_h as f32 / self.atlas_h as f32,
+        ]
+    }
+    /// Returns atlas UV rect for a vegetation overlay sprite.
+    ///
+    /// `terrain` = the base terrain type (Grassland, Plains, Tundra, Hill).
+    /// `vegetation` = Forest or Jungle.
+    /// `variant` = which variant to use (0..3), typically `(x + y) % 4`.
+    ///
+    /// Row layout in each PCX: 0=jungle-large, 1=jungle-small, 2=forest-large, 3=forest-small.
+    /// We use row 2 for forest, row 0 for jungle ("large" variants).
+    pub fn get_vegetation_rect(
+        &self,
+        terrain: Terrain,
+        vegetation: Vegetation,
+        variant: u32,
+    ) -> [f32; 4] {
+        if vegetation == Vegetation::None {
+            return [0.0; 4];
+        }
+
+        // Find the vegetation file for this terrain
+        let vf = match self.veg_files.iter().find(|v| v.terrain == terrain) {
+            Some(f) => f,
+            None => {
+                // Fall back to grassland for terrains without a specific file
+                match self.veg_files.iter().find(|v| v.terrain == Terrain::Grassland) {
+                    Some(f) => f,
+                    None => return [0.0; 4],
+                }
+            }
+        };
+
+        // Row: 0=jungle-large, 2=forest-large
+        let row = match vegetation {
+            Vegetation::Forest => 2,
+            Vegetation::Jungle => 0,
+            Vegetation::None => return [0.0; 4],
+        };
+
+        let col = variant % vf.cols;
+        let px_x = col * vf.tile_w;
+        let px_y = vf.y_offset + row * vf.tile_h;
+
+        [
+            px_x as f32 / self.atlas_w as f32,
+            px_y as f32 / self.atlas_h as f32,
+            vf.tile_w as f32 / self.atlas_w as f32,
+            vf.tile_h as f32 / self.atlas_h as f32,
         ]
     }
 }

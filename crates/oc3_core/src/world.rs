@@ -111,6 +111,7 @@ impl World {
             visible_tiles.push(TileSnapshot {
                 coord,
                 terrain: self.tiles.terrain[i],
+                vegetation: self.tiles.vegetation[i],
                 improvement: self.tiles.improvement[i],
                 road_level: self.tiles.road_level[i],
                 owner: self.tiles.owner[i],
@@ -130,6 +131,7 @@ impl World {
                         fringe_tiles.push(FringeTile {
                             coord: nbr,
                             terrain: self.tiles.terrain[idx],
+                            vegetation: self.tiles.vegetation[idx],
                         });
                     }
                 }
@@ -352,6 +354,7 @@ impl World {
             all_tiles.push(TileSnapshot {
                 coord,
                 terrain: self.tiles.terrain[i],
+                vegetation: self.tiles.vegetation[i],
                 improvement: self.tiles.improvement[i],
                 road_level: self.tiles.road_level[i],
                 owner: self.tiles.owner[i],

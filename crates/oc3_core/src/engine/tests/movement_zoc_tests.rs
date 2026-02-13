@@ -936,11 +936,13 @@ fn test_scout_ignore_terrain_cost_forest() {
         }
         for x in 0..10 {
             let idx = world.tiles.idx(x, 3);
-            world.tiles.terrain[idx] = crate::tile::Terrain::Forest;
+            world.tiles.terrain[idx] = crate::tile::Terrain::Grassland;
+            world.tiles.vegetation[idx] = crate::tile::Vegetation::Forest;
         }
-        // Start tile is grassland so we can spawn
+        // Start tile is grassland (no vegetation) so we can spawn
         let idx = world.tiles.idx(0, 3);
         world.tiles.terrain[idx] = crate::tile::Terrain::Grassland;
+        world.tiles.vegetation[idx] = crate::tile::Vegetation::None;
     }
 
     let scout = spawn_unit_by_name(&engine, "scout", PlayerId(0), TileCoord { x: 0, y: 3 });
@@ -981,7 +983,8 @@ fn test_warrior_slowed_by_forest_compared_to_scout() {
         }
         for x in 0..10 {
             let idx = world.tiles.idx(x, 3);
-            world.tiles.terrain[idx] = crate::tile::Terrain::Forest;
+            world.tiles.terrain[idx] = crate::tile::Terrain::Grassland;
+            world.tiles.vegetation[idx] = crate::tile::Vegetation::Forest;
         }
     }
 

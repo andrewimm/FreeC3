@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::id::{CityId, UnitId};
-use crate::tile::{Terrain, Visibility};
+use crate::tile::{Terrain, Vegetation, Visibility};
 use crate::types::{Direction, ImprovementId, PlayerId, TileCoord};
 
 /// A command submitted by a player to the engine.
@@ -321,6 +321,7 @@ pub struct ProductionOption {
 pub struct TileSnapshot {
     pub coord: TileCoord,
     pub terrain: Terrain,
+    pub vegetation: Vegetation,
     pub improvement: Option<ImprovementId>,
     pub road_level: u8,
     pub owner: Option<PlayerId>,
@@ -334,6 +335,7 @@ pub struct TileSnapshot {
 pub struct FringeTile {
     pub coord: TileCoord,
     pub terrain: Terrain,
+    pub vegetation: Vegetation,
 }
 
 /// Snapshot of a single unit as seen by a player.

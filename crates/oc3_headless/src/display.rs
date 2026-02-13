@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::fmt::Write;
 
 use oc3_core::protocol::{CitySnapshot, Event, PlayerView, UnitSnapshot};
-use oc3_core::tile::{Terrain, Visibility};
+use oc3_core::tile::{Terrain, Vegetation, Visibility};
 use oc3_core::types::PlayerId;
 
 /// ANSI color codes for player units (normal intensity).
@@ -29,7 +29,13 @@ const RESET: &str = "\x1b[0m";
 const DIM: &str = "\x1b[2m";
 
 /// Map terrain to a single ASCII character.
-fn terrain_char(terrain: Terrain) -> char {
+fn terrain_char(terrain: Terrain, vegetation: Vegetation) -> char {
+    // Vegetation overlay takes priority
+    match vegetation {
+        Vegetation::Forest => return 'F',
+        Vegetation::Jungle => return 'J',
+        Vegetation::None => {}
+    }
     match terrain {
         Terrain::Grassland => '.',
         Terrain::Plains => 'p',
@@ -39,8 +45,6 @@ fn terrain_char(terrain: Terrain) -> char {
         Terrain::Coast => ',',
         Terrain::Mountain => 'M',
         Terrain::Hill => 'H',
-        Terrain::Forest => 'F',
-        Terrain::Jungle => 'J',
         Terrain::Ice => '#',
     }
 }
@@ -133,13 +137,13 @@ pub fn render_ascii(view: &PlayerView, map_width: u32, map_height: u32) -> Strin
                         write!(out, "{}{}{}", PLAYER_COLORS[color_idx], ch, RESET).unwrap();
                     }
                 } else if tile.visibility == Visibility::Revealed {
-                    write!(out, "{}{}{}", DIM, terrain_char(tile.terrain), RESET).unwrap();
+                    write!(out, "{}{}{}", DIM, terrain_char(tile.terrain, tile.vegetation), RESET).unwrap();
                 } else {
                     // Visible terrain with optional ownership background
                     if let Some(bg_color) = bg {
-                        write!(out, "{}{}{}", bg_color, terrain_char(tile.terrain), RESET).unwrap();
+                        write!(out, "{}{}{}", bg_color, terrain_char(tile.terrain, tile.vegetation), RESET).unwrap();
                     } else {
-                        out.push(terrain_char(tile.terrain));
+                        out.push(terrain_char(tile.terrain, tile.vegetation));
                     }
                 }
             } else {
@@ -384,15 +388,24 @@ mod tests {
         let terrains = [
             Terrain::Grassland,
             Terrain::Plains,
-            Terrain::Forest,
+            Terrain::Grassland,
             Terrain::Hill,
             Terrain::Ocean,
         ];
+        let vegetations = [
+            Vegetation::None,
+            Vegetation::None,
+            Vegetation::Forest,
+            Vegetation::None,
+            Vegetation::None,
+        ];
         for y in 0..3u32 {
             for x in 0..5u32 {
+                let idx = (x + y * 5) as usize % terrains.len();
                 tiles.push(TileSnapshot {
                     coord: TileCoord { x, y },
-                    terrain: terrains[(x + y * 5) as usize % terrains.len()],
+                    terrain: terrains[idx],
+                    vegetation: vegetations[idx],
                     improvement: None,
                     road_level: 0,
                     owner: None,

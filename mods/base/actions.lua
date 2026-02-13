@@ -111,6 +111,12 @@ Action.define({
             ctx.reason = "irrigation can only be built on grassland, plains, or desert"
             return ctx
         end
+        local vegetation = ctx.vegetation or "none"
+        if vegetation ~= "none" then
+            ctx.blocked = true
+            ctx.reason = "must clear vegetation before irrigating"
+            return ctx
+        end
         local imp = Tile.get(ctx.x, ctx.y, "improvement")
         if imp ~= nil then
             ctx.blocked = true
