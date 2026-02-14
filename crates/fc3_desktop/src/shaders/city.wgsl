@@ -68,7 +68,7 @@ fn vs_main(
     // Offset downward so the sprite base aligns with tile center
     let world_pos = iso_center + vec2<f32>(
         (local.x - 0.5) * sprite_w,
-        (local.y - 1.0) * sprite_h + sprite_h * 0.3
+        (local.y - 1.0) * sprite_h + sprite_h * 0.55
     );
 
     let offset = (world_pos - camera.center) * camera.zoom;
