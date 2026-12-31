@@ -750,6 +750,7 @@ fn build_unit_instances(
     selected_unit: Option<UnitId>,
     tile_stack_index: &HashMap<TileCoord, usize>,
     viewing_player: PlayerId,
+    wrap_offsets: &[f32],
 ) -> (Vec<UnitInstance>, Vec<UnitDrawBatch>) {
     // Group units by tile position
     let mut units_by_tile: HashMap<TileCoord, Vec<usize>> = HashMap::new();
@@ -770,23 +771,16 @@ fn build_unit_instances(
             }
         }
 
-        // Check tile_stack_index for cycling (only for friendly tiles)
-        let has_friendly = indices
-            .iter()
-            .any(|&i| view.known_units[i].owner == viewing_player);
-        if has_friendly {
-            if let Some(&cycle_idx) = tile_stack_index.get(tile) {
-                // Filter to friendly units for cycling
-                let friendly: Vec<usize> = indices
-                    .iter()
-                    .copied()
-                    .filter(|&i| view.known_units[i].owner == viewing_player)
-                    .collect();
-                if !friendly.is_empty() {
-                    let picked = friendly[cycle_idx % friendly.len()];
-                    chosen_units.push((picked, stack_count));
-                    continue;
-                }
+        // Check tile_stack_index for cycling (only for friendly units)
+        if let Some(&cycle_idx) = tile_stack_index.get(tile) {
+            let friendly: Vec<usize> = indices
+                .iter()
+                .copied()
+                .filter(|&i| view.known_units[i].owner == viewing_player)
+                .collect();
+            if !friendly.is_empty() {
+                chosen_units.push((friendly[cycle_idx % friendly.len()], stack_count));
+                continue;
             }
         }
 
@@ -795,8 +789,7 @@ fn build_unit_instances(
     }
 
     // Group units by (type_name, anim_name), preserving order within each group
-    let mut groups: Vec<((String, String), Vec<UnitInstance>)> = Vec::new();
-    let mut group_index: HashMap<(String, String), usize> = HashMap::new();
+    let mut groups: Vec<((&str, &str), Vec<UnitInstance>)> = Vec::new();
 
     for &(unit_idx, stack_count) in &chosen_units {
         let unit = &view.known_units[unit_idx];
@@ -812,8 +805,6 @@ fn build_unit_instances(
         } else {
             1.0
         };
-
-        let offset = [0.0, 0.0];
 
         // Choose animation priority: RUN > named transition > looping action > FORTIFY idle > DEFAULT
         let is_moving = animations.is_moving(unit.id);
@@ -889,35 +880,37 @@ fn build_unit_instances(
             shape,
             hp_frac,
             stack_count: stack_count as f32,
-            offset,
+            offset: [0.0, 0.0],
             atlas_rect: sprite.atlas_rect,
             sprite_size: sprite.sprite_size,
         };
 
-        let batch_key = (unit.unit_type_name.clone(), anim_name.to_string());
-        match group_index.get(&batch_key) {
-            Some(&gi) => groups[gi].1.push(instance),
-            None => {
-                let gi = groups.len();
-                group_index.insert(batch_key.clone(), gi);
-                groups.push((batch_key, vec![instance]));
-            }
+        let batch_key = (unit.unit_type_name.as_str(), anim_name);
+        match groups.iter_mut().find(|(key, _)| *key == batch_key) {
+            Some((_, instances)) => instances.push(instance),
+            None => groups.push((batch_key, vec![instance])),
         }
     }
 
-    // Flatten groups into a contiguous instance array with batch descriptors
-    let mut all_instances = Vec::with_capacity(view.known_units.len());
+    // Flatten groups into a contiguous instance array with batch descriptors, with
+    // every unit duplicated at each wrap offset
+    let mut all_instances = Vec::with_capacity(chosen_units.len() * wrap_offsets.len());
     let mut batches = Vec::with_capacity(groups.len());
 
-    for ((type_name, anim_name), instances) in groups {
+    for ((unit_type, anim_name), instances) in groups {
         let start = all_instances.len() as u32;
-        let count = instances.len() as u32;
-        all_instances.extend(instances);
+        for offset in wrap_offsets {
+            for inst in &instances {
+                let mut copy = *inst;
+                copy.position[0] += offset;
+                all_instances.push(copy);
+            }
+        }
         batches.push(UnitDrawBatch {
-            unit_type: type_name,
-            anim_name,
+            unit_type: unit_type.to_string(),
+            anim_name: anim_name.to_string(),
             start,
-            count,
+            count: all_instances.len() as u32 - start,
         });
     }
 
@@ -946,9 +939,6 @@ fn solid_border_mask(edges: [bool; 4]) -> u32 {
 
 /// Duplicate tile instances at each wrap offset for seamless x-axis wrapping.
 fn apply_wrap_tile(instances: &[TileInstance], offsets: &[f32]) -> Vec<TileInstance> {
-    if offsets.len() == 1 {
-        return instances.to_vec();
-    }
     let mut out = Vec::with_capacity(instances.len() * offsets.len());
     for offset in offsets {
         for inst in instances {
@@ -960,56 +950,8 @@ fn apply_wrap_tile(instances: &[TileInstance], offsets: &[f32]) -> Vec<TileInsta
     out
 }
 
-/// Duplicate unit instances at each wrap offset, preserving batch grouping.
-fn apply_wrap_unit_batched(
-    instances: &[UnitInstance],
-    batches: &[UnitDrawBatch],
-    offsets: &[f32],
-) -> (Vec<UnitInstance>, Vec<UnitDrawBatch>) {
-    if offsets.len() == 1 {
-        return (
-            instances.to_vec(),
-            batches
-                .iter()
-                .map(|b| UnitDrawBatch {
-                    unit_type: b.unit_type.clone(),
-                    anim_name: b.anim_name.clone(),
-                    start: b.start,
-                    count: b.count,
-                })
-                .collect(),
-        );
-    }
-
-    let mut all_instances = Vec::with_capacity(instances.len() * offsets.len());
-    let mut new_batches = Vec::with_capacity(batches.len());
-
-    for batch in batches {
-        let start = all_instances.len() as u32;
-        let batch_slice = &instances[batch.start as usize..(batch.start + batch.count) as usize];
-        for offset in offsets {
-            for inst in batch_slice {
-                let mut copy = *inst;
-                copy.position[0] += offset;
-                all_instances.push(copy);
-            }
-        }
-        new_batches.push(UnitDrawBatch {
-            unit_type: batch.unit_type.clone(),
-            anim_name: batch.anim_name.clone(),
-            start,
-            count: all_instances.len() as u32 - start,
-        });
-    }
-
-    (all_instances, new_batches)
-}
-
 /// Duplicate path line instances at each wrap offset.
 fn apply_wrap_path_line(instances: &[PathLineInstance], offsets: &[f32]) -> Vec<PathLineInstance> {
-    if offsets.len() == 1 {
-        return instances.to_vec();
-    }
     let mut out = Vec::with_capacity(instances.len() * offsets.len());
     for offset in offsets {
         for inst in instances {
@@ -1024,9 +966,6 @@ fn apply_wrap_path_line(instances: &[PathLineInstance], offsets: &[f32]) -> Vec<
 
 /// Duplicate city instances at each wrap offset.
 fn apply_wrap_city(instances: &[CityInstance], offsets: &[f32]) -> Vec<CityInstance> {
-    if offsets.len() == 1 {
-        return instances.to_vec();
-    }
     let mut out = Vec::with_capacity(instances.len() * offsets.len());
     for offset in offsets {
         for inst in instances {
@@ -2676,16 +2615,15 @@ impl DesktopApp {
                 Vec::new()
             };
 
-        let (raw_units, raw_batches) = build_unit_instances(
+        let (unit_instances, unit_batches) = build_unit_instances(
             &view,
             &game.animations,
             &rs.renderer.unit_atlas,
             game.input.selected_unit,
             &game.input.tile_stack_index,
             game.viewing_player,
+            &wrap_offsets,
         );
-        let (unit_instances, unit_batches) =
-            apply_wrap_unit_batched(&raw_units, &raw_batches, &wrap_offsets);
 
         let camera_uniform = game.camera.to_uniform();
         let turn = game.engine.current_turn();
@@ -3199,16 +3137,15 @@ impl DesktopApp {
             &wrap_offsets,
             TileOverlays::default(),
         );
-        let (raw_units, raw_batches) = build_unit_instances(
+        let (unit_instances, unit_batches) = build_unit_instances(
             &view,
             &game.animations,
             &rs.renderer.unit_atlas,
             game.input.selected_unit,
             &game.input.tile_stack_index,
             game.viewing_player,
+            &wrap_offsets,
         );
-        let (unit_instances, unit_batches) =
-            apply_wrap_unit_batched(&raw_units, &raw_batches, &wrap_offsets);
 
         let camera_uniform = game.camera.to_uniform();
         let turn = game.engine.current_turn();
