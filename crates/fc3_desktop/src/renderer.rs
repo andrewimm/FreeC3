@@ -340,6 +340,12 @@ impl Renderer {
                 source: wgpu::ShaderSource::Wgsl(source.into()),
             })
         };
+        let world_shader = |name: &str, source: &str| {
+            shader(
+                name,
+                &[include_str!("shaders/camera.wgsl"), source].concat(),
+            )
+        };
         let pipeline = |name: &str,
                         shader: &wgpu::ShaderModule,
                         bind_group_layouts: &[&wgpu::BindGroupLayout],
@@ -356,7 +362,7 @@ impl Renderer {
         };
         // Base terrain and fog of war share a vertex stage and instance buffer. Fog
         // multiplies what is already drawn: result = fog.rgb * dst.rgb
-        let junction_shader = shader("terrain", include_str!("shaders/terrain.wgsl"));
+        let junction_shader = world_shader("terrain", include_str!("shaders/terrain.wgsl"));
         let multiply = wgpu::BlendState {
             color: wgpu::BlendComponent {
                 src_factor: wgpu::BlendFactor::Dst,
@@ -385,37 +391,37 @@ impl Renderer {
 
         let sprite_pipeline = pipeline(
             "map_sprite",
-            &shader("map_sprite", include_str!("shaders/map_sprite.wgsl")),
+            &world_shader("map_sprite", include_str!("shaders/map_sprite.wgsl")),
             &[&camera_layout, &atlas_layout],
             SpriteInstance::desc(),
         );
         let tile_pipeline = pipeline(
             "tile",
-            &shader("tile", include_str!("shaders/tile.wgsl")),
+            &world_shader("tile", include_str!("shaders/tile.wgsl")),
             &[&camera_layout],
             TileInstance::desc(),
         );
         let unit_pipeline = pipeline(
             "unit",
-            &shader("unit", include_str!("shaders/unit.wgsl")),
+            &world_shader("unit", include_str!("shaders/unit.wgsl")),
             &[&camera_layout, &atlas_layout],
             UnitInstance::desc(),
         );
         let city_pipeline = pipeline(
             "city",
-            &shader("city", include_str!("shaders/city.wgsl")),
+            &world_shader("city", include_str!("shaders/city.wgsl")),
             &[&camera_layout, &atlas_layout],
             CityInstance::desc(),
         );
         let path_line_pipeline = pipeline(
             "path_line",
-            &shader("path_line", include_str!("shaders/path_line.wgsl")),
+            &world_shader("path_line", include_str!("shaders/path_line.wgsl")),
             &[&camera_layout],
             PathLineInstance::desc(),
         );
         let selection_circle_pipeline = pipeline(
             "selection_circle",
-            &shader(
+            &world_shader(
                 "selection_circle",
                 include_str!("shaders/selection_circle.wgsl"),
             ),

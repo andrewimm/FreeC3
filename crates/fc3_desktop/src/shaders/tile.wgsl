@@ -4,19 +4,6 @@
 // the tile is a flat-colored diamond instead (minimap, city view, and the no-assets
 // fallback).
 
-struct CameraUniform {
-    center: vec2<f32>,
-    zoom: f32,
-    aspect: f32,
-    viewport_w: f32,
-    viewport_h: f32,
-    map_height: f32,
-    wrap_y: f32,     // 0.0 = false, 1.0 = true
-};
-
-@group(0) @binding(0)
-var<uniform> camera: CameraUniform;
-
 struct TileInstance {
     @location(0) position: vec2<f32>,
     @location(1) color: vec3<f32>,
@@ -59,12 +46,7 @@ fn vs_main(
     @builtin(vertex_index) vertex_index: u32,
     instance: TileInstance,
 ) -> VertexOutput {
-    // Apply y-axis wrapping adjustment if active. Tile coords are whole numbers; the
-    // +0.5 keeps GPU division rounding from putting a seam tile in the wrong band.
-    var adj_y = instance.position.y;
-    if (camera.wrap_y > 0.5) {
-        adj_y = instance.position.y - camera.map_height * floor((instance.position.x + instance.position.y + 0.5) / camera.map_height);
-    }
+    let adj_y = unrolled_y(instance.position);
 
     // Iso center of tile: logical_to_iso(col + 0.5, row + 0.5)
     let iso_center = vec2<f32>(
@@ -73,13 +55,8 @@ fn vs_main(
     );
     let iso_pos = iso_center + DIAMOND_VERTS[vertex_index];
 
-    // Camera transform: center on camera, scale by zoom
-    let offset = (iso_pos - camera.center) * camera.zoom;
-    let clip_x = offset.x / (camera.viewport_w * 0.5);
-    let clip_y = -offset.y / (camera.viewport_h * 0.5);
-
     var out: VertexOutput;
-    out.clip_position = vec4<f32>(clip_x, clip_y, 0.0, 1.0);
+    out.clip_position = iso_to_clip(iso_pos);
     out.color = instance.color;
     out.local_uv = DIAMOND_UVS[vertex_index];
     out.border_color = instance.border_color;

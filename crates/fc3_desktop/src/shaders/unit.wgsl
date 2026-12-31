@@ -1,19 +1,6 @@
 // Unit instanced rendering shader — isometric projection
 // Renders textured unit sprites from a FLIC atlas, with SDF fallback
 
-struct CameraUniform {
-    center: vec2<f32>,
-    zoom: f32,
-    aspect: f32,
-    viewport_w: f32,
-    viewport_h: f32,
-    map_height: f32,
-    wrap_y: f32,     // 0.0 = false, 1.0 = true
-};
-
-@group(0) @binding(0)
-var<uniform> camera: CameraUniform;
-
 @group(1) @binding(0) var unit_texture: texture_2d<f32>;
 @group(1) @binding(1) var unit_sampler: sampler;
 
@@ -55,12 +42,7 @@ fn vs_main(
 ) -> VertexOutput {
     let local = QUAD_VERTICES[vertex_index];
 
-    // Apply y-axis wrapping adjustment if active. Tile coords are whole numbers; the
-    // +0.5 keeps GPU division rounding from putting a seam tile in the wrong band.
-    var adj_y = instance.position.y;
-    if (camera.wrap_y > 0.5) {
-        adj_y = instance.position.y - camera.map_height * floor((instance.position.x + instance.position.y + 0.5) / camera.map_height);
-    }
+    let adj_y = unrolled_y(instance.position);
 
     // Compute iso center of the tile
     let tile_pos = vec2<f32>(instance.position.x, adj_y) + instance.offset + vec2<f32>(0.5, 0.5);
@@ -83,7 +65,7 @@ fn vs_main(
         // The +0.25 nudge places feet at the lower quarter of the tile diamond
         vert_offset = -half_h * 2.0 + 0.25;
     } else {
-        // SDF fallback: original fixed-size quad
+        // SDF fallback: fixed-size quad
         let unit_size = 0.6;
         half_w = unit_size;
         half_h = unit_size * 0.5;
@@ -95,12 +77,8 @@ fn vs_main(
         local.y * half_h * 2.0 + vert_offset
     );
 
-    let offset = (world_pos - camera.center) * camera.zoom;
-    let clip_x = offset.x / (camera.viewport_w * 0.5);
-    let clip_y = -offset.y / (camera.viewport_h * 0.5);
-
     var out: VertexOutput;
-    out.clip_position = vec4<f32>(clip_x, clip_y, 0.0, 1.0);
+    out.clip_position = iso_to_clip(world_pos);
     out.color = instance.color;
     out.local_uv = local;
     out.shape = instance.shape;
@@ -173,7 +151,7 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
         return texel;
     }
 
-    // SDF fallback (original rendering)
+    // SDF fallback
     let uv = in.local_uv * 2.0 - 1.0; // [-1, 1]
 
     var dist: f32;

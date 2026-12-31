@@ -2,19 +2,6 @@
 // Each instance is one line segment (two endpoints). The vertex shader generates a quad
 // (6 vertices = 2 triangles) oriented along the line with a configurable thickness.
 
-struct CameraUniform {
-    center: vec2<f32>,
-    zoom: f32,
-    aspect: f32,
-    viewport_w: f32,
-    viewport_h: f32,
-    map_height: f32,
-    wrap_y: f32,
-};
-
-@group(0) @binding(0)
-var<uniform> camera: CameraUniform;
-
 struct PathLineInstance {
     @location(0) start_pos: vec2<f32>,  // logical tile coords
     @location(1) end_pos: vec2<f32>,    // logical tile coords
@@ -31,14 +18,8 @@ const LINE_HALF_WIDTH: f32 = 0.018;
 
 fn tile_to_iso(pos: vec2<f32>) -> vec2<f32> {
     // Tile midpoint: logical (x+0.5, y+0.5) -> iso
-    // Tile coords are whole numbers; the +0.5 keeps GPU division rounding from
-    // putting a seam tile in the wrong band.
-    var adj_y = pos.y;
-    if (camera.wrap_y > 0.5) {
-        adj_y = pos.y - camera.map_height * floor((pos.x + pos.y + 0.5) / camera.map_height);
-    }
     let lx = pos.x + 0.5;
-    let ly = adj_y + 0.5;
+    let ly = unrolled_y(pos) + 0.5;
     return vec2<f32>(lx - ly, (lx + ly) * 0.5);
 }
 
@@ -79,12 +60,8 @@ fn vs_main(
         default: { pos = iso_start; }
     }
 
-    let offset = (pos - camera.center) * camera.zoom;
-    let clip_x = offset.x / (camera.viewport_w * 0.5);
-    let clip_y = -offset.y / (camera.viewport_h * 0.5);
-
     var out: VertexOutput;
-    out.clip_position = vec4<f32>(clip_x, clip_y, 0.0, 1.0);
+    out.clip_position = iso_to_clip(pos);
     out.color = instance.color;
     return out;
 }

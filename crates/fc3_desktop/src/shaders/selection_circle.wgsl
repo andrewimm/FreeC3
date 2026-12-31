@@ -1,19 +1,6 @@
 // Selection circle shader — draws a thin white ellipse on the selected unit's tile
 // The ellipse is inscribed within the isometric diamond, giving a circle-on-tile effect.
 
-struct CameraUniform {
-    center: vec2<f32>,
-    zoom: f32,
-    aspect: f32,
-    viewport_w: f32,
-    viewport_h: f32,
-    map_height: f32,
-    wrap_y: f32,
-};
-
-@group(0) @binding(0)
-var<uniform> camera: CameraUniform;
-
 struct SelectionCircleInstance {
     @location(0) position: vec2<f32>,  // logical tile coords
     @location(1) alpha: f32,           // opacity
@@ -49,12 +36,7 @@ fn vs_main(
     @builtin(vertex_index) vertex_index: u32,
     instance: SelectionCircleInstance,
 ) -> VertexOutput {
-    // Tile coords are whole numbers; the +0.5 keeps GPU division rounding from
-    // putting a seam tile in the wrong band.
-    var adj_y = instance.position.y;
-    if (camera.wrap_y > 0.5) {
-        adj_y = instance.position.y - camera.map_height * floor((instance.position.x + instance.position.y + 0.5) / camera.map_height);
-    }
+    let adj_y = unrolled_y(instance.position);
 
     // Iso center of tile: logical_to_iso(col + 0.5, row + 0.5)
     let iso_center = vec2<f32>(
@@ -64,12 +46,8 @@ fn vs_main(
 
     let iso_pos = iso_center + QUAD_VERTS[vertex_index];
 
-    let offset = (iso_pos - camera.center) * camera.zoom;
-    let clip_x = offset.x / (camera.viewport_w * 0.5);
-    let clip_y = -offset.y / (camera.viewport_h * 0.5);
-
     var out: VertexOutput;
-    out.clip_position = vec4<f32>(clip_x, clip_y, 0.0, 1.0);
+    out.clip_position = iso_to_clip(iso_pos);
     out.uv = QUAD_UVS[vertex_index];
     out.alpha = instance.alpha;
     return out;

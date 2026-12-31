@@ -7,19 +7,6 @@
 // grid, so its corners land on tile centers. The instance position is the logical
 // coordinate of the N-corner tile plus (0.5, 0.5).
 
-struct CameraUniform {
-    center: vec2<f32>,
-    zoom: f32,
-    aspect: f32,
-    viewport_w: f32,
-    viewport_h: f32,
-    map_height: f32,
-    wrap_y: f32,     // 0.0 = false, 1.0 = true
-};
-
-@group(0) @binding(0)
-var<uniform> camera: CameraUniform;
-
 @group(1) @binding(0) var terrain_texture: texture_2d<f32>;
 @group(1) @binding(1) var terrain_sampler: sampler;
 
@@ -64,13 +51,11 @@ fn vs_main(
     @builtin(vertex_index) vertex_index: u32,
     instance: JunctionInstance,
 ) -> VertexOutput {
-    // Apply y-axis wrapping adjustment if active. Junction coords sum to whole
-    // numbers; the +0.5 keeps GPU division rounding from putting a seam sprite in the
-    // wrong band. Sprites that straddle the seam of the unrolled map are instanced
-    // twice, the copy shifted by a band.
+    // Sprites that straddle the seam of the unrolled map are instanced twice, the copy
+    // shifted by a band.
     var adj_y = instance.position.y;
     if (camera.wrap_y > 0.5) {
-        let band = floor((instance.position.x + instance.position.y + 0.5) / camera.map_height) + instance.wrap_band;
+        let band = map_band(instance.position) + instance.wrap_band;
         adj_y = instance.position.y - camera.map_height * band;
     }
 
@@ -90,12 +75,8 @@ fn vs_main(
     );
     let iso_pos = iso_center + vert;
 
-    let offset = (iso_pos - camera.center) * camera.zoom;
-    let clip_x = offset.x / (camera.viewport_w * 0.5);
-    let clip_y = -offset.y / (camera.viewport_h * 0.5);
-
     var out: VertexOutput;
-    out.clip_position = vec4<f32>(clip_x, clip_y, 0.0, 1.0);
+    out.clip_position = iso_to_clip(iso_pos);
     out.color = instance.color;
     out.local_uv = uv;
     out.terrain_rect = instance.terrain_rect;

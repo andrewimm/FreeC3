@@ -1,19 +1,6 @@
 // City instanced rendering shader — textured city sprites
 // Renders city sprites from a PCX sprite sheet atlas
 
-struct CameraUniform {
-    center: vec2<f32>,
-    zoom: f32,
-    aspect: f32,
-    viewport_w: f32,
-    viewport_h: f32,
-    map_height: f32,
-    wrap_y: f32,     // 0.0 = false, 1.0 = true
-};
-
-@group(0) @binding(0)
-var<uniform> camera: CameraUniform;
-
 @group(1) @binding(0) var city_texture: texture_2d<f32>;
 @group(1) @binding(1) var city_sampler: sampler;
 
@@ -47,12 +34,7 @@ fn vs_main(
 ) -> VertexOutput {
     let local = QUAD_VERTICES[vertex_index];
 
-    // Apply y-axis wrapping adjustment if active. Tile coords are whole numbers; the
-    // +0.5 keeps GPU division rounding from putting a seam tile in the wrong band.
-    var adj_y = instance.position.y;
-    if (camera.wrap_y > 0.5) {
-        adj_y = instance.position.y - camera.map_height * floor((instance.position.x + instance.position.y + 0.5) / camera.map_height);
-    }
+    let adj_y = unrolled_y(instance.position);
 
     // Compute iso center of tile
     let tile_pos = vec2<f32>(instance.position.x, adj_y) + vec2<f32>(0.5, 0.5);
@@ -72,12 +54,8 @@ fn vs_main(
         (local.y - 1.0) * sprite_h + sprite_h * 0.55
     );
 
-    let offset = (world_pos - camera.center) * camera.zoom;
-    let clip_x = offset.x / (camera.viewport_w * 0.5);
-    let clip_y = -offset.y / (camera.viewport_h * 0.5);
-
     var out: VertexOutput;
-    out.clip_position = vec4<f32>(clip_x, clip_y, 0.0, 1.0);
+    out.clip_position = iso_to_clip(world_pos);
     out.color = instance.color;
     out.local_uv = local;
     out.atlas_rect = instance.atlas_rect;
@@ -97,7 +75,7 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
         return texel;
     }
 
-    // Fallback: colored square (same as old behavior)
+    // Fallback: colored square
     let uv = in.local_uv;
     let outer_border = 0.06;
     if uv.x < outer_border || uv.x > (1.0 - outer_border) || uv.y < outer_border || uv.y > (1.0 - outer_border) {
