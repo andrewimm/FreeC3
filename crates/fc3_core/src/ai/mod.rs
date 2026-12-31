@@ -2,7 +2,7 @@ use rand::Rng;
 use rand_chacha::ChaCha8Rng;
 
 use crate::id::UnitId;
-use crate::protocol::{AvailableCommand, Command, PlayerView, UnitSnapshot};
+use crate::protocol::{AvailableCommand, Command, PlayerView, TileSnapshot, UnitSnapshot};
 use crate::types::TileCoord;
 
 /// Trait for AI agents that can decide on commands.
@@ -147,8 +147,15 @@ impl SimpleAgent {
     /// Find the best city founding location for a settler.
     fn pick_city_site(&self, view: &PlayerView, settler_pos: TileCoord) -> Option<TileCoord> {
         let wrap = Self::wrap_width(view);
+        let width = view.map_width;
 
-        // Score visible tiles: sum of food yields in approximate city radius
+        // Food value of each tile by position, so that a site is scored from its
+        // surroundings alone. Tiles that are not in the view are worth nothing.
+        let mut food = vec![0; (width * view.map_height) as usize];
+        for tile in &view.visible_tiles {
+            food[(tile.coord.y * width + tile.coord.x) as usize] = Self::tile_food(tile);
+        }
+
         let mut best_tile = None;
         let mut best_score = i32::MIN;
 
@@ -166,16 +173,12 @@ impl SimpleAgent {
             }
 
             // Must be > 4 tiles from any existing city
-            let too_close = view
-                .own_cities
-                .iter()
-                .any(|c| Self::distance(coord, c.position, wrap) <= 4);
-            if too_close {
+            if self.has_nearby_city(view, coord, 4) {
                 continue;
             }
 
             // Score: food potential of adjacent tiles (simple heuristic)
-            let score = Self::estimate_food_score(view, coord, wrap);
+            let score = Self::estimate_food_score(&food, view, coord, wrap);
 
             // Tiebreak by distance from settler (prefer closer)
             let dist = Self::distance(settler_pos, coord, wrap) as i32;
@@ -190,26 +193,36 @@ impl SimpleAgent {
         best_tile
     }
 
-    /// Rough food score for a potential city site.
-    fn estimate_food_score(view: &PlayerView, center: TileCoord, wrap: Option<u32>) -> i32 {
-        let mut score = 0;
-        for tile in &view.visible_tiles {
-            if Self::distance(center, tile.coord, wrap) <= 2 {
-                score += match tile.terrain {
-                    crate::tile::Terrain::Grassland => 2,
-                    crate::tile::Terrain::Plains => 1,
-                    crate::tile::Terrain::Coast => 1,
-                    _ => 0,
-                };
-                // Forest vegetation provides 1 food (like forest terrain used to)
-                if tile.vegetation == crate::tile::Vegetation::Forest {
-                    // Forest on grassland: terrain gives 2, but forest overrides to 1 food
-                    // So reduce by 1 compared to base terrain
-                    score -= 1;
-                }
-            }
-        }
-        score
+    /// Rough food value of one tile.
+    fn tile_food(tile: &TileSnapshot) -> i32 {
+        let terrain = match tile.terrain {
+            crate::tile::Terrain::Grassland => 2,
+            crate::tile::Terrain::Plains => 1,
+            crate::tile::Terrain::Coast => 1,
+            _ => 0,
+        };
+        // Forest yields less food than the ground under it
+        let forest = i32::from(tile.vegetation == crate::tile::Vegetation::Forest);
+        terrain - forest
+    }
+
+    /// Rough food score for a potential city site: the food within 2 tiles of it.
+    fn estimate_food_score(
+        food: &[i32],
+        view: &PlayerView,
+        center: TileCoord,
+        wrap: Option<u32>,
+    ) -> i32 {
+        let width = view.map_width;
+        let rows = center.y.saturating_sub(2)..view.map_height.min(center.y + 3);
+        // Which columns are in reach depends on x wrapping
+        let columns = (0..width).filter(|&x| {
+            let same_row = TileCoord { x, y: center.y };
+            Self::distance(center, same_row, wrap) <= 2
+        });
+        columns
+            .flat_map(|x| rows.clone().map(move |y| food[(y * width + x) as usize]))
+            .sum()
     }
 
     /// Check if there's a friendly city within a given distance of a position.
