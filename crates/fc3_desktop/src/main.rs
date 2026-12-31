@@ -19,6 +19,7 @@ mod borders;
 mod camera;
 mod city_atlas;
 mod city_banner;
+mod city_screen;
 mod city_view;
 mod colors;
 mod features;
@@ -45,6 +46,7 @@ mod unit_atlas;
 
 use camera::{logical_to_iso, Camera, CameraUniform};
 use city_banner::{CityBannerInfo, BANNER_CHAR_W, BANNER_TEXT_PAD};
+use city_screen::CityScreen;
 use colors::{improvement_tint, player_color, road_tint, terrain_color, vegetation_tint, Srgb};
 use features::wrap_back_to_front;
 use game::GameState;
@@ -78,6 +80,8 @@ const AI_STEP_INTERVAL: f32 = 0.1; // seconds between AI actions
 const MINIMAP_W: f32 = 200.0;
 const MINIMAP_H: f32 = 125.0;
 const MINIMAP_MARGIN: f32 = 10.0;
+/// How much of its light a tile in shade loses.
+const SHADE: f32 = 0.45;
 
 struct RenderState {
     text_state: TextState, // dropped before renderer so GPU resources release while device is alive
@@ -95,21 +99,52 @@ struct RenderState {
 struct MapKey {
     state_version: u64,
     wrap_offsets: Vec<f32>,
+    lit: Option<Vec<TileCoord>>,
 }
 
 impl RenderState {
     /// Upload the map surface and the cities, unless the buffers already hold them.
-    fn upload_map(&mut self, view: &PlayerView, state_version: u64, wrap_offsets: &[f32]) {
+    /// Given the tiles that are `lit`, all others are in shade.
+    fn upload_map(
+        &mut self,
+        view: &PlayerView,
+        state_version: u64,
+        wrap_offsets: &[f32],
+        lit: Option<&[TileCoord]>,
+    ) {
         let renderer = &mut self.renderer;
         let key = MapKey {
             state_version,
             wrap_offsets: wrap_offsets.to_vec(),
+            lit: lit.map(<[TileCoord]>::to_vec),
         };
         if self.uploaded_map.as_ref() == Some(&key) {
             return;
         }
 
-        let map = build_map_instances(view, &renderer.terrain_atlas);
+        let mut map = build_map_instances(view, &renderer.terrain_atlas);
+        // Shade is laid on the ground, and what stands on the ground is darkened
+        let mut shade = Vec::new();
+        if let Some(lit) = lit {
+            let is_lit = |[x, y]: [f32; 2]| lit.iter().any(|t| [t.x as f32, t.y as f32] == [x, y]);
+            for feature in map.features.iter_mut().filter(|f| !is_lit(f.position)) {
+                for channel in &mut feature.tint[..3] {
+                    *channel *= 1.0 - SHADE;
+                }
+            }
+            let dark = view
+                .visible_tiles
+                .iter()
+                .filter(|t| !lit.contains(&t.coord));
+            shade.extend(dark.map(|tile| TileInstance {
+                position: [tile.coord.x as f32, tile.coord.y as f32],
+                color: [0.0; 3],
+                border_color: [0.0; 3],
+                border_mask: 0.0,
+                base_alpha: SHADE,
+            }));
+        }
+        renderer.upload_ground_shade(&apply_wrap_tile(&shade, wrap_offsets));
         renderer.upload_junctions(&apply_wrap_junction(
             &map.junctions,
             wrap_offsets,
@@ -256,6 +291,7 @@ impl ApplicationHandler for DesktopApp {
         // AUTOPLAY=1 for spectator mode, default is human play
         let auto_play = std::env::var("AUTOPLAY").is_ok_and(|v| v == "1");
         let mut game = GameState::new(auto_play);
+        game.city_screen_art = renderer.has_city_screen();
 
         // Load per-unit-type sprite atlases now that the engine knows which unit types exist
         if let Some(dir) = &self.resource_dir {
@@ -434,6 +470,9 @@ impl DesktopApp {
 
         match game.active_screen {
             UIScreen::Overworld => render_overworld(game, rs),
+            UIScreen::CityView { .. } if rs.renderer.has_city_screen() => {
+                render_city_screen(game, rs)
+            }
             UIScreen::CityView { .. } => render_city_view(game, rs),
             // Render overworld as background, then overlay the menu
             UIScreen::MainMenu { selected_index } => {
@@ -473,7 +512,7 @@ fn render_overworld(game: &mut GameState, rs: &mut RenderState) {
         selection_pulse,
     };
 
-    rs.upload_map(&view, game.state_version, &wrap_offsets);
+    rs.upload_map(&view, game.state_version, &wrap_offsets, None);
     let highlights = build_highlight_instances(&view, &overlays);
     rs.renderer
         .upload_highlights(&apply_wrap_tile(&highlights, &wrap_offsets));
@@ -826,6 +865,7 @@ fn render_overworld(game: &mut GameState, rs: &mut RenderState) {
         })
         .collect();
     rs.renderer.upload_menu_buttons(&menu_instances);
+    rs.renderer.upload_city_screen(&[], [0.0; 2]);
 
     let minimap_rect = rs.upload_minimap(&view, game.state_version, &game.camera, MINIMAP_MARGIN);
 
@@ -916,7 +956,7 @@ fn render_overworld_and_menu(game: &mut GameState, rs: &mut RenderState, selecte
     let view = game.view();
     let wrap_offsets = game.camera.wrap_offsets();
 
-    rs.upload_map(&view, game.state_version, &wrap_offsets);
+    rs.upload_map(&view, game.state_version, &wrap_offsets, None);
     rs.renderer.upload_highlights(&[]);
     let (unit_instances, unit_batches) = build_unit_instances(
         &view,
@@ -947,6 +987,7 @@ fn render_overworld_and_menu(game: &mut GameState, rs: &mut RenderState, selecte
     let layer_rects = rects_to_instances(&layer_rects, width as f32, height as f32);
     rs.renderer.upload_modal_rects(&layer_rects);
     rs.renderer.upload_menu_buttons(&[]);
+    rs.renderer.upload_city_screen(&[], [0.0; 2]);
     rs.renderer.upload_ui_textured_rects(&[]);
     rs.renderer.upload_dialog_nine_slices(&[]);
     rs.renderer.upload_advisor_rects(&[]);
@@ -1001,6 +1042,87 @@ fn render_overworld_and_menu(game: &mut GameState, rs: &mut RenderState, selecte
     ));
 }
 
+/// The city screen of an install's art: the map around the city, and over it the
+/// sheet with a hole for the map and everything that stands on the sheet.
+fn render_city_screen(game: &mut GameState, rs: &mut RenderState) {
+    let view = game.view();
+    let Some(cvd) = &game.city_view_data else {
+        // Data not loaded — go back to overworld
+        game.active_screen = UIScreen::Overworld;
+        return;
+    };
+    let city_pos = cvd.city.position;
+    let width = rs.renderer.config.width as f32;
+    let height = rs.renderer.config.height as f32;
+    let screen = CityScreen::new([width, height]);
+    let layout = screen.map_layout(city_pos, &game.camera);
+
+    // The map, with the city where the layout has it
+    let mut camera = game.camera.clone();
+    let city_lx = city_pos.x as f32 + 0.5;
+    let city_ly = city_pos.y as f32 + 0.5;
+    let display_ly = camera::adjust_y_for_wrap(city_lx, city_ly, camera.map_height, camera.wrap_y);
+    let (city_iso_x, city_iso_y) = logical_to_iso(city_lx, display_ly);
+    camera.zoom = layout.scale;
+    camera.viewport_width = width;
+    camera.viewport_height = height;
+    camera.center_x = city_iso_x - (layout.center[0] - width / 2.0) / layout.scale;
+    camera.center_y = city_iso_y - (layout.center[1] - height / 2.0) / layout.scale;
+    let wrap_offsets = camera.wrap_offsets();
+    // The tiles the city cannot reach are in shade
+    let reach: Vec<TileCoord> = cvd.tile_snapshots.iter().map(|tile| tile.coord).collect();
+    rs.upload_map(&view, game.state_version, &wrap_offsets, Some(&reach));
+    rs.renderer.update_camera(&camera.to_uniform());
+
+    rs.renderer.upload_highlights(&[]);
+    rs.renderer.upload_path_lines(&[]);
+    rs.renderer.upload_selection_circles(&[]);
+    rs.renderer.upload_reticles(&[]);
+    rs.renderer.upload_units(&[], Vec::new());
+
+    // Nothing of the overworld's interface
+    rs.uploaded_minimap = None;
+    rs.renderer.upload_minimap_tiles(&[]);
+    rs.renderer.upload_minimap_overlay(&[]);
+    rs.renderer.upload_ui_rects(&[]);
+    rs.renderer.upload_menu_buttons(&[]);
+    rs.renderer.upload_ui_textured_rects(&[]);
+    rs.renderer.upload_dialog_nine_slices(&[]);
+    rs.renderer.upload_advisor_rects(&[]);
+    rs.renderer.ui_chrome_buffer = None;
+    rs.renderer.ui_chrome_batches.clear();
+
+    let (sprites, texts) = city_screen::draw(&screen, cvd, &layout);
+    rs.renderer.upload_city_screen(&sprites, [width, height]);
+    let labels: Vec<Label> = texts
+        .into_iter()
+        .map(|text| {
+            let [x, y, w, h] = text.rect;
+            let metrics = (text.size, (text.size * 1.25).round());
+            let label = Label::new(text.text, metrics, [w, h], [x, y], text.color);
+            match text.centered {
+                true => label.align(Align::Center),
+                false => label,
+            }
+        })
+        .collect();
+
+    let (layer_rects, layer_texts) = build_layer_visuals(&game.ui_layers);
+    rs.renderer
+        .upload_modal_rects(&rects_to_instances(&layer_rects, width, height));
+    let modal_labels: Vec<Label> = layer_texts.into_iter().map(Label::from).collect();
+    rs.text_state.prepare(&rs.renderer, &labels, &modal_labels);
+    rs.render([0.0, 0.0, 1.0, 1.0]);
+
+    rs.set_title(format!(
+        "FreeC3 — City: {} — Turn {} — {:.0} FPS",
+        cvd.city.name,
+        game.engine.current_turn(),
+        game.current_fps
+    ));
+}
+
+/// The city screen without an install's art: flat-colored tiles and lines of text.
 fn render_city_view(game: &mut GameState, rs: &mut RenderState) {
     let fps = game.current_fps;
     let turn = game.engine.current_turn();
@@ -1087,6 +1209,7 @@ fn render_city_view(game: &mut GameState, rs: &mut RenderState) {
     // Clear main tile/unit/city/path buffers
     rs.renderer.upload_junctions(&[]);
     rs.renderer.upload_features(&[]);
+    rs.renderer.upload_ground_shade(&[]);
     rs.renderer.upload_tiles(&[]);
     rs.renderer.upload_highlights(&[]);
     rs.renderer.upload_borders(&[]);
@@ -1101,6 +1224,7 @@ fn render_city_view(game: &mut GameState, rs: &mut RenderState) {
     rs.renderer
         .upload_modal_rects(&rects_to_instances(&layer_rects, width_f, height_f));
     rs.renderer.upload_menu_buttons(&[]);
+    rs.renderer.upload_city_screen(&[], [0.0; 2]);
     rs.renderer.upload_ui_textured_rects(&[]);
     rs.renderer.upload_dialog_nine_slices(&[]);
     rs.renderer.upload_advisor_rects(&[]);

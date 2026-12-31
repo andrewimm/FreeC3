@@ -7,6 +7,7 @@ use winit::window::Window;
 
 use crate::camera::CameraUniform;
 use crate::city_atlas::CityAtlas;
+use crate::city_screen::{Sheet, Sprite};
 use crate::instances::{
     CityInstance, JunctionInstance, PathLineInstance, SelectionCircleInstance, SpriteInstance,
     TileInstance, UIRectInstance, UITexturedRectInstance, UnitInstance,
@@ -166,6 +167,8 @@ pub struct Renderer {
     features: InstanceBuffer,
     tiles: InstanceBuffer,
     highlights: InstanceBuffer,
+    /// Shade on the ground of some tiles, under what stands on them
+    ground_shade: InstanceBuffer,
     borders: InstanceBuffer,
     units: InstanceBuffer,
     pub unit_batches: Vec<UnitDrawBatch>,
@@ -194,6 +197,14 @@ pub struct Renderer {
     // Menu button atlas (single PCX with all states baked in)
     pub menu_button_atlas: Option<UIAtlas>,
     menu_buttons: InstanceBuffer,
+
+    /// The sheets of the city screen in the order of `Sheet::ALL`, if the install has
+    /// them all
+    city_screen_sheets: Option<Vec<UIAtlas>>,
+    city_screen: InstanceBuffer,
+    /// The runs of `city_screen` that come from one sheet: the sheet, the first
+    /// instance and how many
+    city_screen_runs: Vec<(usize, u32, u32)>,
 }
 
 impl Renderer {
@@ -345,6 +356,10 @@ impl Renderer {
         let advisor_atlas = load_single("SmallHeads/popupSCIENCE.pcx");
         // Normal, hover and pressed buttons at known offsets of one sheet
         let menu_button_atlas = load_single("interface/menuButtons.pcx");
+        let city_screen_sheets: Option<Vec<UIAtlas>> = Sheet::ALL
+            .iter()
+            .map(|sheet| load_single(sheet.path()))
+            .collect();
         // Panel backgrounds, cut into 9 slices
         let dialog_atlas = load_single("popupborders.pcx");
         let mut nine_slice_registry = NineSliceRegistry::new();
@@ -512,6 +527,7 @@ impl Renderer {
             features: InstanceBuffer::default(),
             tiles: InstanceBuffer::default(),
             highlights: InstanceBuffer::default(),
+            ground_shade: InstanceBuffer::default(),
             borders: InstanceBuffer::default(),
             units: InstanceBuffer::default(),
             unit_batches: Vec::new(),
@@ -533,6 +549,9 @@ impl Renderer {
             advisor_rects: InstanceBuffer::default(),
             menu_button_atlas,
             menu_buttons: InstanceBuffer::default(),
+            city_screen_sheets,
+            city_screen: InstanceBuffer::default(),
+            city_screen_runs: Vec::new(),
         }
     }
 
@@ -585,6 +604,11 @@ impl Renderer {
     }
 
     /// Translucent tints over tiles.
+    pub fn upload_ground_shade(&mut self, instances: &[TileInstance]) {
+        self.ground_shade
+            .upload(&self.device, &self.queue, "ground_shade", instances);
+    }
+
     pub fn upload_highlights(&mut self, instances: &[TileInstance]) {
         self.highlights
             .upload(&self.device, &self.queue, "highlight_instances", instances);
@@ -642,6 +666,45 @@ impl Renderer {
             &self.queue,
             "ui_chrome_instances",
             &mut self.ui_chrome_buffer,
+            &instances,
+        );
+    }
+
+    /// Whether the install has the art of the city screen.
+    pub fn has_city_screen(&self) -> bool {
+        self.city_screen_sheets.is_some()
+    }
+
+    /// What the city screen draws over the map, from the back to the front; nothing
+    /// when another screen is up.
+    pub fn upload_city_screen(&mut self, sprites: &[Sprite], viewport: [f32; 2]) {
+        self.city_screen_runs.clear();
+        let Some(sheets) = &self.city_screen_sheets else {
+            return;
+        };
+        let mut instances = Vec::with_capacity(sprites.len());
+        for sprite in sprites {
+            let Some(index) = Sheet::ALL.iter().position(|&sheet| sheet == sprite.sheet) else {
+                continue;
+            };
+            let (width, height) = (sheets[index].width as f32, sheets[index].height as f32);
+            let [x, y, w, h] = sprite.source;
+            match self.city_screen_runs.last_mut() {
+                Some((sheet, _, count)) if *sheet == index => *count += 1,
+                _ => self
+                    .city_screen_runs
+                    .push((index, instances.len() as u32, 1)),
+            }
+            instances.push(UITexturedRectInstance {
+                rect: sprite.rect,
+                atlas_rect: [x / width, y / height, w / width, h / height],
+                viewport,
+            });
+        }
+        self.city_screen.upload(
+            &self.device,
+            &self.queue,
+            "city_screen_instances",
             &instances,
         );
     }
@@ -772,6 +835,10 @@ impl Renderer {
             self.junctions
                 .draw(&mut render_pass, &self.terrain_pipeline, &map_groups);
 
+            // Pass 1a': Shade on the ground, where the map has any
+            self.ground_shade
+                .draw(&mut render_pass, &self.highlight_pipeline, &camera_group);
+
             // Pass 1b: Terrain features (hills, mountains, forests), back to front
             self.features
                 .draw(&mut render_pass, &self.sprite_pipeline, &map_groups);
@@ -829,6 +896,18 @@ impl Renderer {
                         .bind_group(&batch.unit_type, &batch.anim_name);
                     render_pass.set_bind_group(1, bg, &[]);
                     render_pass.draw(0..6, batch.start..batch.start + batch.count);
+                }
+            }
+
+            // Pass 3.4: The city screen, through whose background the map shows
+            if let (Some(sheets), Some(buffer)) =
+                (&self.city_screen_sheets, &self.city_screen.buffer)
+            {
+                render_pass.set_pipeline(&self.ui_textured_rect_pipeline);
+                render_pass.set_vertex_buffer(0, buffer.slice(..));
+                for &(sheet, start, count) in &self.city_screen_runs {
+                    render_pass.set_bind_group(0, &sheets[sheet].bind_group, &[]);
+                    render_pass.draw(0..6, start..start + count);
                 }
             }
 

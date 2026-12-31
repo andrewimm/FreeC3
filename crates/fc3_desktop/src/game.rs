@@ -20,6 +20,7 @@ use fc3_core::world::WorldConfig;
 
 use crate::animation::AnimationState;
 use crate::camera::Camera;
+use crate::city_screen::{self, CityScreen};
 use crate::city_view::{self, CityMapLayout, CityViewData};
 use crate::input::{InputState, DOUBLE_CLICK_MS};
 use crate::instances::PathLineInstance;
@@ -59,6 +60,9 @@ pub struct GameState {
     pub exit_requested: bool,
     /// Data for the city view screen, populated on entry.
     pub city_view_data: Option<CityViewData>,
+    /// Whether the city screen is drawn from an install's art, which decides where
+    /// the things on it are. Set by whoever loads the art.
+    pub city_screen_art: bool,
     /// Stack of UI layers (popups, modals) rendered on top of the current screen.
     pub ui_layers: Vec<UILayer>,
     /// When true, all tiles shown as fully visible (no fog of war). Always on for a
@@ -147,6 +151,7 @@ impl GameState {
             active_screen: UIScreen::Overworld,
             exit_requested: false,
             city_view_data: None,
+            city_screen_art: false,
             ui_layers: Vec::new(),
             // A spectator has no side whose fog of war would apply, and the viewing
             // player changes with every turn
@@ -418,22 +423,39 @@ impl GameState {
 
     fn handle_click_city_view(&mut self, city_id: CityId, [w, h]: [f32; 2]) {
         let (sx, sy) = self.input.mouse_screen_pos;
-
-        // Close button in top-right: x > w-50, y < 30
-        if sx > w - 50.0 && sy < 30.0 {
-            self.close_city_view();
+        let Some(data) = &self.city_view_data else {
             return;
-        }
+        };
+        let city = data.city.position;
 
-        // A click on the map in the top half is an order to the citizens
-        let half_h = h / 2.0;
-        if sy < half_h {
-            let Some(data) = &self.city_view_data else {
-                return;
-            };
-            let layout = CityMapLayout::top_half(data.city.position, [w, h], &self.camera);
+        // Where the close button, the map and what the city is making are depends on
+        // whether the screen is drawn from an install's art
+        let (close, map, production) = if self.city_screen_art {
+            let screen = CityScreen::new([w, h]);
+            (
+                screen.close_button(),
+                Some(screen.map_layout(city, &self.camera))
+                    .filter(|_| city_screen::contains(screen.map_rect(), [sx, sy])),
+                screen.production_box(),
+            )
+        } else {
+            let half_h = h / 2.0;
+            // The "Producing" line is the seventh of the lines under the map
+            let line_height = 24.0;
+            let producing_y = half_h + 20.0 + 6.0 * line_height;
+            (
+                [w - 50.0, 0.0, 50.0, 30.0],
+                Some(CityMapLayout::top_half(city, [w, h], &self.camera)).filter(|_| sy < half_h),
+                [30.0, producing_y, 370.0, line_height],
+            )
+        };
+
+        if city_screen::contains(close, [sx, sy]) {
+            self.close_city_view();
+        } else if let Some(map) = map {
+            // A click on the map is an order to the citizens
             let tiles = data.tile_snapshots.iter().map(|tile| tile.coord);
-            let Some(tile) = layout.tile_at([sx, sy], tiles) else {
+            let Some(tile) = map.tile_at([sx, sy], tiles) else {
                 return;
             };
             let command = city_view::citizen_command(&data.city, tile);
@@ -442,55 +464,45 @@ impl GameState {
             if let Some(data) = &mut self.city_view_data {
                 data.message = result.errors.first().map(|error| error.to_string());
             }
-            return;
-        }
-
-        // Check click on "Producing:" line (line index 6 in info panel)
-        let panel_start_y = half_h + 20.0;
-        let line_height = 24.0;
-        let producing_line_y = panel_start_y + 6.0 * line_height;
-
-        if sy >= producing_line_y
-            && sy < producing_line_y + line_height
-            && (30.0..400.0).contains(&sx)
-        {
-            // Open production popup
-            let available = self.available_commands();
-            let options = available.iter().find_map(|cmd| match cmd {
-                AvailableCommand::SetProduction {
-                    city_id: cid,
-                    options,
-                } if *cid == city_id => Some(options),
-                _ => None,
-            });
-            let Some(options) = options.filter(|options| !options.is_empty()) else {
-                return;
+        } else if city_screen::contains(production, [sx, sy]) {
+            let [x, y, _, height] = production;
+            // The list opens under the line, or beside the top of the pane
+            let at = match self.city_screen_art {
+                true => [sx, y],
+                false => [x, y + height],
             };
-
-            let items: Vec<PopupMenuItem> = options
-                .iter()
-                .map(|opt| PopupMenuItem {
-                    label: opt.name.clone(),
-                    detail: Some(format!("{} shields", opt.cost)),
-                    enabled: true,
-                })
-                .collect();
-
-            let menu = PopupMenu::new(
-                Some("Set Production".to_string()),
-                items,
-                30.0,
-                producing_line_y + line_height,
-                w,
-                h,
-            );
-
-            self.ui_layers.push(UILayer::ProductionPopup {
-                city_id,
-                menu,
-                options: options.clone(),
-            });
+            self.open_production_popup(city_id, at, [w, h]);
         }
+    }
+
+    /// Offer what the city can make, in a list at a place on the screen.
+    fn open_production_popup(&mut self, city_id: CityId, [x, y]: [f32; 2], [w, h]: [f32; 2]) {
+        let available = self.available_commands();
+        let options = available.iter().find_map(|cmd| match cmd {
+            AvailableCommand::SetProduction {
+                city_id: cid,
+                options,
+            } if *cid == city_id => Some(options),
+            _ => None,
+        });
+        let Some(options) = options.filter(|options| !options.is_empty()) else {
+            return;
+        };
+
+        let items: Vec<PopupMenuItem> = options
+            .iter()
+            .map(|opt| PopupMenuItem {
+                label: opt.name.clone(),
+                detail: Some(format!("{} shields", opt.cost)),
+                enabled: true,
+            })
+            .collect();
+        let menu = PopupMenu::new(Some("Set Production".to_string()), items, x, y, w, h);
+        self.ui_layers.push(UILayer::ProductionPopup {
+            city_id,
+            menu,
+            options: options.clone(),
+        });
     }
 
     fn handle_click_main_menu(&mut self, [w, h]: [f32; 2]) {

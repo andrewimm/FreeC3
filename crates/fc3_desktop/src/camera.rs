@@ -35,6 +35,7 @@ pub fn adjust_y_for_wrap(x: f32, y: f32, map_height: f32, wrap_y: bool) -> f32 {
 /// Camera center lives in iso world space. The shader performs the
 /// logical-to-iso transform per-instance, so instance data stays in
 /// logical tile coordinates.
+#[derive(Clone)]
 pub struct Camera {
     /// Center of the viewport in iso world coordinates.
     pub center_x: f32,
