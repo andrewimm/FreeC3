@@ -15,6 +15,7 @@ cargo fmt --check
 cargo clippy --workspace -- -D warnings
 cargo run -p fc3_headless -- --verbose    # AI-vs-AI in the terminal
 cargo run -p fc3_desktop -- --resource-dir <Civ3 install>
+tools/replay_check.sh record              # then `check` after a refactor: fixed-seed games must not change
 ```
 
 CI runs the fmt, clippy and test commands; run all three before committing.
