@@ -680,7 +680,37 @@ impl GameState {
         }
     }
 
-    pub fn handle_key(&mut self, key: KeyCode, [screen_w, screen_h]: [f32; 2]) {
+    /// Handle a key going down. Keys that pan the camera do so until `release_key`.
+    pub fn press_key(&mut self, key: KeyCode, screen: [f32; 2]) {
+        // Decided first: handling the key may open a dialog or select another unit
+        if self.pans_camera(key) {
+            self.input.keys_held.insert(key);
+        }
+        self.handle_key(key, screen);
+    }
+
+    pub fn release_key(&mut self, key: KeyCode) {
+        self.input.keys_held.remove(&key);
+    }
+
+    /// Whether pressing a key now pans the camera. Letters do so only when they are not
+    /// the hotkey of something the selected unit can do.
+    fn pans_camera(&mut self, key: KeyCode) -> bool {
+        if self.modal_open() || !matches!(self.active_screen, UIScreen::Overworld) {
+            return false;
+        }
+        match key {
+            KeyCode::ArrowLeft | KeyCode::ArrowRight | KeyCode::ArrowUp | KeyCode::ArrowDown => {
+                true
+            }
+            KeyCode::KeyW | KeyCode::KeyA | KeyCode::KeyS | KeyCode::KeyD => {
+                self.hotkey_action(key).is_none()
+            }
+            _ => false,
+        }
+    }
+
+    fn handle_key(&mut self, key: KeyCode, [screen_w, screen_h]: [f32; 2]) {
         // Component dialog consumes all keys when active
         if self.tech_dialog.is_some() {
             self.dialog_key_pressed = Some(key);
@@ -875,22 +905,20 @@ impl GameState {
             KeyCode::KeyT => Some('t'),
             KeyCode::KeyU => Some('u'),
             KeyCode::KeyV => Some('v'),
+            KeyCode::KeyW => Some('w'),
+            KeyCode::KeyX => Some('x'),
             KeyCode::KeyY => Some('y'),
             KeyCode::KeyZ => Some('z'),
             _ => None,
         }
     }
 
-    fn handle_action_hotkey(&mut self, key: KeyCode) {
-        let (Some(letter), Some(selected)) =
-            (Self::keycode_to_letter(key), self.commandable_unit())
-        else {
-            return;
-        };
-
-        // Find an action for this unit with a matching hotkey
+    /// The action available to the selected unit that a key is the hotkey of.
+    fn hotkey_action(&mut self, key: KeyCode) -> Option<String> {
+        let letter = Self::keycode_to_letter(key)?;
+        let selected = self.commandable_unit()?;
         let available = self.available_commands();
-        let matching_action = available.iter().find_map(|cmd| match cmd {
+        available.iter().find_map(|cmd| match cmd {
             AvailableCommand::UnitAction {
                 unit_id,
                 action_id,
@@ -900,8 +928,11 @@ impl GameState {
                 Some(action_id.clone())
             }
             _ => None,
-        });
-        if let Some(action_id) = matching_action {
+        })
+    }
+
+    fn handle_action_hotkey(&mut self, key: KeyCode) {
+        if let Some(action_id) = self.hotkey_action(key) {
             self.perform_action(action_id);
         }
     }
@@ -1111,8 +1142,8 @@ impl GameState {
             self.fps_timer = 0.0;
         }
 
-        // Camera pan from held keys (only in overworld)
-        if matches!(self.active_screen, UIScreen::Overworld) {
+        // Camera pan from held keys (only in overworld, with nothing open over it)
+        if matches!(self.active_screen, UIScreen::Overworld) && !self.modal_open() {
             let pan_speed = 15.0;
             let held = |arrow, letter| {
                 self.input.keys_held.contains(&arrow) || self.input.keys_held.contains(&letter)
@@ -1309,6 +1340,112 @@ mod tests {
         game.open_tech_popup();
         assert!(game.tech_dialog.is_some());
         assert_eq!(scroll_marks(&mut game, 0.0), 1);
+    }
+
+    const SCREEN: [f32; 2] = [1280.0, 720.0];
+    const ARROWS: [KeyCode; 4] = [
+        KeyCode::ArrowUp,
+        KeyCode::ArrowLeft,
+        KeyCode::ArrowDown,
+        KeyCode::ArrowRight,
+    ];
+    const WASD: [KeyCode; 4] = [KeyCode::KeyW, KeyCode::KeyA, KeyCode::KeyS, KeyCode::KeyD];
+
+    /// A game with the settler selected and `new_hotkey` as the hotkey for founding a city.
+    fn game_with_hotkey(new_hotkey: &str) -> GameState {
+        let mut game = GameState::new(false);
+        game.input.selected_unit = Some(settler(&mut game));
+        let mut commands = game.available_commands().to_vec();
+        for command in &mut commands {
+            if let AvailableCommand::UnitAction {
+                action_id, hotkey, ..
+            } = command
+            {
+                if action_id == "build_city" {
+                    *hotkey = Some(new_hotkey.to_string());
+                }
+            }
+        }
+        game.cached_commands = Some(Rc::new(commands));
+        game
+    }
+
+    #[test]
+    fn test_hotkey_triggers_the_action_without_panning() {
+        for (hotkey, key) in ["W", "A", "S", "D", "X"].into_iter().zip([
+            KeyCode::KeyW,
+            KeyCode::KeyA,
+            KeyCode::KeyS,
+            KeyCode::KeyD,
+            KeyCode::KeyX,
+        ]) {
+            let mut game = game_with_hotkey(hotkey);
+            game.press_key(key, SCREEN);
+            assert!(game.pending_found_city.is_some(), "{hotkey}");
+            assert!(game.input.keys_held.is_empty(), "{hotkey}");
+        }
+    }
+
+    #[test]
+    fn test_other_letters_and_arrow_keys_pan_without_an_action() {
+        for key in WASD.into_iter().chain(ARROWS) {
+            let mut game = game_with_hotkey("B");
+            game.press_key(key, SCREEN);
+            assert!(game.input.keys_held.contains(&key));
+            assert_eq!(game.pending_found_city, None);
+            game.release_key(key);
+            assert!(game.input.keys_held.is_empty());
+        }
+    }
+
+    #[test]
+    fn test_hotkey_letter_pans_when_no_unit_is_selected() {
+        let mut game = game_with_hotkey("D");
+        game.input.selected_unit = None;
+        game.press_key(KeyCode::KeyD, SCREEN);
+        assert!(game.input.keys_held.contains(&KeyCode::KeyD));
+    }
+
+    #[test]
+    fn test_keyboard_goes_only_to_the_console_or_dialog_that_is_open() {
+        let mut with_console = game_with_hotkey("D");
+        with_console.press_key(KeyCode::Backquote, SCREEN);
+
+        let mut with_dialog = GameState::new(false);
+        found_first_city(&mut with_dialog);
+        with_dialog.select_next_unit();
+        with_dialog.open_tech_popup();
+
+        for mut game in [with_console, with_dialog] {
+            assert!(game.modal_open());
+            let selected = game.input.selected_unit;
+            let version = game.state_version;
+            let fortify_and_goto = [KeyCode::KeyF, KeyCode::KeyG];
+            for key in WASD.into_iter().chain(ARROWS).chain(fortify_and_goto) {
+                game.press_key(key, SCREEN);
+            }
+            assert!(game.input.keys_held.is_empty());
+            assert!(!game.input.goto_mode);
+            assert_eq!(game.pending_found_city, None);
+            assert_eq!(game.input.selected_unit, selected);
+            assert_eq!(game.state_version, version);
+        }
+    }
+
+    #[test]
+    fn test_held_pan_key_stops_while_the_console_is_open() {
+        let mut game = GameState::new(false);
+        game.press_key(KeyCode::ArrowRight, SCREEN);
+        game.press_key(KeyCode::Backquote, SCREEN);
+        let before = game.camera.center_x;
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        game.update();
+        assert_eq!(game.camera.center_x, before);
+
+        game.press_key(KeyCode::Escape, SCREEN);
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        game.update();
+        assert!(game.camera.center_x > before);
     }
 
     #[test]

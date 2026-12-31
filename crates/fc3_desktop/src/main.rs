@@ -315,15 +315,10 @@ impl ApplicationHandler for DesktopApp {
             }
             WindowEvent::KeyboardInput { event, .. } => {
                 if let PhysicalKey::Code(key) = event.physical_key {
-                    // Track held keys for the camera pan. Presses count only in the
-                    // overworld, releases always, so that keys don't stick.
                     if !event.state.is_pressed() {
-                        game.input.keys_held.remove(&key);
-                    } else if matches!(game.active_screen, UIScreen::Overworld) {
-                        game.input.keys_held.insert(key);
-                    }
-                    if event.state.is_pressed() && !event.repeat {
-                        game.handle_key(key, screen);
+                        game.release_key(key);
+                    } else if !event.repeat {
+                        game.press_key(key, screen);
                     }
                     // Forward typed text to debug terminal
                     if event.state.is_pressed() {
