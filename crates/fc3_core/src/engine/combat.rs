@@ -111,6 +111,11 @@ impl Engine {
             let ctx = lua.create_table()?;
             ctx.set("attacker_id", unit_id_to_lua(attacker_id))?;
             ctx.set("defender_id", unit_id_to_lua(defender_id))?;
+            // Where each stands, for what lies between them
+            ctx.set("attacker_x", attacker_pos.x)?;
+            ctx.set("attacker_y", attacker_pos.y)?;
+            ctx.set("defender_x", defender_pos.x)?;
+            ctx.set("defender_y", defender_pos.y)?;
             ctx.set("attacker_strength", attacker_attack)?;
             ctx.set("defender_strength", defender_defense)?;
             ctx.set("attacker_hp", attacker_hp)?;

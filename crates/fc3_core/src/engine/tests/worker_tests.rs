@@ -611,3 +611,72 @@ fn test_city_yields_follow_its_buildings_and_the_rules_of_the_day() {
     let next_turn = own_city(&engine, city_id);
     assert!(next_turn.food_per_turn >= before.food_per_turn.map(|food| food + 3));
 }
+
+// ── Rivers ──────────────────────────────────────────────────────────────────────
+
+#[test]
+fn test_tile_beside_a_river_yields_more_commerce() {
+    let (mut engine, city_id) = engine_with_city();
+    let field = own_city(&engine, city_id).worked_tiles.unwrap()[1];
+    let before = engine.calculate_tile_yield(field.x, field.y);
+    let commerce_before = own_city(&engine, city_id).commerce_per_turn.unwrap();
+
+    // A river along one edge of the field: the field and the tile across the edge
+    // gain, and no other
+    run_lua(
+        &engine,
+        &format!(
+            "Tile.setRiver({}, {}, 'north_east', true)",
+            field.x, field.y
+        ),
+    );
+    let after = engine.calculate_tile_yield(field.x, field.y);
+    assert_eq!(after, (before.0, before.1, before.2 + 1));
+    let across = engine.calculate_tile_yield(field.x, field.y - 1);
+    let beyond = engine.calculate_tile_yield(field.x, field.y - 2);
+    assert_eq!(across.2, beyond.2 + 1);
+
+    // The city that works the field has the commerce from its owner's next command
+    let unit = spawn_warrior(&engine, PlayerId(0), TileCoord { x: 1, y: 1 });
+    let fortify = Command::FortifyUnit { unit_id: unit };
+    assert!(engine.submit_command(PlayerId(0), fortify).is_ok());
+    let commerce_after = own_city(&engine, city_id).commerce_per_turn.unwrap();
+    assert_eq!(commerce_after, commerce_before + 1);
+
+    // A second river along the same tile adds nothing more
+    run_lua(
+        &engine,
+        &format!(
+            "Tile.setRiver({}, {}, 'south_west', true)",
+            field.x, field.y
+        ),
+    );
+    assert_eq!(engine.calculate_tile_yield(field.x, field.y), after);
+}
+
+#[test]
+fn test_what_a_river_is_worth_is_the_rules_to_say() {
+    let (engine, city_id) = engine_with_city();
+    let field = own_city(&engine, city_id).worked_tiles.unwrap()[1];
+    let before = engine.calculate_tile_yield(field.x, field.y);
+    run_lua(
+        &engine,
+        &format!(
+            "RIVER_COMMERCE = 3; Tile.setRiver({}, {}, 'north_west', true)",
+            field.x, field.y
+        ),
+    );
+    let after = engine.calculate_tile_yield(field.x, field.y);
+    assert_eq!(after.2, before.2 + 3);
+
+    // A mod's own rule sees the river and can make of it what it likes
+    run_lua(
+        &engine,
+        r#"register_hook("on_calculate_tile_yield", function(ctx)
+            if ctx.river then ctx.food = ctx.food + 2 end
+            return ctx
+        end, 900)"#,
+    );
+    let fed = engine.calculate_tile_yield(field.x, field.y);
+    assert_eq!(fed, (after.0 + 2, after.1, after.2));
+}

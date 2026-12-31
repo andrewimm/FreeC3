@@ -28,6 +28,69 @@ pub enum Vegetation {
     Jungle,
 }
 
+/// One of the four edges of a tile. On screen a tile is a diamond, and across each
+/// edge lies the neighbor one step along x or y; the four other neighbors touch the
+/// tile only at a corner.
+///
+/// Rivers run along edges. For each tile `TileStore::river_edges` holds the bits of
+/// the edges with a river, and an edge between two tiles is marked on both of them.
+#[repr(u8)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Edge {
+    NorthEast,
+    SouthEast,
+    SouthWest,
+    NorthWest,
+}
+
+impl Edge {
+    pub const ALL: [Edge; 4] = [
+        Edge::NorthEast,
+        Edge::SouthEast,
+        Edge::SouthWest,
+        Edge::NorthWest,
+    ];
+
+    /// The edge's bit in `TileStore::river_edges`.
+    pub fn bit(self) -> u8 {
+        1 << self as u8
+    }
+
+    /// The step in x and y to the tile across the edge.
+    pub fn step(self) -> (i32, i32) {
+        match self {
+            Edge::NorthEast => (0, -1),
+            Edge::SouthEast => (1, 0),
+            Edge::SouthWest => (0, 1),
+            Edge::NorthWest => (-1, 0),
+        }
+    }
+
+    /// The same edge as the tile across it has it.
+    pub fn opposite(self) -> Edge {
+        match self {
+            Edge::NorthEast => Edge::SouthWest,
+            Edge::SouthEast => Edge::NorthWest,
+            Edge::SouthWest => Edge::NorthEast,
+            Edge::NorthWest => Edge::SouthEast,
+        }
+    }
+
+    /// The edge's name in the scripting API.
+    pub fn name(self) -> &'static str {
+        match self {
+            Edge::NorthEast => "north_east",
+            Edge::SouthEast => "south_east",
+            Edge::SouthWest => "south_west",
+            Edge::NorthWest => "north_west",
+        }
+    }
+
+    pub fn from_name(name: &str) -> Option<Edge> {
+        Edge::ALL.into_iter().find(|edge| edge.name() == name)
+    }
+}
+
 /// Per-player tile visibility level.
 #[repr(u8)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -49,6 +112,8 @@ pub struct TileStore {
     pub wrap_y: bool,
     pub terrain: Vec<Terrain>,
     pub vegetation: Vec<Vegetation>,
+    /// The edges of each tile that a river runs along, as the bits of `Edge::bit`.
+    /// Written through `set_river`, which keeps both sides of an edge in step.
     pub river_edges: Vec<u8>,
     pub resource: Vec<Option<ResourceId>>,
     pub improvement: Vec<Option<ImprovementId>>,
@@ -135,6 +200,27 @@ impl TileStore {
         })
     }
 
+    /// Whether a river runs along an edge of a tile.
+    pub fn has_river(&self, x: u32, y: u32, edge: Edge) -> bool {
+        self.river_edges[self.idx(x, y)] & edge.bit() != 0
+    }
+
+    /// Put a river along an edge of a tile, or take it away, for the tile across the
+    /// edge as well. Returns that tile, if the map has one there.
+    pub fn set_river(&mut self, x: u32, y: u32, edge: Edge, river: bool) -> Option<TileCoord> {
+        let mark = |edges: &mut u8, edge: Edge| match river {
+            true => *edges |= edge.bit(),
+            false => *edges &= !edge.bit(),
+        };
+        let here = self.idx(x, y);
+        mark(&mut self.river_edges[here], edge);
+        let (dx, dy) = edge.step();
+        let across = self.offset(x, y, dx, dy)?;
+        let there = self.idx(across.x, across.y);
+        mark(&mut self.river_edges[there], edge.opposite());
+        Some(across)
+    }
+
     /// Returns the valid neighboring tile coordinates (8-directional adjacency).
     pub fn neighbors(&self, x: u32, y: u32) -> Vec<TileCoord> {
         let mut result = Vec::with_capacity(8);
@@ -195,6 +281,53 @@ impl TileStore {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_river_is_marked_on_both_sides_of_its_edge() {
+        let mut store = TileStore::new(10, 10, false, false, Terrain::Grassland, 2);
+        let across = store.set_river(4, 4, Edge::SouthEast, true);
+        assert_eq!(across, Some(TileCoord { x: 5, y: 4 }));
+        assert!(store.has_river(4, 4, Edge::SouthEast));
+        assert!(store.has_river(5, 4, Edge::NorthWest));
+        // And on no other edge of either
+        assert_eq!(store.river_edges[store.idx(4, 4)], Edge::SouthEast.bit());
+        assert_eq!(store.river_edges[store.idx(5, 4)], Edge::NorthWest.bit());
+
+        // A second river leaves the first alone, and so does taking it away
+        store.set_river(5, 4, Edge::NorthEast, true);
+        assert!(store.has_river(5, 3, Edge::SouthWest));
+        store.set_river(5, 3, Edge::SouthWest, false);
+        assert!(!store.has_river(5, 4, Edge::NorthEast));
+        assert!(store.has_river(5, 4, Edge::NorthWest));
+        assert!(store.has_river(4, 4, Edge::SouthEast));
+    }
+
+    #[test]
+    fn test_river_at_the_rim_of_the_map_has_one_side_unless_the_map_wraps() {
+        let mut flat = TileStore::new(10, 10, false, false, Terrain::Grassland, 2);
+        assert_eq!(flat.set_river(0, 3, Edge::NorthWest, true), None);
+        assert!(flat.has_river(0, 3, Edge::NorthWest));
+        assert!(flat.river_edges.iter().filter(|&&edges| edges != 0).count() == 1);
+
+        let mut round = TileStore::new(10, 10, true, false, Terrain::Grassland, 2);
+        let across = round.set_river(0, 3, Edge::NorthWest, true);
+        assert_eq!(across, Some(TileCoord { x: 9, y: 3 }));
+        assert!(round.has_river(9, 3, Edge::SouthEast));
+    }
+
+    #[test]
+    fn test_each_edge_leads_to_the_tile_that_has_it_as_the_opposite_edge() {
+        for edge in Edge::ALL {
+            let (dx, dy) = edge.step();
+            let (back_x, back_y) = edge.opposite().step();
+            assert_eq!((dx + back_x, dy + back_y), (0, 0));
+            assert_eq!(edge.opposite().opposite(), edge);
+            assert_eq!(Edge::from_name(edge.name()), Some(edge));
+        }
+        let bits: u8 = Edge::ALL.iter().map(|edge| edge.bit()).sum();
+        assert_eq!(bits, 0b1111);
+        assert_eq!(Edge::from_name("north"), None);
+    }
 
     #[test]
     fn test_idx_and_coords_are_inverses() {

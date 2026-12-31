@@ -20,6 +20,9 @@ VEGETATION_YIELDS = {
 
 local NO_YIELDS = {food = 0, shields = 0, commerce = 0}
 
+-- What a tile gains from a river running along it
+RIVER_COMMERCE = 1
+
 -- The tile a city stands on is worked without a citizen, and gives the city at
 -- least this much whatever the land is
 CITY_CENTER_MINIMUM = {food = 2, shields = 1, commerce = 1}
@@ -35,6 +38,10 @@ register_hook("on_calculate_tile_yield", function(ctx)
     -- Road bonus: +1 commerce
     if ctx.road_level and ctx.road_level > 0 then
         ctx.commerce = ctx.commerce + 1
+    end
+
+    if ctx.river then
+        ctx.commerce = ctx.commerce + RIVER_COMMERCE
     end
 
     -- Improvement bonuses

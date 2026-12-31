@@ -13,8 +13,13 @@ end
 register_hook("on_pre_combat", function(ctx)
     local vegetation = ctx.defender_vegetation or "none"
 
-    -- In quarters: hills give 50%, forest and jungle 25%, and they add up
+    -- In quarters: hills give 50%, forest and jungle 25%, a river the attacker
+    -- has to cross 25%, and they add up
     local quarters = 0
+    if ctx.attacker_x and ctx.defender_x
+        and river_between(ctx.attacker_x, ctx.attacker_y, ctx.defender_x, ctx.defender_y) then
+        quarters = quarters + 1
+    end
     if ctx.defender_terrain == "hill" then
         quarters = quarters + 2
     end

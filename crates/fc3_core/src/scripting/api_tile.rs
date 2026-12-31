@@ -2,7 +2,7 @@ use mlua::{Lua, Result as LuaResult, Table, Value};
 
 use crate::engine::{terrain_to_str, vegetation_to_str};
 use crate::scripting::api_engine::{assign, shared_world};
-use crate::tile::{Terrain, Vegetation};
+use crate::tile::{Edge, Terrain, Vegetation};
 use crate::types::{ImprovementId, PlayerId, TileCoord};
 
 fn str_to_terrain(s: &str) -> Option<Terrain> {
@@ -141,6 +141,53 @@ pub fn register(lua: &Lua) -> LuaResult<()> {
         })?,
     )?;
 
+    // Tile.rivers(x, y) -> array of {edge, x, y}: the edges of the tile that a river
+    // runs along, each with the tile across it (no x and y at the rim of the map)
+    tile_table.set(
+        "rivers",
+        lua.create_function(|lua, (x, y): (u32, u32)| {
+            let world = shared_world(lua)?;
+            let world = world.borrow();
+
+            let result = lua.create_table()?;
+            if !world.tiles.in_bounds(x, y) {
+                return Ok(result);
+            }
+            let rivers = Edge::ALL
+                .into_iter()
+                .filter(|&edge| world.tiles.has_river(x, y, edge));
+            for edge in rivers {
+                let (dx, dy) = edge.step();
+                let river = match world.tiles.offset(x, y, dx, dy) {
+                    Some(across) => coord_table(lua, across)?,
+                    None => lua.create_table()?,
+                };
+                river.set("edge", edge.name())?;
+                result.push(river)?;
+            }
+            Ok(result)
+        })?,
+    )?;
+
+    // Tile.setRiver(x, y, edge, river) -> bool: put a river along an edge of the
+    // tile ("north_east", "south_east", "south_west" or "north_west"), or take it
+    // away. The tile across the edge has the same river.
+    tile_table.set(
+        "setRiver",
+        lua.create_function(|lua, (x, y, edge, river): (u32, u32, String, bool)| {
+            let world = shared_world(lua)?;
+            let mut world = world.borrow_mut();
+
+            let Some(edge) = Edge::from_name(&edge).filter(|_| world.tiles.in_bounds(x, y)) else {
+                return Ok(false);
+            };
+            let across = world.tiles.set_river(x, y, edge, river);
+            world.changed_tiles.push(TileCoord { x, y });
+            world.changed_tiles.extend(across);
+            Ok(true)
+        })?,
+    )?;
+
     lua.globals().set("Tile", tile_table)?;
     Ok(())
 }
@@ -225,6 +272,58 @@ mod tests {
             .eval()
             .unwrap();
         assert_eq!(val, 3);
+    }
+
+    #[test]
+    fn test_tile_set_river_is_seen_from_both_sides() {
+        let engine = setup();
+        let seen: String = engine
+            .lua
+            .load(
+                r#"
+                assert(Tile.setRiver(5, 5, "south_east", true))
+                assert(Tile.setRiver(5, 5, "north_east", true))
+                local seen = {}
+                for _, river in ipairs(Tile.rivers(5, 5)) do
+                    seen[#seen + 1] = river.edge .. " " .. river.x .. "," .. river.y
+                end
+                for _, river in ipairs(Tile.rivers(6, 5)) do
+                    seen[#seen + 1] = river.edge .. " " .. river.x .. "," .. river.y
+                end
+                return table.concat(seen, "; ")
+                "#,
+            )
+            .eval()
+            .unwrap();
+        assert_eq!(seen, "north_east 5,4; south_east 6,5; north_west 5,5");
+
+        let world = engine
+            .lua
+            .app_data_ref::<Rc<RefCell<World>>>()
+            .unwrap()
+            .clone();
+        let changed = world.borrow().changed_tiles.clone();
+        assert!(changed.contains(&TileCoord { x: 5, y: 5 }));
+        assert!(changed.contains(&TileCoord { x: 6, y: 5 }));
+        assert!(changed.contains(&TileCoord { x: 5, y: 4 }));
+    }
+
+    #[test]
+    fn test_tile_rivers_at_the_rim_and_off_the_map() {
+        let engine = setup();
+        let (rivers, across, none, bad): (i64, bool, i64, bool) = engine
+            .lua
+            .load(
+                r#"
+                Tile.setRiver(0, 0, "north_west", true)
+                local rivers = Tile.rivers(0, 0)
+                return #rivers, rivers[1].x ~= nil, #Tile.rivers(50, 50),
+                    Tile.setRiver(0, 0, "north", true)
+                "#,
+            )
+            .eval()
+            .unwrap();
+        assert_eq!((rivers, across, none, bad), (1, false, 0, false));
     }
 
     #[test]

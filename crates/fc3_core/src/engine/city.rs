@@ -72,7 +72,7 @@ impl Engine {
     /// Calculates the yield (food, shields, commerce) for a tile by firing the Lua hook.
     /// The hook is told when a city stands on the tile.
     pub fn calculate_tile_yield(&self, x: u32, y: u32) -> (i32, i32, i32) {
-        let (terrain, vegetation, road_level, improvement, city) = {
+        let (terrain, vegetation, road_level, improvement, river, city) = {
             let world = self.world.borrow();
             let tile_idx = world.tiles.idx(x, y);
             let here = TileCoord { x, y };
@@ -83,6 +83,7 @@ impl Engine {
                 world.tiles.vegetation[tile_idx],
                 world.tiles.road_level[tile_idx],
                 world.tiles.improvement[tile_idx],
+                world.tiles.river_edges[tile_idx] != 0,
                 city.map(|(city_id, _)| city_id),
             )
         };
@@ -95,6 +96,8 @@ impl Engine {
             ctx.set("vegetation", super::vegetation_to_str(vegetation))?;
             ctx.set("road_level", road_level)?;
             ctx.set("improvement", improvement.map(|id| id.0))?;
+            // Whether a river runs along the tile
+            ctx.set("river", river)?;
             // The city that stands on the tile, for what the rules give a city's center
             ctx.set("city_id", city.map(city_id_to_lua))?;
             ctx.set("food", 0)?;

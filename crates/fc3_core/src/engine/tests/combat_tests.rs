@@ -937,3 +937,77 @@ fn test_defense_bonuses_keep_strengths_whole_and_exact() {
     assert_eq!((attacker, defender), (32, 105));
     assert_eq!(kind, "integer");
 }
+
+// ── Rivers ──────────────────────────────────────────────────────────────────────
+
+/// The strengths a fight between two warriors is resolved with, attacker's and
+/// defender's, after `prepare` has changed the land.
+fn strengths_in_a_fight(from: (u32, u32), to: (u32, u32), prepare: &str) -> (i64, i64) {
+    let mut engine = Engine::new_game(&test_config()).unwrap();
+    let grassland = crate::tile::Terrain::Grassland;
+    engine.world.borrow_mut().tiles.terrain.fill(grassland);
+    let lua = &engine.scripts.lua;
+    lua.load(prepare).exec().unwrap();
+    lua.load(
+        r#"register_hook("on_pre_combat", function(ctx)
+            ATTACKER, DEFENDER = ctx.attacker_strength, ctx.defender_strength
+            return ctx
+        end, 49)"#,
+    )
+    .exec()
+    .unwrap();
+    let attacker = spawn_warrior(
+        &engine,
+        PlayerId(0),
+        TileCoord {
+            x: from.0,
+            y: from.1,
+        },
+    );
+    let defender = spawn_warrior(&engine, PlayerId(1), TileCoord { x: to.0, y: to.1 });
+    let attack = Command::AttackUnit { attacker, defender };
+    assert!(engine.submit_command(PlayerId(0), attack).is_ok());
+    let globals = engine.scripts.lua.globals();
+    (
+        globals.get("ATTACKER").unwrap(),
+        globals.get("DEFENDER").unwrap(),
+    )
+}
+
+/// Whether two pairs of strengths are in the same ratio.
+fn same_odds(a: (i64, i64), b: (i64, i64)) -> bool {
+    a.0 * b.1 == a.1 * b.0
+}
+
+#[test]
+fn test_defender_across_a_river_is_a_quarter_stronger() {
+    let plain = strengths_in_a_fight((5, 5), (6, 5), "");
+    assert!(same_odds(plain, (1, 1)), "{plain:?}");
+
+    let river = "Tile.setRiver(5, 5, 'south_east', true)";
+    let across = strengths_in_a_fight((5, 5), (6, 5), river);
+    assert!(same_odds(across, (4, 5)), "{across:?}");
+    // From either bank
+    let back = strengths_in_a_fight((6, 5), (5, 5), river);
+    assert!(same_odds(back, (4, 5)), "{back:?}");
+}
+
+#[test]
+fn test_river_that_is_not_between_the_two_gives_the_defender_nothing() {
+    let river = "Tile.setRiver(5, 5, 'south_east', true)";
+    // Along the river, on the attacker's bank
+    let along = strengths_in_a_fight((5, 5), (5, 6), river);
+    assert!(same_odds(along, (1, 1)), "{along:?}");
+    // Past the end of it, to a tile that touches the attacker's only at a corner
+    let corner = strengths_in_a_fight((5, 5), (6, 6), river);
+    assert!(same_odds(corner, (1, 1)), "{corner:?}");
+}
+
+#[test]
+fn test_river_adds_to_what_the_defenders_land_gives() {
+    let hill_and_river = "Tile.set(6, 5, 'terrain', 'hill'); \
+                          Tile.setRiver(6, 5, 'north_west', true)";
+    let odds = strengths_in_a_fight((5, 5), (6, 5), hill_and_river);
+    // Half for the hill and a quarter for the river
+    assert!(same_odds(odds, (4, 7)), "{odds:?}");
+}
