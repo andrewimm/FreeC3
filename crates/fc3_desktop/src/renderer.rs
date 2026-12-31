@@ -227,7 +227,7 @@ impl Renderer {
         };
         surface.configure(&device, &config);
 
-        // Camera uniform buffer and bind group
+        // Placeholder until the first frame sets the real cameras
         let camera_uniform = CameraUniform {
             center: [0.0, 0.0],
             zoom: 20.0,
@@ -237,50 +237,38 @@ impl Renderer {
             map_height: 0.0,
             wrap_y: 0.0,
         };
-        let camera_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("camera_buffer"),
-            contents: bytemuck::cast_slice(&[camera_uniform]),
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+        let camera_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            entries: &[wgpu::BindGroupLayoutEntry {
+                binding: 0,
+                visibility: wgpu::ShaderStages::VERTEX | wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Uniform,
+                    has_dynamic_offset: false,
+                    min_binding_size: None,
+                },
+                count: None,
+            }],
+            label: Some("camera_bind_group_layout"),
         });
-
-        let camera_bind_group_layout =
-            device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-                entries: &[wgpu::BindGroupLayoutEntry {
-                    binding: 0,
-                    visibility: wgpu::ShaderStages::VERTEX | wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Buffer {
-                        ty: wgpu::BufferBindingType::Uniform,
-                        has_dynamic_offset: false,
-                        min_binding_size: None,
-                    },
-                    count: None,
-                }],
-                label: Some("camera_bind_group_layout"),
+        // The minimap draws the same map through a camera of its own
+        let create_camera = |label: &str| {
+            let buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some(label),
+                contents: bytemuck::bytes_of(&camera_uniform),
+                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             });
-
-        let camera_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            layout: &camera_bind_group_layout,
-            entries: &[wgpu::BindGroupEntry {
-                binding: 0,
-                resource: camera_buffer.as_entire_binding(),
-            }],
-            label: Some("camera_bind_group"),
-        });
-
-        // Minimap camera
-        let minimap_camera_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("minimap_camera_buffer"),
-            contents: bytemuck::cast_slice(&[camera_uniform]),
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-        });
-        let minimap_camera_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            layout: &camera_bind_group_layout,
-            entries: &[wgpu::BindGroupEntry {
-                binding: 0,
-                resource: minimap_camera_buffer.as_entire_binding(),
-            }],
-            label: Some("minimap_camera_bind_group"),
-        });
+            let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                layout: &camera_layout,
+                entries: &[wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: buffer.as_entire_binding(),
+                }],
+                label: Some(label),
+            });
+            (buffer, bind_group)
+        };
+        let (camera_buffer, camera_bind_group) = create_camera("camera");
+        let (minimap_camera_buffer, minimap_camera_bind_group) = create_camera("minimap_camera");
 
         // Terrain texture atlas
         let terrain_atlas = match resource_dir {
@@ -300,65 +288,6 @@ impl Renderer {
             None => UnitAtlasSet::fallback(&device, &queue),
         };
 
-        // Create pipelines — map surface pipelines use two bind group layouts (camera + atlas)
-        let (terrain_pipeline, fog_pipeline) = Self::create_junction_pipelines(
-            &device,
-            &camera_bind_group_layout,
-            &terrain_atlas.bind_group_layout,
-            surface_format,
-        );
-        let sprite_pipeline = Self::create_textured_pipeline(
-            &device,
-            &camera_bind_group_layout,
-            &terrain_atlas.bind_group_layout,
-            surface_format,
-            "map_sprite",
-            include_str!("shaders/map_sprite.wgsl"),
-            SpriteInstance::desc(),
-        );
-        let tile_pipeline =
-            Self::create_tile_pipeline(&device, &camera_bind_group_layout, surface_format);
-        let unit_pipeline = Self::create_textured_pipeline(
-            &device,
-            &camera_bind_group_layout,
-            &unit_atlas.bind_group_layout,
-            surface_format,
-            "unit",
-            include_str!("shaders/unit.wgsl"),
-            UnitInstance::desc(),
-        );
-        let city_pipeline = Self::create_textured_pipeline(
-            &device,
-            &camera_bind_group_layout,
-            &city_atlas.bind_group_layout,
-            surface_format,
-            "city",
-            include_str!("shaders/city.wgsl"),
-            CityInstance::desc(),
-        );
-
-        let path_line_pipeline = Self::create_pipeline(
-            &device,
-            &camera_bind_group_layout,
-            surface_format,
-            "path_line",
-            include_str!("shaders/path_line.wgsl"),
-            PathLineInstance::desc(),
-            true,
-        );
-
-        let selection_circle_pipeline = Self::create_pipeline(
-            &device,
-            &camera_bind_group_layout,
-            surface_format,
-            "selection_circle",
-            include_str!("shaders/selection_circle.wgsl"),
-            SelectionCircleInstance::desc(),
-            true,
-        );
-
-        let ui_rect_pipeline = Self::create_ui_rect_pipeline(&device, surface_format);
-
         // UI texture atlas: stack NormButtons / RollOverButtons / HighlightedButtons
         let (ui_atlas, ui_atlas_layer_height) = match resource_dir {
             Some(dir) => {
@@ -374,10 +303,111 @@ impl Renderer {
             }
             None => (UIAtlas::fallback(&device, &queue), 1),
         };
-        let ui_textured_rect_pipeline = Self::create_ui_textured_rect_pipeline(
-            &device,
-            &ui_atlas.bind_group_layout,
-            surface_format,
+
+        // Pipelines. World-space ones take the camera as group 0 and, when textured, an
+        // atlas as group 1; the screen-space UI ones take no camera.
+        let shader = |name: &str, source: &str| {
+            device.create_shader_module(wgpu::ShaderModuleDescriptor {
+                label: Some(name),
+                source: wgpu::ShaderSource::Wgsl(source.into()),
+            })
+        };
+        let pipeline = |name: &str,
+                        shader: &wgpu::ShaderModule,
+                        bind_group_layouts: &[&wgpu::BindGroupLayout],
+                        instances: wgpu::VertexBufferLayout<'static>| {
+            create_pipeline(
+                &device,
+                surface_format,
+                name,
+                shader,
+                bind_group_layouts,
+                instances,
+                ("fs_main", Some(wgpu::BlendState::ALPHA_BLENDING)),
+            )
+        };
+        // Base terrain and fog of war share a vertex stage and instance buffer. Fog
+        // multiplies what is already drawn: result = fog.rgb * dst.rgb
+        let junction_shader = shader("terrain", include_str!("shaders/terrain.wgsl"));
+        let multiply = wgpu::BlendState {
+            color: wgpu::BlendComponent {
+                src_factor: wgpu::BlendFactor::Dst,
+                dst_factor: wgpu::BlendFactor::Zero,
+                operation: wgpu::BlendOperation::Add,
+            },
+            alpha: wgpu::BlendComponent {
+                src_factor: wgpu::BlendFactor::Zero,
+                dst_factor: wgpu::BlendFactor::One,
+                operation: wgpu::BlendOperation::Add,
+            },
+        };
+        let junction_pipeline = |name: &str, fragment| {
+            create_pipeline(
+                &device,
+                surface_format,
+                name,
+                &junction_shader,
+                &[&camera_layout, &terrain_atlas.bind_group_layout],
+                JunctionInstance::desc(),
+                fragment,
+            )
+        };
+        let terrain_pipeline = junction_pipeline("terrain", ("fs_terrain", None));
+        let fog_pipeline = junction_pipeline("fog", ("fs_fog", Some(multiply)));
+
+        let sprite_pipeline = pipeline(
+            "map_sprite",
+            &shader("map_sprite", include_str!("shaders/map_sprite.wgsl")),
+            &[&camera_layout, &terrain_atlas.bind_group_layout],
+            SpriteInstance::desc(),
+        );
+        let tile_pipeline = pipeline(
+            "tile",
+            &shader("tile", include_str!("shaders/tile.wgsl")),
+            &[&camera_layout],
+            TileInstance::desc(),
+        );
+        let unit_pipeline = pipeline(
+            "unit",
+            &shader("unit", include_str!("shaders/unit.wgsl")),
+            &[&camera_layout, &unit_atlas.bind_group_layout],
+            UnitInstance::desc(),
+        );
+        let city_pipeline = pipeline(
+            "city",
+            &shader("city", include_str!("shaders/city.wgsl")),
+            &[&camera_layout, &city_atlas.bind_group_layout],
+            CityInstance::desc(),
+        );
+        let path_line_pipeline = pipeline(
+            "path_line",
+            &shader("path_line", include_str!("shaders/path_line.wgsl")),
+            &[&camera_layout],
+            PathLineInstance::desc(),
+        );
+        let selection_circle_pipeline = pipeline(
+            "selection_circle",
+            &shader(
+                "selection_circle",
+                include_str!("shaders/selection_circle.wgsl"),
+            ),
+            &[&camera_layout],
+            SelectionCircleInstance::desc(),
+        );
+        let ui_rect_pipeline = pipeline(
+            "ui_rect",
+            &shader("ui_rect", include_str!("shaders/ui_rect.wgsl")),
+            &[],
+            UIRectInstance::desc(),
+        );
+        let ui_textured_rect_pipeline = pipeline(
+            "ui_textured_rect",
+            &shader(
+                "ui_textured_rect",
+                include_str!("shaders/ui_textured_rect.wgsl"),
+            ),
+            &[&ui_atlas.bind_group_layout],
+            UITexturedRectInstance::desc(),
         );
 
         // Load box left/right chrome atlases (color + alpha PCX pairs)
@@ -533,230 +563,6 @@ impl Renderer {
         }
     }
 
-    /// Create the tile pipeline with camera (group 0) and terrain atlas (group 1) layouts.
-    fn create_tile_pipeline(
-        device: &wgpu::Device,
-        camera_layout: &wgpu::BindGroupLayout,
-        format: wgpu::TextureFormat,
-    ) -> wgpu::RenderPipeline {
-        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("tile"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("shaders/tile.wgsl").into()),
-        });
-
-        let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("tile"),
-            bind_group_layouts: &[camera_layout],
-            ..Default::default()
-        });
-
-        device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("tile"),
-            layout: Some(&layout),
-            vertex: wgpu::VertexState {
-                module: &shader,
-                entry_point: Some("vs_main"),
-                buffers: &[TileInstance::desc()],
-                compilation_options: Default::default(),
-            },
-            fragment: Some(wgpu::FragmentState {
-                module: &shader,
-                entry_point: Some("fs_main"),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format,
-                    blend: Some(wgpu::BlendState::ALPHA_BLENDING),
-                    write_mask: wgpu::ColorWrites::ALL,
-                })],
-                compilation_options: Default::default(),
-            }),
-            primitive: wgpu::PrimitiveState {
-                topology: wgpu::PrimitiveTopology::TriangleList,
-                ..Default::default()
-            },
-            depth_stencil: None,
-            multisample: wgpu::MultisampleState::default(),
-            multiview_mask: None,
-            cache: None,
-        })
-    }
-
-    /// Create the two junction-sprite pipelines, which share a vertex stage and
-    /// instance buffer: opaque base terrain, and multiply-blended fog of war.
-    fn create_junction_pipelines(
-        device: &wgpu::Device,
-        camera_layout: &wgpu::BindGroupLayout,
-        atlas_layout: &wgpu::BindGroupLayout,
-        format: wgpu::TextureFormat,
-    ) -> (wgpu::RenderPipeline, wgpu::RenderPipeline) {
-        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("terrain"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("shaders/terrain.wgsl").into()),
-        });
-
-        let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("terrain"),
-            bind_group_layouts: &[camera_layout, atlas_layout],
-            ..Default::default()
-        });
-
-        let create = |label: &str, entry_point: &str, blend: Option<wgpu::BlendState>| {
-            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                label: Some(label),
-                layout: Some(&layout),
-                vertex: wgpu::VertexState {
-                    module: &shader,
-                    entry_point: Some("vs_main"),
-                    buffers: &[JunctionInstance::desc()],
-                    compilation_options: Default::default(),
-                },
-                fragment: Some(wgpu::FragmentState {
-                    module: &shader,
-                    entry_point: Some(entry_point),
-                    targets: &[Some(wgpu::ColorTargetState {
-                        format,
-                        blend,
-                        write_mask: wgpu::ColorWrites::ALL,
-                    })],
-                    compilation_options: Default::default(),
-                }),
-                primitive: wgpu::PrimitiveState {
-                    topology: wgpu::PrimitiveTopology::TriangleList,
-                    ..Default::default()
-                },
-                depth_stencil: None,
-                multisample: wgpu::MultisampleState::default(),
-                multiview_mask: None,
-                cache: None,
-            })
-        };
-
-        // Fog multiplies what is already drawn: result = fog.rgb * dst.rgb
-        let multiply = wgpu::BlendState {
-            color: wgpu::BlendComponent {
-                src_factor: wgpu::BlendFactor::Dst,
-                dst_factor: wgpu::BlendFactor::Zero,
-                operation: wgpu::BlendOperation::Add,
-            },
-            alpha: wgpu::BlendComponent {
-                src_factor: wgpu::BlendFactor::Zero,
-                dst_factor: wgpu::BlendFactor::One,
-                operation: wgpu::BlendOperation::Add,
-            },
-        };
-
-        (
-            create("terrain", "fs_terrain", None),
-            create("fog", "fs_fog", Some(multiply)),
-        )
-    }
-
-    /// Create a pipeline with camera (group 0) and texture atlas (group 1), with alpha blending.
-    fn create_textured_pipeline(
-        device: &wgpu::Device,
-        camera_layout: &wgpu::BindGroupLayout,
-        atlas_layout: &wgpu::BindGroupLayout,
-        format: wgpu::TextureFormat,
-        name: &str,
-        wgsl_source: &str,
-        instance_layout: wgpu::VertexBufferLayout<'static>,
-    ) -> wgpu::RenderPipeline {
-        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some(name),
-            source: wgpu::ShaderSource::Wgsl(wgsl_source.into()),
-        });
-
-        let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some(name),
-            bind_group_layouts: &[camera_layout, atlas_layout],
-            ..Default::default()
-        });
-
-        device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some(name),
-            layout: Some(&layout),
-            vertex: wgpu::VertexState {
-                module: &shader,
-                entry_point: Some("vs_main"),
-                buffers: &[instance_layout],
-                compilation_options: Default::default(),
-            },
-            fragment: Some(wgpu::FragmentState {
-                module: &shader,
-                entry_point: Some("fs_main"),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format,
-                    blend: Some(wgpu::BlendState::ALPHA_BLENDING),
-                    write_mask: wgpu::ColorWrites::ALL,
-                })],
-                compilation_options: Default::default(),
-            }),
-            primitive: wgpu::PrimitiveState {
-                topology: wgpu::PrimitiveTopology::TriangleList,
-                ..Default::default()
-            },
-            depth_stencil: None,
-            multisample: wgpu::MultisampleState::default(),
-            multiview_mask: None,
-            cache: None,
-        })
-    }
-
-    fn create_pipeline(
-        device: &wgpu::Device,
-        camera_layout: &wgpu::BindGroupLayout,
-        format: wgpu::TextureFormat,
-        name: &str,
-        wgsl_source: &str,
-        instance_layout: wgpu::VertexBufferLayout<'static>,
-        alpha_blend: bool,
-    ) -> wgpu::RenderPipeline {
-        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some(name),
-            source: wgpu::ShaderSource::Wgsl(wgsl_source.into()),
-        });
-
-        let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some(name),
-            bind_group_layouts: &[camera_layout],
-            ..Default::default()
-        });
-
-        let blend = if alpha_blend {
-            Some(wgpu::BlendState::ALPHA_BLENDING)
-        } else {
-            None
-        };
-
-        device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some(name),
-            layout: Some(&layout),
-            vertex: wgpu::VertexState {
-                module: &shader,
-                entry_point: Some("vs_main"),
-                buffers: &[instance_layout],
-                compilation_options: Default::default(),
-            },
-            fragment: Some(wgpu::FragmentState {
-                module: &shader,
-                entry_point: Some("fs_main"),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format,
-                    blend,
-                    write_mask: wgpu::ColorWrites::ALL,
-                })],
-                compilation_options: Default::default(),
-            }),
-            primitive: wgpu::PrimitiveState {
-                topology: wgpu::PrimitiveTopology::TriangleList,
-                ..Default::default()
-            },
-            depth_stencil: None,
-            multisample: wgpu::MultisampleState::default(),
-            multiview_mask: None,
-            cache: None,
-        })
-    }
-
     pub fn resize(&mut self, new_size: winit::dpi::PhysicalSize<u32>) {
         if new_size.width > 0 && new_size.height > 0 {
             self.config.width = new_size.width;
@@ -770,31 +576,6 @@ impl Renderer {
     pub fn load_unit_art(&mut self, resource_dir: &Path, unit_art: &[(String, String)]) {
         self.unit_atlas =
             UnitAtlasSet::from_resource_dir(&self.device, &self.queue, resource_dir, unit_art);
-        // Recreate the unit pipeline with the new atlas layout
-        let camera_layout =
-            self.device
-                .create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-                    entries: &[wgpu::BindGroupLayoutEntry {
-                        binding: 0,
-                        visibility: wgpu::ShaderStages::VERTEX | wgpu::ShaderStages::FRAGMENT,
-                        ty: wgpu::BindingType::Buffer {
-                            ty: wgpu::BufferBindingType::Uniform,
-                            has_dynamic_offset: false,
-                            min_binding_size: None,
-                        },
-                        count: None,
-                    }],
-                    label: Some("camera_bind_group_layout"),
-                });
-        self.unit_pipeline = Self::create_textured_pipeline(
-            &self.device,
-            &camera_layout,
-            &self.unit_atlas.bind_group_layout,
-            self.config.format,
-            "unit",
-            include_str!("shaders/unit.wgsl"),
-            UnitInstance::desc(),
-        );
     }
 
     pub fn update_camera(&self, uniform: &CameraUniform) {
@@ -836,51 +617,6 @@ impl Renderer {
             0,
             bytemuck::cast_slice(&[*uniform]),
         );
-    }
-
-    fn create_ui_rect_pipeline(
-        device: &wgpu::Device,
-        format: wgpu::TextureFormat,
-    ) -> wgpu::RenderPipeline {
-        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("ui_rect"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("shaders/ui_rect.wgsl").into()),
-        });
-
-        let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("ui_rect_layout"),
-            bind_group_layouts: &[],
-            ..Default::default()
-        });
-
-        device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("ui_rect"),
-            layout: Some(&layout),
-            vertex: wgpu::VertexState {
-                module: &shader,
-                entry_point: Some("vs_main"),
-                buffers: &[UIRectInstance::desc()],
-                compilation_options: Default::default(),
-            },
-            fragment: Some(wgpu::FragmentState {
-                module: &shader,
-                entry_point: Some("fs_main"),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format,
-                    blend: Some(wgpu::BlendState::ALPHA_BLENDING),
-                    write_mask: wgpu::ColorWrites::ALL,
-                })],
-                compilation_options: Default::default(),
-            }),
-            primitive: wgpu::PrimitiveState {
-                topology: wgpu::PrimitiveTopology::TriangleList,
-                ..Default::default()
-            },
-            depth_stencil: None,
-            multisample: wgpu::MultisampleState::default(),
-            multiview_mask: None,
-            cache: None,
-        })
     }
 
     pub fn upload_ui_rects(&mut self, instances: &[UIRectInstance]) {
@@ -958,52 +694,6 @@ impl Renderer {
             "dialog_nine_slice_instances",
             instances,
         );
-    }
-
-    fn create_ui_textured_rect_pipeline(
-        device: &wgpu::Device,
-        atlas_layout: &wgpu::BindGroupLayout,
-        format: wgpu::TextureFormat,
-    ) -> wgpu::RenderPipeline {
-        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("ui_textured_rect"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("shaders/ui_textured_rect.wgsl").into()),
-        });
-
-        let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("ui_textured_rect_layout"),
-            bind_group_layouts: &[atlas_layout],
-            ..Default::default()
-        });
-
-        device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("ui_textured_rect"),
-            layout: Some(&layout),
-            vertex: wgpu::VertexState {
-                module: &shader,
-                entry_point: Some("vs_main"),
-                buffers: &[UITexturedRectInstance::desc()],
-                compilation_options: Default::default(),
-            },
-            fragment: Some(wgpu::FragmentState {
-                module: &shader,
-                entry_point: Some("fs_main"),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format,
-                    blend: Some(wgpu::BlendState::ALPHA_BLENDING),
-                    write_mask: wgpu::ColorWrites::ALL,
-                })],
-                compilation_options: Default::default(),
-            }),
-            primitive: wgpu::PrimitiveState {
-                topology: wgpu::PrimitiveTopology::TriangleList,
-                ..Default::default()
-            },
-            depth_stencil: None,
-            multisample: wgpu::MultisampleState::default(),
-            multiview_mask: None,
-            cache: None,
-        })
     }
 
     pub fn upload_path_lines(&mut self, instances: &[PathLineInstance]) {
@@ -1231,4 +921,52 @@ impl Renderer {
 
         Ok(())
     }
+}
+
+/// Create a pipeline that draws a quad per instance. `fragment` is the entry point of
+/// the fragment stage and how it blends.
+fn create_pipeline(
+    device: &wgpu::Device,
+    format: wgpu::TextureFormat,
+    name: &str,
+    shader: &wgpu::ShaderModule,
+    bind_group_layouts: &[&wgpu::BindGroupLayout],
+    instances: wgpu::VertexBufferLayout<'static>,
+    fragment: (&str, Option<wgpu::BlendState>),
+) -> wgpu::RenderPipeline {
+    let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        label: Some(name),
+        bind_group_layouts,
+        ..Default::default()
+    });
+    let (fragment_entry, blend) = fragment;
+
+    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some(name),
+        layout: Some(&layout),
+        vertex: wgpu::VertexState {
+            module: shader,
+            entry_point: Some("vs_main"),
+            buffers: &[instances],
+            compilation_options: Default::default(),
+        },
+        fragment: Some(wgpu::FragmentState {
+            module: shader,
+            entry_point: Some(fragment_entry),
+            targets: &[Some(wgpu::ColorTargetState {
+                format,
+                blend,
+                write_mask: wgpu::ColorWrites::ALL,
+            })],
+            compilation_options: Default::default(),
+        }),
+        primitive: wgpu::PrimitiveState {
+            topology: wgpu::PrimitiveTopology::TriangleList,
+            ..Default::default()
+        },
+        depth_stencil: None,
+        multisample: wgpu::MultisampleState::default(),
+        multiview_mask: None,
+        cache: None,
+    })
 }
