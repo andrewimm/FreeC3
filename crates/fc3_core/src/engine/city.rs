@@ -604,7 +604,7 @@ impl Engine {
             world
                 .unit_types
                 .iter()
-                .map(|ut| (ut.name.to_string(), ut.id, ut.cost))
+                .map(|ut| (ut.name.clone(), ut.id, ut.cost))
                 .collect()
         };
         let buildings: Vec<(String, String, i32)> = {
@@ -672,7 +672,7 @@ impl Engine {
             ProductionItem::Unit { unit_type_id } => {
                 let world = self.world.borrow();
                 match world.unit_types.get(*unit_type_id) {
-                    Some(ut) => (ut.name.to_string(), ut.cost),
+                    Some(ut) => (ut.name.clone(), ut.cost),
                     None => {
                         return CommandResult::err(GameError::Custom(
                             "unknown unit type".to_string(),

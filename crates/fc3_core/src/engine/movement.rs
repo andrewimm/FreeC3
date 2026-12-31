@@ -353,7 +353,7 @@ impl Engine {
             ctx.set("terrain", terrain_to_str(terrain))?;
             ctx.set("vegetation", vegetation_to_str(vegetation))?;
             ctx.set("road_level", road_level)?;
-            ctx.set("unit_category", &*category)?;
+            ctx.set("unit_category", category)?;
             ctx.set("cost", default_cost)?;
             ctx.set("blocked", false)?;
             let ctx = self.scripts.fire_hook("on_calculate_movement_cost", ctx)?;
@@ -595,7 +595,7 @@ impl Engine {
         let ask = || -> mlua::Result<bool> {
             let ctx = self.scripts.lua.create_table()?;
             ctx.set("unit_id", unit_id_to_lua(unit_id))?;
-            ctx.set("unit_category", &*category)?;
+            ctx.set("unit_category", category)?;
             ctx.set(answer, true)?;
             self.scripts.fire_hook(hook, ctx)?.get(answer)
         };

@@ -12,7 +12,7 @@ pub struct TileCoord {
 }
 
 /// Identifies a unit type in the `UnitTypeRegistry`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct UnitTypeId(pub u16);
 
 /// Identifies a resource type.

@@ -654,12 +654,12 @@ fn render_overworld(game: &mut GameState, rs: &mut RenderState) {
                 })
                 .unwrap_or_default();
             Some(vec![
-                u.unit_type_name.to_string(),
+                u.unit_type.name.clone(),
                 "Regular".to_string(),
                 format!(
                     "{}.{}.{}/{}",
-                    u.attack,
-                    u.defense,
+                    u.unit_type.attack,
+                    u.unit_type.defense,
                     u.movement / 3,
                     u.max_movement / 3
                 ),

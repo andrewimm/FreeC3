@@ -234,7 +234,7 @@ pub fn build_unit_instances(
         let unit = &view.known_units[unit_idx];
         let visual_pos = animations.visual_position(unit.id, unit.position);
         let color = player_color(unit.owner).to_linear();
-        let shape = if &*unit.category == "civilian" {
+        let shape = if unit.unit_type.category == "civilian" {
             1.0
         } else {
             0.0
@@ -248,15 +248,15 @@ pub fn build_unit_instances(
         // Choose animation priority: RUN > named transition > looping action > FORTIFY idle > DEFAULT
         let is_moving = animations.is_moving(unit.id);
         let named = animations.named_anim_info(unit.id);
-        let has_fortify_anim = atlas.has_anim(&unit.unit_type_name, "FORTIFY");
+        let has_fortify_anim = atlas.has_anim(&unit.unit_type.name, "FORTIFY");
         let action_anim = unit
             .current_action_animation
             .as_deref()
-            .filter(|a| atlas.has_anim(&unit.unit_type_name, a));
-        let anim_name = if is_moving && atlas.has_anim(&unit.unit_type_name, "RUN") {
+            .filter(|a| atlas.has_anim(&unit.unit_type.name, a));
+        let anim_name = if is_moving && atlas.has_anim(&unit.unit_type.name, "RUN") {
             "RUN"
         } else if let Some((name, _)) = named {
-            if atlas.has_anim(&unit.unit_type_name, name) {
+            if atlas.has_anim(&unit.unit_type.name, name) {
                 name
             } else {
                 "DEFAULT"
@@ -274,12 +274,12 @@ pub fn build_unit_instances(
             animations
                 .run_frame(
                     unit.id,
-                    atlas.frames_per_dir(&unit.unit_type_name, anim_name),
+                    atlas.frames_per_dir(&unit.unit_type.name, anim_name),
                 )
                 .unwrap_or(0)
         } else if let Some((_, progress)) = named {
             // Sync frame to named animation progress (play once through)
-            let frames = atlas.frames_per_dir(&unit.unit_type_name, anim_name);
+            let frames = atlas.frames_per_dir(&unit.unit_type.name, anim_name);
             if frames <= 1 {
                 0
             } else {
@@ -290,24 +290,24 @@ pub fn build_unit_instances(
             // Loop action animation using idle clock
             animations.idle_frame(
                 unit.id,
-                atlas.frames_per_dir(&unit.unit_type_name, anim_name),
+                atlas.frames_per_dir(&unit.unit_type.name, anim_name),
             )
         } else if unit.fortified && has_fortify_anim {
             // Show last frame of FORTIFY as static pose
-            let frames = atlas.frames_per_dir(&unit.unit_type_name, "FORTIFY");
+            let frames = atlas.frames_per_dir(&unit.unit_type.name, "FORTIFY");
             frames.saturating_sub(1)
         } else {
             // Idle animation from global clock
             animations.idle_frame(
                 unit.id,
-                atlas.frames_per_dir(&unit.unit_type_name, "DEFAULT"),
+                atlas.frames_per_dir(&unit.unit_type.name, "DEFAULT"),
             )
         };
         let direction = animations
             .direction_override(unit.id)
             .unwrap_or(unit.direction);
         let sprite = atlas.sprite_info(
-            &unit.unit_type_name,
+            &unit.unit_type.name,
             anim_name,
             direction.flic_index(),
             frame,
@@ -326,7 +326,7 @@ pub fn build_unit_instances(
         };
 
         sprites.push(UnitSprite {
-            unit_type: &unit.unit_type_name,
+            unit_type: &unit.unit_type.name,
             anim_name,
             instance,
         });

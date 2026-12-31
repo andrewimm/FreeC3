@@ -145,7 +145,7 @@ pub fn render_ascii(view: &PlayerView, map_width: u32, map_height: u32) -> Strin
                 out,
                 "  {}{} (P{}) at ({},{}) — {}/{} HP, {} mv{}{}",
                 fg_color(u.owner),
-                u.unit_type_name,
+                u.unit_type.name,
                 u.owner.0,
                 u.position.x,
                 u.position.y,
@@ -361,6 +361,8 @@ mod tests {
     use fc3_core::id::GenId;
     use fc3_core::protocol::{TileSnapshot, UnitSnapshot};
     use fc3_core::types::{Direction, TileCoord};
+    use fc3_core::unit_type::UnitType;
+    use std::sync::Arc;
 
     fn make_view() -> PlayerView {
         // 5x3 map with a mix of terrain
@@ -399,20 +401,24 @@ mod tests {
             }
         }
 
+        let warrior = Arc::new(UnitType {
+            name: "Warrior".to_string(),
+            category: "melee".to_string(),
+            attack: 1,
+            defense: 1,
+            ..UnitType::default()
+        });
         let units = vec![
             UnitSnapshot {
                 id: GenId {
                     index: 0,
                     generation: 0,
                 },
-                unit_type_name: "Warrior".into(),
-                category: "melee".into(),
+                unit_type: warrior.clone(),
                 owner: PlayerId(0),
                 position: TileCoord { x: 1, y: 1 },
                 hp: 3,
                 max_hp: 3,
-                attack: 1,
-                defense: 1,
                 movement: 1,
                 max_movement: 1,
                 fortified: false,
@@ -421,21 +427,17 @@ mod tests {
                 current_action_animation: None,
                 destination: None,
                 direction: Direction::default(),
-                art_ini: None,
             },
             UnitSnapshot {
                 id: GenId {
                     index: 1,
                     generation: 0,
                 },
-                unit_type_name: "Warrior".into(),
-                category: "melee".into(),
+                unit_type: warrior.clone(),
                 owner: PlayerId(1),
                 position: TileCoord { x: 3, y: 0 },
                 hp: 2,
                 max_hp: 3,
-                attack: 1,
-                defense: 1,
                 movement: 0,
                 max_movement: 1,
                 fortified: true,
@@ -444,7 +446,6 @@ mod tests {
                 current_action_animation: None,
                 destination: None,
                 direction: Direction::default(),
-                art_ini: None,
             },
         ];
 

@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 use crate::id::{CityId, UnitId};
 use crate::tile::{Terrain, Vegetation, Visibility};
 use crate::types::{Direction, ImprovementId, PlayerId, TileCoord};
+use crate::unit_type::UnitType;
 
 /// A command submitted by a player to the engine.
 ///
@@ -367,14 +368,13 @@ pub struct FringeTile {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct UnitSnapshot {
     pub id: UnitId,
-    pub unit_type_name: Arc<str>,
-    pub category: Arc<str>,
+    /// What kind of unit it is: the name, the category, the strengths and the art
+    /// of its type. Shared with the other units of the type, not copied.
+    pub unit_type: Arc<UnitType>,
     pub owner: PlayerId,
     pub position: TileCoord,
     pub hp: i32,
     pub max_hp: i32,
-    pub attack: i32,
-    pub defense: i32,
     pub movement: i32,
     pub max_movement: i32,
     pub fortified: bool,
@@ -383,7 +383,6 @@ pub struct UnitSnapshot {
     pub current_action_animation: Option<String>,
     pub destination: Option<TileCoord>,
     pub direction: Direction,
-    pub art_ini: Option<Arc<str>>,
 }
 
 /// Snapshot of a city as seen by a player.

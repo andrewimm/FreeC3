@@ -110,7 +110,8 @@ impl World {
     }
 
     fn unit_snapshot(&self, id: UnitId, idx: usize) -> UnitSnapshot {
-        let unit_type = self.unit_types.get(self.units.unit_type[idx]);
+        // Every unit has a type that is defined: an empty one stands in otherwise
+        let unit_type = self.unit_types.shared(self.units.unit_type[idx]);
         let current_action = self.units.current_action[idx].clone();
         let current_action_animation = current_action
             .as_ref()
@@ -118,14 +119,11 @@ impl World {
             .and_then(|def| def.animation_name.clone());
         UnitSnapshot {
             id,
-            unit_type_name: unit_type.map(|ut| ut.name.clone()).unwrap_or_default(),
-            category: unit_type.map(|ut| ut.category.clone()).unwrap_or_default(),
+            unit_type: unit_type.cloned().unwrap_or_default(),
             owner: self.units.owner[idx],
             position: self.units.position[idx],
             hp: self.units.hp[idx],
             max_hp: self.units.max_hp[idx],
-            attack: unit_type.map_or(0, |ut| ut.attack),
-            defense: unit_type.map_or(0, |ut| ut.defense),
             movement: self.units.movement[idx],
             max_movement: self.units.max_movement[idx],
             fortified: self.units.fortified[idx],
@@ -134,7 +132,6 @@ impl World {
             current_action_animation,
             destination: self.units.destination[idx],
             direction: self.units.direction[idx],
-            art_ini: unit_type.and_then(|ut| ut.art_ini.clone()),
         }
     }
 
@@ -144,7 +141,7 @@ impl World {
             ProductionItem::Unit { unit_type_id } => self
                 .unit_types
                 .get(*unit_type_id)
-                .map(|ut| ut.name.to_string())
+                .map(|ut| ut.name.clone())
                 .unwrap_or_default(),
             ProductionItem::Building { building_id } => self
                 .building_registry
@@ -474,13 +471,13 @@ mod tests {
         // Register a unit type and spawn a unit
         let warrior = UnitType {
             id: UnitTypeId(0),
-            name: "warrior".into(),
+            name: "warrior".to_string(),
             attack: 1,
             defense: 1,
             movement: 1,
             max_hp: 3,
             cost: 10,
-            category: "melee".into(),
+            category: "melee".to_string(),
             traits: vec![],
             actions: vec![],
             replaces: None,
@@ -517,13 +514,13 @@ mod tests {
 
         let warrior = UnitType {
             id: UnitTypeId(0),
-            name: "warrior".into(),
+            name: "warrior".to_string(),
             attack: 1,
             defense: 1,
             movement: 1,
             max_hp: 3,
             cost: 10,
-            category: "melee".into(),
+            category: "melee".to_string(),
             traits: vec![],
             actions: vec![],
             replaces: None,
@@ -576,13 +573,13 @@ mod tests {
 
         let warrior = UnitType {
             id: UnitTypeId(0),
-            name: "warrior".into(),
+            name: "warrior".to_string(),
             attack: 1,
             defense: 1,
             movement: 1,
             max_hp: 3,
             cost: 10,
-            category: "melee".into(),
+            category: "melee".to_string(),
             traits: vec![],
             actions: vec![],
             replaces: None,
@@ -615,13 +612,13 @@ mod tests {
 
         let warrior = UnitType {
             id: UnitTypeId(0),
-            name: "warrior".into(),
+            name: "warrior".to_string(),
             attack: 1,
             defense: 1,
             movement: 1,
             max_hp: 3,
             cost: 10,
-            category: "melee".into(),
+            category: "melee".to_string(),
             traits: vec![],
             actions: vec![],
             replaces: None,
