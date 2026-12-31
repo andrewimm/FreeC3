@@ -16,7 +16,7 @@ use winit::window::{WindowAttributes, WindowId};
 
 use fc3_core::ai::{Agent, SimpleAgent};
 use fc3_core::engine::{Engine, GameConfig};
-use fc3_core::id::UnitId;
+use fc3_core::id::{CityId, UnitId};
 use fc3_core::protocol::{
     AvailableCommand, Command, CommandResult, Event, PlayerView, TileSnapshot,
 };
@@ -248,7 +248,7 @@ struct GameState {
     /// When true, select next moveable unit once all queued animations finish.
     pending_auto_cycle: bool,
     /// When set, submit build_city for this unit once its animation finishes, then open city view.
-    pending_found_city: Option<fc3_core::id::UnitId>,
+    pending_found_city: Option<UnitId>,
     /// Action boxes displayed at the bottom of the screen for the selected unit.
     action_boxes: Vec<(UIBox, String)>,
     /// Which action box the mouse is currently hovering over.
@@ -274,6 +274,86 @@ struct GameState {
 }
 
 impl GameState {
+    fn new() -> Self {
+        let config = GameConfig {
+            world: WorldConfig {
+                width: MAP_WIDTH,
+                height: MAP_HEIGHT,
+                wrap_x: true,
+                wrap_y: true,
+                num_players: NUM_PLAYERS,
+                seed: SEED,
+            },
+            mod_paths: vec!["base".to_string()],
+            units_per_player: vec!["warrior".to_string(), "settler".to_string()],
+            max_turns: Some(MAX_TURNS),
+        };
+
+        let engine = Engine::new_game(&config).unwrap();
+        let agents: Vec<Box<dyn Agent>> = (0..NUM_PLAYERS)
+            .map(|i| {
+                let agent_seed = SEED.wrapping_add(i as u64);
+                Box::new(SimpleAgent::new(ChaCha8Rng::seed_from_u64(agent_seed))) as Box<dyn Agent>
+            })
+            .collect();
+
+        let camera = Camera::new(
+            MAP_WIDTH as f32,
+            MAP_HEIGHT as f32,
+            1280.0,
+            720.0,
+            config.world.wrap_x,
+            config.world.wrap_y,
+        );
+
+        // Check environment for play mode: AUTOPLAY=1 for spectator, default is human play.
+        let auto_play = std::env::var("AUTOPLAY").is_ok_and(|v| v == "1");
+
+        let mut game = GameState {
+            engine,
+            agents,
+            camera,
+            animations: AnimationState::new(),
+            input: InputState::new(),
+            viewing_player: PlayerId(0),
+            cached_view: None,
+            cached_commands: None,
+            state_version: 0,
+            ai_timer: 0.0,
+            last_frame: Instant::now(),
+            game_over: false,
+            frame_count: 0,
+            fps_timer: 0.0,
+            current_fps: 0.0,
+            paused: false,
+            auto_play,
+            active_screen: UIScreen::Overworld,
+            exit_requested: false,
+            city_view_data: None,
+            ui_layers: Vec::new(),
+            debug_reveal: false,
+            pending_auto_cycle: false,
+            pending_found_city: None,
+            action_boxes: Vec::new(),
+            hovered_box_index: None,
+            active_box_index: None,
+            menu_boxes: Vec::new(),
+            hovered_menu_index: None,
+            active_menu_index: None,
+            component_state: StateStore::new(),
+            active_dialog: None,
+            dialog_key_pressed: None,
+            dialog_scroll_delta: 0.0,
+            dialog_mouse_clicked: false,
+        };
+
+        // On game start in human mode, select first moveable unit and center camera
+        if !auto_play {
+            game.select_next_unit();
+        }
+        game
+    }
+
     /// The viewing player's view, using debug_view when reveal mode is on.
     fn view(&mut self) -> Rc<PlayerView> {
         let view = self.cached_view.get_or_insert_with(|| {
@@ -333,145 +413,6 @@ impl DesktopApp {
             render_state: None,
             game_state: None,
             resource_dir,
-        }
-    }
-
-    fn init_game(&mut self) {
-        let config = GameConfig {
-            world: WorldConfig {
-                width: MAP_WIDTH,
-                height: MAP_HEIGHT,
-                wrap_x: true,
-                wrap_y: true,
-                num_players: NUM_PLAYERS,
-                seed: SEED,
-            },
-            mod_paths: vec!["base".to_string()],
-            units_per_player: vec!["warrior".to_string(), "settler".to_string()],
-            max_turns: Some(MAX_TURNS),
-        };
-
-        let engine = Engine::new_game(&config).unwrap();
-        let agents: Vec<Box<dyn Agent>> = (0..NUM_PLAYERS)
-            .map(|i| {
-                let agent_seed = SEED.wrapping_add(i as u64);
-                Box::new(SimpleAgent::new(ChaCha8Rng::seed_from_u64(agent_seed))) as Box<dyn Agent>
-            })
-            .collect();
-
-        let camera = Camera::new(
-            MAP_WIDTH as f32,
-            MAP_HEIGHT as f32,
-            1280.0,
-            720.0,
-            config.world.wrap_x,
-            config.world.wrap_y,
-        );
-
-        // Check environment for play mode: AUTOPLAY=1 for spectator, default is human play.
-        let auto_play = std::env::var("AUTOPLAY").is_ok_and(|v| v == "1");
-
-        // Auto-produce warriors for human player's cities (production gap stopgap)
-        // This handles the case where cities have no production set
-        let viewing_player = PlayerId(0);
-
-        self.game_state = Some(GameState {
-            engine,
-            agents,
-            camera,
-            animations: AnimationState::new(),
-            input: InputState::new(),
-            viewing_player,
-            cached_view: None,
-            cached_commands: None,
-            state_version: 0,
-            ai_timer: 0.0,
-            last_frame: Instant::now(),
-            game_over: false,
-            frame_count: 0,
-            fps_timer: 0.0,
-            current_fps: 0.0,
-            paused: false,
-            auto_play,
-            active_screen: UIScreen::Overworld,
-            exit_requested: false,
-            city_view_data: None,
-            ui_layers: Vec::new(),
-            debug_reveal: false,
-            pending_auto_cycle: false,
-            pending_found_city: None,
-            action_boxes: Vec::new(),
-            hovered_box_index: None,
-            active_box_index: None,
-            menu_boxes: Vec::new(),
-            hovered_menu_index: None,
-            active_menu_index: None,
-            component_state: StateStore::new(),
-            active_dialog: None,
-            dialog_key_pressed: None,
-            dialog_scroll_delta: 0.0,
-            dialog_mouse_clicked: false,
-        });
-
-        // On game start in human mode, select first moveable unit and center camera
-        if !auto_play {
-            if let Some(game) = &mut self.game_state {
-                Self::select_next_unit(game);
-            }
-        }
-    }
-
-    fn step_ai(game: &mut GameState) {
-        if game.game_over || game.paused {
-            return;
-        }
-
-        if game.engine.is_game_over().is_some() {
-            game.game_over = true;
-            return;
-        }
-
-        let current = game.engine.current_player();
-
-        if !game.engine.is_player_alive(current) {
-            game.submit(current, Command::EndTurn);
-            return;
-        }
-
-        let agent_idx = current.0 as usize;
-        let view = game.engine.player_view(current);
-        let available = game.engine.available_commands(current);
-        let cmd = game.agents[agent_idx].decide(&view, &available);
-
-        let is_end_turn = matches!(cmd, Command::EndTurn);
-
-        let result = game.submit(current, cmd);
-
-        for event in &result.events {
-            match event {
-                Event::UnitMoved {
-                    unit_id, from, to, ..
-                } => {
-                    let ut = lookup_unit_type_name(&game.engine, *unit_id);
-                    game.animations.start_move(*unit_id, *from, *to, &ut);
-                }
-                Event::CombatStarted { tile, .. } => {
-                    game.animations.start_combat_flash(*tile);
-                }
-                Event::UnitDestroyed { at, .. } => {
-                    game.animations.start_combat_flash(*at);
-                }
-                _ => {}
-            }
-        }
-
-        if game.engine.is_game_over().is_some() {
-            game.game_over = true;
-        }
-
-        if is_end_turn {
-            game.viewing_player = game.engine.current_player();
-            game.invalidate_cached_state();
         }
     }
 }
@@ -728,10 +669,7 @@ fn overlay_tint(mut color: [f32; 3], tile: &TileSnapshot, overlays: &TileOverlay
 }
 
 /// Look up a unit's type name from the engine (for animation duration lookup).
-fn lookup_unit_type_name(
-    engine: &fc3_core::engine::Engine,
-    unit_id: fc3_core::id::UnitId,
-) -> String {
+fn lookup_unit_type_name(engine: &fc3_core::engine::Engine, unit_id: UnitId) -> String {
     let world = engine.world().borrow();
     world
         .units
@@ -989,11 +927,11 @@ impl ApplicationHandler for DesktopApp {
 
         let window = Arc::new(event_loop.create_window(window_attrs).unwrap());
 
-        let gpu_renderer = Renderer::new(window.clone(), self.resource_dir.as_deref());
+        let mut renderer = Renderer::new(window.clone(), self.resource_dir.as_deref());
 
         let mut font_system = FontSystem::new();
         let mut ui_font_family = None;
-        if let Some(ref dir) = self.resource_dir {
+        if let Some(dir) = &self.resource_dir {
             let font_path = dir.join("LSANS.TTF");
             if font_path.exists() {
                 match font_system.db_mut().load_font_file(&font_path) {
@@ -1007,49 +945,42 @@ impl ApplicationHandler for DesktopApp {
                 }
             }
         }
-        let text_state = TextState::new(&gpu_renderer, font_system, ui_font_family);
+        let text_state = TextState::new(&renderer, font_system, ui_font_family);
 
-        self.render_state = Some(RenderState {
-            renderer: gpu_renderer,
-            text_state,
-            uploaded_map: None,
-            uploaded_minimap: None,
-        });
-
-        self.init_game();
+        let mut game = GameState::new();
 
         // Load per-unit-type sprite atlases now that the engine knows which unit types exist
-        if let (Some(ref dir), Some(ref mut rs), Some(ref mut game)) = (
-            &self.resource_dir,
-            &mut self.render_state,
-            &mut self.game_state,
-        ) {
+        if let Some(dir) = &self.resource_dir {
             let unit_art = game.engine.unit_art_paths();
             if !unit_art.is_empty() {
-                rs.renderer.load_unit_art(dir, &unit_art);
+                renderer.load_unit_art(dir, &unit_art);
                 game.animations
-                    .set_run_durations(rs.renderer.unit_atlas.run_durations());
-                for anim_name in rs.renderer.unit_atlas.all_anim_names() {
+                    .set_run_durations(renderer.unit_atlas.run_durations());
+                for anim_name in renderer.unit_atlas.all_anim_names() {
                     game.animations.set_anim_durations(
                         &anim_name,
-                        rs.renderer.unit_atlas.anim_durations(&anim_name),
+                        renderer.unit_atlas.anim_durations(&anim_name),
                     );
                 }
             }
         }
 
         // Build static menu buttons from menu button atlas dimensions
-        if let (Some(ref rs), Some(ref mut game)) = (&self.render_state, &mut self.game_state) {
-            if let Some(ref atlas) = rs.renderer.menu_button_atlas {
-                game.menu_boxes = build_menu_boxes(atlas.width, atlas.height);
-            }
+        if let Some(atlas) = &renderer.menu_button_atlas {
+            game.menu_boxes = build_menu_boxes(atlas.width, atlas.height);
         }
 
-        if let Some(game) = &mut self.game_state {
-            let size = window.inner_size();
-            game.camera
-                .set_viewport(size.width as f32, size.height as f32);
-        }
+        let size = window.inner_size();
+        game.camera
+            .set_viewport(size.width as f32, size.height as f32);
+
+        self.render_state = Some(RenderState {
+            renderer,
+            text_state,
+            uploaded_map: None,
+            uploaded_minimap: None,
+        });
+        self.game_state = Some(game);
     }
 
     fn window_event(
@@ -1058,149 +989,108 @@ impl ApplicationHandler for DesktopApp {
         _window_id: WindowId,
         event: WindowEvent,
     ) {
+        let (Some(game), Some(rs)) = (&mut self.game_state, &mut self.render_state) else {
+            return;
+        };
+        let screen = [
+            rs.renderer.config.width as f32,
+            rs.renderer.config.height as f32,
+        ];
+
         match event {
             WindowEvent::CloseRequested => {
                 event_loop.exit();
             }
             WindowEvent::Resized(new_size) => {
-                if let Some(rs) = &mut self.render_state {
-                    rs.renderer.resize(new_size);
-                }
-                if let Some(game) = &mut self.game_state {
-                    game.camera
-                        .set_viewport(new_size.width as f32, new_size.height as f32);
-                }
+                rs.renderer.resize(new_size);
+                game.camera
+                    .set_viewport(new_size.width as f32, new_size.height as f32);
             }
             WindowEvent::KeyboardInput { event, .. } => {
                 if let PhysicalKey::Code(key) = event.physical_key {
-                    if let Some(game) = &mut self.game_state {
-                        // Only track held keys for camera pan in Overworld
-                        if matches!(game.active_screen, UIScreen::Overworld) {
-                            if event.state.is_pressed() {
-                                game.input.keys_held.insert(key);
-                            } else {
-                                game.input.keys_held.remove(&key);
-                            }
-                        } else {
-                            // Release tracking still works so keys don't stick
-                            if !event.state.is_pressed() {
-                                game.input.keys_held.remove(&key);
-                            }
-                        }
+                    // Track held keys for the camera pan. Presses count only in the
+                    // overworld, releases always, so that keys don't stick.
+                    if !event.state.is_pressed() {
+                        game.input.keys_held.remove(&key);
+                    } else if matches!(game.active_screen, UIScreen::Overworld) {
+                        game.input.keys_held.insert(key);
                     }
                     if event.state.is_pressed() && !event.repeat {
-                        self.handle_key(key);
+                        game.handle_key(key, screen);
                     }
                     // Forward typed text to debug terminal
                     if event.state.is_pressed() {
-                        if let Some(ref text) = event.text {
-                            if let Some(game) = &mut self.game_state {
-                                if let Some(top) = game.ui_layers.last_mut() {
-                                    top.handle_text(text);
-                                }
-                            }
+                        if let (Some(text), Some(top)) = (&event.text, game.ui_layers.last_mut()) {
+                            top.handle_text(text);
                         }
                     }
                 }
             }
-            WindowEvent::MouseInput { state, button, .. } => {
-                if state.is_pressed() {
-                    if button == winit::event::MouseButton::Right {
-                        // Right-click down: just record the hold, don't fire move yet
-                        if let Some(game) = &mut self.game_state {
-                            game.input.mouse_buttons_held.insert(button);
-                        }
-                    } else {
-                        // Track active box/menu on left press
-                        if button == winit::event::MouseButton::Left {
-                            if let Some(game) = &mut self.game_state {
-                                game.active_box_index = game.hovered_box_index;
-                                game.active_menu_index = game.hovered_menu_index;
-                            }
-                        }
-                        self.handle_mouse_click(button);
-                    }
-                } else {
-                    // Button released
-                    if button == winit::event::MouseButton::Left {
-                        if let Some(game) = &mut self.game_state {
-                            game.active_box_index = None;
-                            game.active_menu_index = None;
-                        }
-                    }
-                    if button == winit::event::MouseButton::Right {
-                        if let Some(game) = &mut self.game_state {
-                            game.input.mouse_buttons_held.remove(&button);
-                        }
-                        // Fire the move on release (if in overworld with selected unit)
-                        let should_move = self.game_state.as_ref().is_some_and(|g| {
-                            matches!(g.active_screen, UIScreen::Overworld)
-                                && g.input.selected_unit.is_some()
-                                && g.input.hovered_tile.is_some()
-                                && !g.auto_play
-                        });
-                        if should_move {
-                            let hovered = self
-                                .game_state
-                                .as_ref()
-                                .unwrap()
-                                .input
-                                .hovered_tile
-                                .unwrap();
-                            self.handle_right_click(hovered);
-                            if let Some(game) = &mut self.game_state {
-                                game.input.goto_mode = false;
-                            }
+            WindowEvent::MouseInput { state, button, .. } => match (button, state.is_pressed()) {
+                (MouseButton::Left, true) => {
+                    game.active_box_index = game.hovered_box_index;
+                    game.active_menu_index = game.hovered_menu_index;
+                    game.handle_left_click(screen);
+                }
+                (MouseButton::Left, false) => {
+                    game.active_box_index = None;
+                    game.active_menu_index = None;
+                }
+                (MouseButton::Right, true) => {
+                    // Just record the hold: the path preview shows until the release
+                    game.input.mouse_buttons_held.insert(button);
+                }
+                (MouseButton::Right, false) => {
+                    game.input.mouse_buttons_held.remove(&button);
+                    let in_overworld = matches!(game.active_screen, UIScreen::Overworld);
+                    if in_overworld && !game.auto_play && game.input.selected_unit.is_some() {
+                        if let Some(hovered) = game.input.hovered_tile {
+                            game.order_selected_unit_to(hovered);
+                            game.input.goto_mode = false;
                         }
                     }
                 }
-            }
+                _ => {}
+            },
             WindowEvent::CursorMoved { position, .. } => {
-                if let Some(game) = &mut self.game_state {
-                    let sx = position.x as f32;
-                    let sy = position.y as f32;
-                    game.input.mouse_screen_pos = (sx, sy);
+                let sx = position.x as f32;
+                let sy = position.y as f32;
+                game.input.mouse_screen_pos = (sx, sy);
 
-                    // Pass cursor to top layer if any
-                    if let Some(top) = game.ui_layers.last_mut() {
-                        top.handle_cursor_move(sx, sy);
-                    }
+                // Pass cursor to top layer if any
+                if let Some(top) = game.ui_layers.last_mut() {
+                    top.handle_cursor_move(sx, sy);
+                }
 
-                    // Only update hovered tile in overworld
-                    if matches!(game.active_screen, UIScreen::Overworld) {
-                        game.input.hovered_tile =
-                            game.camera.screen_to_tile(sx, sy, MAP_WIDTH, MAP_HEIGHT);
+                // Only update hovered tile in overworld
+                if matches!(game.active_screen, UIScreen::Overworld) {
+                    game.input.hovered_tile =
+                        game.camera.screen_to_tile(sx, sy, MAP_WIDTH, MAP_HEIGHT);
 
-                        // Update hovered action box and menu button (only when no layers open)
-                        if game.ui_layers.is_empty() {
-                            game.hovered_box_index = game
-                                .action_boxes
-                                .iter()
-                                .position(|(b, _)| b.contains(sx, sy));
-                            game.hovered_menu_index =
-                                game.menu_boxes.iter().position(|b| b.contains(sx, sy));
-                        } else {
-                            game.hovered_box_index = None;
-                            game.hovered_menu_index = None;
-                        }
+                    // Update hovered action box and menu button (only when no layers open)
+                    if game.ui_layers.is_empty() {
+                        game.hovered_box_index = game
+                            .action_boxes
+                            .iter()
+                            .position(|(b, _)| b.contains(sx, sy));
+                        game.hovered_menu_index =
+                            game.menu_boxes.iter().position(|b| b.contains(sx, sy));
+                    } else {
+                        game.hovered_box_index = None;
+                        game.hovered_menu_index = None;
                     }
                 }
             }
             WindowEvent::MouseWheel { delta, .. } => {
-                if let Some(game) = &mut self.game_state {
-                    let scroll_delta = match delta {
-                        winit::event::MouseScrollDelta::LineDelta(_, y) => y,
-                        winit::event::MouseScrollDelta::PixelDelta(pos) => pos.y as f32,
-                    };
-                    // Component dialog consumes scroll when active
-                    if game.active_dialog.is_some() {
-                        game.dialog_scroll_delta += scroll_delta;
-                    } else if !game.ui_layers.is_empty() {
-                        // Pass scroll to top layer if any
-                        if let Some(top) = game.ui_layers.last_mut() {
-                            top.handle_scroll(scroll_delta);
-                        }
-                    }
+                let scroll_delta = match delta {
+                    winit::event::MouseScrollDelta::LineDelta(_, y) => y,
+                    winit::event::MouseScrollDelta::PixelDelta(pos) => pos.y as f32,
+                };
+                // Component dialog consumes scroll when active
+                if game.active_dialog.is_some() {
+                    game.dialog_scroll_delta += scroll_delta;
+                } else if let Some(top) = game.ui_layers.last_mut() {
+                    top.handle_scroll(scroll_delta);
                 }
             }
             WindowEvent::RedrawRequested => {
@@ -1230,28 +1120,25 @@ impl ApplicationHandler for DesktopApp {
     }
 }
 
-impl DesktopApp {
+impl GameState {
     /// Computes path preview as line segments between consecutive path tiles,
     /// plus the number of turns to reach the destination.
-    fn compute_path_preview(
-        game: &mut GameState,
-    ) -> (Vec<PathLineInstance>, Option<(TileCoord, i32)>) {
+    fn path_preview(&mut self) -> (Vec<PathLineInstance>, Option<(TileCoord, i32)>) {
         // Only show path preview in goto mode or while right mouse button is held
-        if !game.input.goto_mode && !game.input.mouse_buttons_held.contains(&MouseButton::Right) {
+        if self.auto_play
+            || (!self.input.goto_mode
+                && !self.input.mouse_buttons_held.contains(&MouseButton::Right))
+        {
             return (Vec::new(), None);
         }
 
-        let unit_id = match game.input.selected_unit {
-            Some(uid) => uid,
-            None => return (Vec::new(), None),
-        };
-        let hovered = match game.input.hovered_tile {
-            Some(t) => t,
-            None => return (Vec::new(), None),
+        let (Some(unit_id), Some(hovered)) = (self.input.selected_unit, self.input.hovered_tile)
+        else {
+            return (Vec::new(), None);
         };
 
         // Get unit movement info for turns calculation
-        let view = game.view();
+        let view = self.view();
         let (movement, max_movement) = view
             .known_units
             .iter()
@@ -1259,9 +1146,9 @@ impl DesktopApp {
             .map(|u| (u.movement, u.max_movement))
             .unwrap_or((0, 1));
 
-        let path_result = game
+        let path_result = self
             .engine
-            .query_path(game.viewing_player, unit_id, hovered);
+            .query_path(self.viewing_player, unit_id, hovered);
 
         match path_result {
             Some(path) if path.tiles.len() >= 2 => {
@@ -1302,220 +1189,125 @@ impl DesktopApp {
         }
     }
 
-    fn handle_mouse_click(&mut self, button: winit::event::MouseButton) {
+    fn handle_left_click(&mut self, screen: [f32; 2]) {
         // Component dialog consumes all clicks when active
-        if let Some(game) = &mut self.game_state {
-            if game.active_dialog.is_some() && button == winit::event::MouseButton::Left {
-                game.dialog_mouse_clicked = true;
-                return;
-            }
+        if self.active_dialog.is_some() {
+            self.dialog_mouse_clicked = true;
+            return;
         }
 
         // Layer-first input dispatch
-        if let Some(game) = &mut self.game_state {
-            if !game.ui_layers.is_empty() && button == winit::event::MouseButton::Left {
-                let (sx, sy) = game.input.mouse_screen_pos;
-                let top = game.ui_layers.last_mut().unwrap();
-                if top.bounds().contains(sx, sy) {
-                    if let Some(event) = top.handle_click(sx, sy) {
-                        // Need to process the event — can't borrow self here,
-                        // so store and handle below
-                        let event = Some(event);
-                        // Process outside the mutable borrow
-                        if let Some(evt) = event {
-                            Self::process_layer_event_static(game, evt);
-                        }
-                    }
-                } else {
-                    // Click outside top layer — close it
-                    game.ui_layers.pop();
-                }
-                return;
-            }
-        }
-
-        let screen = match &self.game_state {
-            Some(g) => g.active_screen.clone(),
-            None => return,
-        };
-        match screen {
-            UIScreen::Overworld => self.handle_mouse_click_overworld(button),
-            UIScreen::CityView { .. } => self.handle_mouse_click_city_view(button),
-            UIScreen::MainMenu { .. } => self.handle_mouse_click_main_menu(button),
-        }
-    }
-
-    fn handle_mouse_click_overworld(&mut self, button: winit::event::MouseButton) {
-        // Freeze game input during animations
-        if let Some(game) = &self.game_state {
-            if game.animations.is_busy() {
-                return;
-            }
-        }
-
-        // Check action box clicks first (left button only)
-        if button == winit::event::MouseButton::Left {
-            let clicked_action = {
-                let game = match &self.game_state {
-                    Some(g) => g,
-                    None => return,
-                };
-                let (sx, sy) = game.input.mouse_screen_pos;
-                game.action_boxes
-                    .iter()
-                    .find(|(b, _)| b.contains(sx, sy))
-                    .map(|(_, action_id)| action_id.clone())
-            };
-            if let Some(action_id) = clicked_action {
-                self.dispatch_action_box(&action_id);
-                return;
-            }
-
-            // Check menu button clicks
-            let clicked_menu = {
-                let game = match &self.game_state {
-                    Some(g) => g,
-                    None => return,
-                };
-                let (sx, sy) = game.input.mouse_screen_pos;
-                game.menu_boxes.iter().position(|b| b.contains(sx, sy))
-            };
-            if let Some(idx) = clicked_menu {
-                if idx == 0 {
-                    // Left button: open main menu (same as Escape with nothing selected)
-                    if let Some(game) = &mut self.game_state {
-                        game.input.keys_held.clear();
-                        game.active_screen = UIScreen::MainMenu { selected_index: 0 };
-                    }
-                }
-                return;
-            }
-        }
-
-        // Goto mode: left-click commits the move and exits goto mode
-        if button == winit::event::MouseButton::Left {
-            let goto_commit = self.game_state.as_ref().is_some_and(|g| {
-                g.input.goto_mode
-                    && g.input.selected_unit.is_some()
-                    && g.input.hovered_tile.is_some()
-            });
-            if goto_commit {
-                let hovered = self
-                    .game_state
-                    .as_ref()
-                    .unwrap()
-                    .input
-                    .hovered_tile
-                    .unwrap();
-                self.handle_right_click(hovered);
-                if let Some(game) = &mut self.game_state {
-                    game.input.goto_mode = false;
-                }
-                return;
-            }
-        }
-
-        let game = match &mut self.game_state {
-            Some(g) => g,
-            None => return,
-        };
-        if game.auto_play {
-            return;
-        }
-
-        let hovered = match game.input.hovered_tile {
-            Some(t) => t,
-            None => return,
-        };
-
-        let view = game.view();
-
-        if button == winit::event::MouseButton::Left {
-            // Detect double-click: same tile within threshold
-            let now = Instant::now();
-            let is_double_click = game.input.last_left_click.is_some_and(|(tile, time)| {
-                tile == hovered && now.duration_since(time).as_millis() < DOUBLE_CLICK_MS
-            });
-            game.input.last_left_click = Some((hovered, now));
-
-            // Double-click on own city: open city view (regardless of units)
-            if is_double_click {
-                let found_city = view.own_cities.iter().find(|c| c.position == hovered);
-                if let Some(city) = found_city {
-                    let city_id = city.id;
-                    self.open_city_view(city_id);
-                    return;
-                }
-            }
-
-            // Single-click: select/cycle friendly units
-            let friendly_units: Vec<UnitId> = view
-                .known_units
-                .iter()
-                .filter(|u| u.position == hovered && u.owner == game.viewing_player)
-                .map(|u| u.id)
-                .collect();
-
-            if !friendly_units.is_empty() {
-                // Check if clicking a tile that already contains the selected unit
-                let selected_on_tile = game
-                    .input
-                    .selected_unit
-                    .is_some_and(|sel| friendly_units.contains(&sel));
-
-                if selected_on_tile && friendly_units.len() > 1 {
-                    // Cycle to the next unit in the stack
-                    let current_idx = game
-                        .input
-                        .tile_stack_index
-                        .get(&hovered)
-                        .copied()
-                        .unwrap_or(0);
-                    let next_idx = (current_idx + 1) % friendly_units.len();
-                    game.input.tile_stack_index.insert(hovered, next_idx);
-                    game.input.selected_unit = Some(friendly_units[next_idx]);
-                    game.input.goto_mode = false;
-                } else {
-                    // Select the first friendly unit (or the displayed one per stack index)
-                    let idx = game
-                        .input
-                        .tile_stack_index
-                        .get(&hovered)
-                        .copied()
-                        .unwrap_or(0)
-                        % friendly_units.len();
-                    game.input.selected_unit = Some(friendly_units[idx]);
-                    game.input.goto_mode = false;
+        if let Some(top) = self.ui_layers.last_mut() {
+            let (sx, sy) = self.input.mouse_screen_pos;
+            if top.bounds().contains(sx, sy) {
+                if let Some(event) = top.handle_click(sx, sy) {
+                    self.process_layer_event(event);
                 }
             } else {
-                // No friendly unit on this tile — deselect
-                game.input.selected_unit = None;
-                game.input.goto_mode = false;
+                // Click outside top layer — close it
+                self.ui_layers.pop();
             }
+            return;
+        }
+
+        match self.active_screen {
+            UIScreen::Overworld => self.handle_click_overworld(),
+            UIScreen::CityView { city_id } => self.handle_click_city_view(city_id, screen),
+            UIScreen::MainMenu { .. } => self.handle_click_main_menu(screen),
         }
     }
 
-    fn handle_mouse_click_city_view(&mut self, button: winit::event::MouseButton) {
-        if button != winit::event::MouseButton::Left {
+    fn handle_click_overworld(&mut self) {
+        // Freeze game input during animations
+        if self.animations.is_busy() {
             return;
         }
-        let game = match &mut self.game_state {
-            Some(g) => g,
-            None => return,
+
+        // Check action box clicks first
+        let (sx, sy) = self.input.mouse_screen_pos;
+        let clicked_action = self.action_boxes.iter().find(|(b, _)| b.contains(sx, sy));
+        if let Some((_, action_id)) = clicked_action {
+            let action_id = action_id.clone();
+            self.dispatch_action_box(action_id);
+            return;
+        }
+
+        // Check menu button clicks
+        if let Some(idx) = self.menu_boxes.iter().position(|b| b.contains(sx, sy)) {
+            if idx == 0 {
+                // Left button: open main menu (same as Escape with nothing selected)
+                self.open_main_menu();
+            }
+            return;
+        }
+
+        let Some(hovered) = self.input.hovered_tile else {
+            return;
         };
-        let (sx, sy) = game.input.mouse_screen_pos;
-        let rs = match &self.render_state {
-            Some(rs) => rs,
-            None => return,
-        };
-        let w = rs.renderer.config.width as f32;
-        let h = rs.renderer.config.height as f32;
+
+        // Goto mode: left-click commits the move and exits goto mode
+        if self.input.goto_mode && self.input.selected_unit.is_some() {
+            self.order_selected_unit_to(hovered);
+            self.input.goto_mode = false;
+            return;
+        }
+
+        if self.auto_play {
+            return;
+        }
+
+        let view = self.view();
+
+        // Detect double-click: same tile within threshold
+        let now = Instant::now();
+        let is_double_click = self.input.last_left_click.is_some_and(|(tile, time)| {
+            tile == hovered && now.duration_since(time).as_millis() < DOUBLE_CLICK_MS
+        });
+        self.input.last_left_click = Some((hovered, now));
+
+        // Double-click on own city: open city view (regardless of units)
+        if is_double_click {
+            if let Some(city) = view.own_cities.iter().find(|c| c.position == hovered) {
+                self.open_city_view(city.id);
+                return;
+            }
+        }
+
+        // Single-click: select/cycle friendly units, or deselect if there are none
+        let friendly_units: Vec<UnitId> = view
+            .known_units
+            .iter()
+            .filter(|u| u.position == hovered && u.owner == self.viewing_player)
+            .map(|u| u.id)
+            .collect();
+
+        self.input.goto_mode = false;
+        if friendly_units.is_empty() {
+            self.input.selected_unit = None;
+            return;
+        }
+
+        let stack_index = self.input.tile_stack_index.get(&hovered);
+        let mut idx = stack_index.copied().unwrap_or(0);
+        // Clicking a tile that already contains the selected unit moves on to the next
+        // unit in the stack
+        let selected_on_tile = self
+            .input
+            .selected_unit
+            .is_some_and(|sel| friendly_units.contains(&sel));
+        if selected_on_tile && friendly_units.len() > 1 {
+            idx = (idx + 1) % friendly_units.len();
+            self.input.tile_stack_index.insert(hovered, idx);
+        }
+        self.input.selected_unit = Some(friendly_units[idx % friendly_units.len()]);
+    }
+
+    fn handle_click_city_view(&mut self, city_id: CityId, [w, h]: [f32; 2]) {
+        let (sx, sy) = self.input.mouse_screen_pos;
 
         // Close button in top-right: x > w-50, y < 30
         if sx > w - 50.0 && sy < 30.0 {
-            let game = self.game_state.as_mut().unwrap();
-            game.active_screen = UIScreen::Overworld;
-            game.city_view_data = None;
+            self.close_city_view();
             return;
         }
 
@@ -1530,76 +1322,50 @@ impl DesktopApp {
             && (30.0..400.0).contains(&sx)
         {
             // Open production popup
-            let city_id = match &game.active_screen {
-                UIScreen::CityView { city_id } => *city_id,
-                _ => return,
+            let available = self.available_commands();
+            let options = available.iter().find_map(|cmd| match cmd {
+                AvailableCommand::SetProduction {
+                    city_id: cid,
+                    options,
+                } if *cid == city_id => Some(options),
+                _ => None,
+            });
+            let Some(options) = options.filter(|options| !options.is_empty()) else {
+                return;
             };
 
-            let available = game.available_commands();
-            let prod_cmd = available.iter().find(|cmd| {
-                matches!(
-                    cmd,
-                    AvailableCommand::SetProduction {
-                        city_id: cid,
-                        ..
-                    } if *cid == city_id
-                )
+            let items: Vec<PopupMenuItem> = options
+                .iter()
+                .map(|opt| PopupMenuItem {
+                    label: opt.name.clone(),
+                    detail: Some(format!("{} shields", opt.cost)),
+                    enabled: true,
+                })
+                .collect();
+
+            let menu = PopupMenu::new(
+                Some("Set Production".to_string()),
+                items,
+                30.0,
+                producing_line_y + line_height,
+                w,
+                h,
+            );
+
+            self.ui_layers.push(UILayer::ProductionPopup {
+                city_id,
+                menu,
+                options: options.clone(),
             });
-
-            if let Some(AvailableCommand::SetProduction { options, .. }) = prod_cmd {
-                if options.is_empty() {
-                    return;
-                }
-
-                let game = self.game_state.as_mut().unwrap();
-                let items: Vec<PopupMenuItem> = options
-                    .iter()
-                    .map(|opt| PopupMenuItem {
-                        label: opt.name.clone(),
-                        detail: Some(format!("{} shields", opt.cost)),
-                        enabled: true,
-                    })
-                    .collect();
-
-                let menu = PopupMenu::new(
-                    Some("Set Production".to_string()),
-                    items,
-                    30.0,
-                    producing_line_y + line_height,
-                    w,
-                    h,
-                );
-
-                game.ui_layers.push(UILayer::ProductionPopup {
-                    city_id,
-                    menu,
-                    options: options.clone(),
-                });
-            }
         }
     }
 
-    fn handle_mouse_click_main_menu(&mut self, button: winit::event::MouseButton) {
-        if button != winit::event::MouseButton::Left {
-            return;
-        }
-        let game = match &mut self.game_state {
-            Some(g) => g,
-            None => return,
-        };
-        let (sx, sy) = game.input.mouse_screen_pos;
-
-        let rs = match &self.render_state {
-            Some(rs) => rs,
-            None => return,
-        };
-        let w = rs.renderer.config.width as f32;
-        let h = rs.renderer.config.height as f32;
+    fn handle_click_main_menu(&mut self, [w, h]: [f32; 2]) {
+        let (sx, sy) = self.input.mouse_screen_pos;
 
         // Close button (X) in top-right: x > w-50, y < 30
         if sx > w - 50.0 && sy < 30.0 {
-            let game = self.game_state.as_mut().unwrap();
-            game.active_screen = UIScreen::Overworld;
+            self.active_screen = UIScreen::Overworld;
             return;
         }
 
@@ -1610,46 +1376,54 @@ impl DesktopApp {
         let menu_x_max = w / 2.0 + 120.0;
 
         if sx >= menu_x_min && sx <= menu_x_max {
-            for (i, _item) in menu::MENU_ITEMS.iter().enumerate() {
+            let clicked = (0..menu::MENU_ITEMS.len()).find(|&i| {
                 let item_y = menu_start_y + i as f32 * item_height;
-                if sy >= item_y && sy < item_y + item_height {
-                    let game = self.game_state.as_mut().unwrap();
-                    match i {
-                        0 => game.active_screen = UIScreen::Overworld,
-                        1 => game.exit_requested = true,
-                        _ => {}
-                    }
-                    return;
-                }
+                sy >= item_y && sy < item_y + item_height
+            });
+            if let Some(i) = clicked {
+                self.activate_menu_item(i);
             }
         }
     }
 
-    fn open_city_view(&mut self, city_id: fc3_core::id::CityId) {
-        let game = match &mut self.game_state {
-            Some(g) => g,
-            None => return,
+    fn open_main_menu(&mut self) {
+        self.input.keys_held.clear();
+        self.active_screen = UIScreen::MainMenu { selected_index: 0 };
+    }
+
+    fn activate_menu_item(&mut self, index: usize) {
+        match index {
+            0 => self.active_screen = UIScreen::Overworld, // Resume Game
+            1 => self.exit_requested = true,               // Exit Game
+            _ => {}
+        }
+    }
+
+    fn open_city_view(&mut self, city_id: CityId) {
+        self.input.keys_held.clear();
+        if self.load_city_view(city_id) {
+            self.active_screen = UIScreen::CityView { city_id };
+        }
+    }
+
+    fn close_city_view(&mut self) {
+        self.active_screen = UIScreen::Overworld;
+        self.city_view_data = None;
+    }
+
+    /// Collect the data of the city view screen. Returns false, and leaves the data as it
+    /// was, if the viewing player has no such city.
+    fn load_city_view(&mut self, city_id: CityId) -> bool {
+        let view = self.view();
+        let Some(city) = view.own_cities.iter().find(|c| c.id == city_id) else {
+            return false;
         };
 
-        game.input.keys_held.clear();
-        let player = game.viewing_player;
-
-        // Get city data from the player view
-        let view = game.view();
-
-        let city = match view.own_cities.iter().find(|c| c.id == city_id) {
-            Some(c) => c.clone(),
-            None => return,
-        };
-
-        // Query tile yields and radius from the engine
-        let tile_yields = game
+        let tile_yields = self
             .engine
-            .query_city_tile_yields(player, city_id)
+            .query_city_tile_yields(self.viewing_player, city_id)
             .unwrap_or_default();
-        let radius_tiles = game.engine.query_city_radius(city_id).unwrap_or_default();
-
-        // Collect tile snapshots for the radius tiles
+        let radius_tiles = self.engine.query_city_radius(city_id).unwrap_or_default();
         let tile_snapshots: Vec<TileSnapshot> = radius_tiles
             .iter()
             .filter_map(|coord| {
@@ -1660,118 +1434,83 @@ impl DesktopApp {
             })
             .collect();
 
-        game.city_view_data = Some(CityViewData {
-            city,
+        self.city_view_data = Some(CityViewData {
+            city: city.clone(),
             tile_yields,
             tile_snapshots,
         });
-        game.active_screen = UIScreen::CityView { city_id };
+        true
     }
 
     fn open_tech_popup(&mut self) {
-        let game = match &mut self.game_state {
-            Some(g) => g,
-            None => return,
+        let available = self.available_commands();
+        let options = available.iter().find_map(|cmd| match cmd {
+            AvailableCommand::SetResearch { options } => Some(options),
+            _ => None,
+        });
+        let Some(options) = options.filter(|options| !options.is_empty()) else {
+            return;
         };
 
-        let available = game.available_commands();
-        let tech_cmd = available
+        let items: Vec<TechItem> = options
             .iter()
-            .find(|cmd| matches!(cmd, AvailableCommand::SetResearch { .. }));
+            .map(|opt| TechItem {
+                id: opt.id.clone(),
+                name: opt.name.clone(),
+                cost: opt.cost,
+            })
+            .collect();
 
-        if let Some(AvailableCommand::SetResearch { options }) = tech_cmd {
-            if options.is_empty() {
-                return;
-            }
-
-            let items: Vec<TechItem> = options
-                .iter()
-                .map(|opt| TechItem {
-                    id: opt.id.clone(),
-                    name: opt.name.clone(),
-                    cost: opt.cost,
-                })
-                .collect();
-
-            game.active_dialog = Some(ActiveDialog::TechSelect { options: items });
-        }
+        self.active_dialog = Some(ActiveDialog::TechSelect { options: items });
     }
 
-    fn handle_right_click(&mut self, target: TileCoord) {
-        let game = match &mut self.game_state {
-            Some(g) => g,
-            None => return,
-        };
-
+    /// Order the selected unit to a tile: attack an enemy next to it, otherwise move.
+    fn order_selected_unit_to(&mut self, target: TileCoord) {
         // Freeze game input during animations
-        if game.animations.is_busy() {
+        if self.animations.is_busy() {
             return;
         }
 
-        let unit_id = match game.input.selected_unit {
-            Some(uid) => uid,
-            None => return,
+        let Some(unit_id) = self.input.selected_unit else {
+            return;
         };
-
-        // Check if current player's turn
-        if game.engine.current_player() != game.viewing_player {
+        if self.engine.current_player() != self.viewing_player {
             return;
         }
 
-        // Determine if there's an adjacent enemy to attack
-        let view = game.view();
-
-        // Find the selected unit's position
-        let unit_pos = match view
-            .known_units
-            .iter()
-            .find(|u| u.id == unit_id)
-            .map(|u| u.position)
-        {
-            Some(p) => p,
-            None => {
-                game.input.selected_unit = None;
-                game.input.goto_mode = false;
-                return;
-            }
+        let view = self.view();
+        let Some(unit) = view.known_units.iter().find(|u| u.id == unit_id) else {
+            self.input.selected_unit = None;
+            self.input.goto_mode = false;
+            return;
         };
 
         // Check if target tile has an adjacent enemy unit (for attack)
-        let enemy_on_target = view
-            .known_units
-            .iter()
-            .find(|u| u.position == target && u.owner != game.viewing_player);
-
         let adjacent = is_adjacent(
-            unit_pos,
+            unit.position,
             target,
             view.map_width,
             view.wrap_x,
             view.map_height,
             view.wrap_y,
         );
+        let enemy_on_target = view
+            .known_units
+            .iter()
+            .find(|u| u.position == target && u.owner != self.viewing_player);
 
-        let cmd = if let Some(enemy) = enemy_on_target {
-            if adjacent {
-                Command::AttackUnit {
-                    attacker: unit_id,
-                    defender: enemy.id,
-                }
-            } else {
-                // Not adjacent — move toward the enemy instead
-                Command::MoveUnit {
-                    unit_id,
-                    destination: target,
-                }
-            }
-        } else {
-            Command::MoveUnit {
+        let cmd = match enemy_on_target {
+            Some(enemy) if adjacent => Command::AttackUnit {
+                attacker: unit_id,
+                defender: enemy.id,
+            },
+            _ => Command::MoveUnit {
                 unit_id,
                 destination: target,
-            }
+            },
         };
 
-        let result = game.submit(game.viewing_player, cmd);
+        let result = self.submit(self.viewing_player, cmd);
 
         // Process events into queued animations
         for event in &result.events {
@@ -1779,24 +1518,24 @@ impl DesktopApp {
                 Event::UnitMoved {
                     unit_id, from, to, ..
                 } => {
-                    let ut = lookup_unit_type_name(&game.engine, *unit_id);
-                    game.animations.queue_move(*unit_id, *from, *to, &ut);
+                    let ut = lookup_unit_type_name(&self.engine, *unit_id);
+                    self.animations.queue_move(*unit_id, *from, *to, &ut);
                 }
                 Event::CombatStarted { tile, .. } => {
-                    game.animations.queue_combat_flash(*tile);
+                    self.animations.queue_combat_flash(*tile);
                 }
                 Event::UnitDestroyed {
                     unit_id: uid, at, ..
                 } => {
-                    game.animations.queue_combat_flash(*at);
+                    self.animations.queue_combat_flash(*at);
                     // If our selected unit was destroyed, deselect
                     if *uid == unit_id {
-                        game.input.selected_unit = None;
-                        game.input.goto_mode = false;
+                        self.input.selected_unit = None;
+                        self.input.goto_mode = false;
                     }
                 }
-                Event::MoveInterrupted { unit_id: _, at, .. } => {
-                    game.animations.queue_combat_flash(*at);
+                Event::MoveInterrupted { at, .. } => {
+                    self.animations.queue_combat_flash(*at);
                 }
                 _ => {}
             }
@@ -1804,328 +1543,190 @@ impl DesktopApp {
 
         // If there were errors, flash the target tile red
         if !result.errors.is_empty() {
-            game.animations.queue_combat_flash(target);
+            self.animations.queue_combat_flash(target);
         }
 
         // Defer auto-cycle until animations finish
-        if let Some(uid) = game.input.selected_unit {
-            let unit_still_moveable = game
-                .view()
+        if let Some(uid) = self.input.selected_unit {
+            let view = self.view();
+            let still_moveable = view
                 .known_units
                 .iter()
-                .find(|u| u.id == uid)
-                .map(|u| u.movement > 0)
-                .unwrap_or(false);
-
-            if !unit_still_moveable {
-                game.pending_auto_cycle = true;
+                .any(|u| u.id == uid && u.movement > 0);
+            if !still_moveable {
+                self.pending_auto_cycle = true;
             }
         }
     }
 
-    fn handle_key(&mut self, key: KeyCode) {
+    fn handle_key(&mut self, key: KeyCode, [screen_w, screen_h]: [f32; 2]) {
         // Component dialog consumes all keys when active
-        if let Some(game) = &mut self.game_state {
-            if game.active_dialog.is_some() {
-                game.dialog_key_pressed = Some(key);
-                return;
-            }
+        if self.active_dialog.is_some() {
+            self.dialog_key_pressed = Some(key);
+            return;
         }
 
         // Layer-first input dispatch
-        if let Some(game) = &mut self.game_state {
-            if !game.ui_layers.is_empty() {
-                if key == KeyCode::Escape {
-                    game.ui_layers.pop();
-                    return;
-                }
-                let top = game.ui_layers.last_mut().unwrap();
-                if let Some(evt) = top.handle_key(key) {
-                    Self::process_layer_event_static(game, evt);
-                }
-                return;
-            }
-        }
-
-        // Toggle debug terminal with backtick/tilde
-        if key == KeyCode::Backquote {
-            if let (Some(game), Some(rs)) = (&mut self.game_state, &self.render_state) {
-                let w = rs.renderer.config.width as f32;
-                let h = rs.renderer.config.height as f32;
-                game.ui_layers.push(UILayer::DebugTerminal {
-                    input_buffer: String::new(),
-                    output_lines: Vec::new(),
-                    screen_w: w,
-                    screen_h: h,
-                });
+        if let Some(top) = self.ui_layers.last_mut() {
+            if key == KeyCode::Escape {
+                self.ui_layers.pop();
+            } else if let Some(event) = top.handle_key(key) {
+                self.process_layer_event(event);
             }
             return;
         }
 
-        let screen = match &self.game_state {
-            Some(g) => g.active_screen.clone(),
-            None => return,
-        };
-        match screen {
+        // Toggle debug terminal with backtick/tilde
+        if key == KeyCode::Backquote {
+            self.ui_layers.push(UILayer::DebugTerminal {
+                input_buffer: String::new(),
+                output_lines: Vec::new(),
+                screen_w,
+                screen_h,
+            });
+            return;
+        }
+
+        match self.active_screen {
             UIScreen::Overworld => self.handle_key_overworld(key),
-            UIScreen::CityView { .. } => self.handle_key_city_view(key),
-            UIScreen::MainMenu { .. } => self.handle_key_main_menu(key),
+            UIScreen::CityView { .. } => {
+                if key == KeyCode::Escape {
+                    self.close_city_view();
+                }
+            }
+            UIScreen::MainMenu { selected_index } => self.handle_key_main_menu(key, selected_index),
         }
     }
 
     fn handle_key_overworld(&mut self, key: KeyCode) {
         // Freeze game input during animations (allow Escape to cancel)
-        if key != KeyCode::Escape {
-            if let Some(game) = &self.game_state {
-                if game.animations.is_busy() {
-                    return;
-                }
-            }
+        if key != KeyCode::Escape && self.animations.is_busy() {
+            return;
         }
         match key {
             KeyCode::Escape => {
-                if let Some(game) = &mut self.game_state {
-                    if game.input.goto_mode {
-                        // Cancel goto mode without deselecting the unit
-                        game.input.goto_mode = false;
-                    } else if game.input.selected_unit.is_some() {
-                        game.input.selected_unit = None;
-                    } else {
-                        // Nothing selected — open main menu
-                        game.input.keys_held.clear();
-                        game.active_screen = UIScreen::MainMenu { selected_index: 0 };
-                    }
-                }
-            }
-            KeyCode::Space => {
-                let is_auto_play = self
-                    .game_state
-                    .as_ref()
-                    .map(|g| g.auto_play)
-                    .unwrap_or(false);
-                if is_auto_play {
-                    if let Some(game) = &mut self.game_state {
-                        game.paused = !game.paused;
-                    }
+                if self.input.goto_mode {
+                    // Cancel goto mode without deselecting the unit
+                    self.input.goto_mode = false;
+                } else if self.input.selected_unit.is_some() {
+                    self.input.selected_unit = None;
                 } else {
-                    self.handle_skip();
+                    self.open_main_menu();
                 }
             }
-            KeyCode::Enter | KeyCode::NumpadEnter => {
-                self.handle_enter();
-            }
-            KeyCode::KeyF => {
-                self.handle_fortify();
-            }
-            KeyCode::KeyG => {
-                if let Some(game) = &mut self.game_state {
-                    if game.input.selected_unit.is_some() {
-                        game.input.goto_mode = true;
-                    }
-                }
-            }
-            key @ (KeyCode::KeyA
-            | KeyCode::KeyB
-            | KeyCode::KeyC
-            | KeyCode::KeyD
-            | KeyCode::KeyE
-            | KeyCode::KeyH
-            | KeyCode::KeyI
-            | KeyCode::KeyJ
-            | KeyCode::KeyK
-            | KeyCode::KeyL
-            | KeyCode::KeyM
-            | KeyCode::KeyN
-            | KeyCode::KeyO
-            | KeyCode::KeyP
-            | KeyCode::KeyQ
-            | KeyCode::KeyR
-            | KeyCode::KeyS
-            | KeyCode::KeyT
-            | KeyCode::KeyU
-            | KeyCode::KeyV
-            | KeyCode::KeyY
-            | KeyCode::KeyZ) => {
-                self.handle_action_hotkey(key);
-            }
-            _ => {}
+            KeyCode::Space if self.auto_play => self.paused = !self.paused,
+            KeyCode::Space => self.handle_skip(),
+            KeyCode::Enter | KeyCode::NumpadEnter => self.handle_enter(),
+            KeyCode::KeyF => self.handle_fortify(),
+            KeyCode::KeyG => self.enter_goto_mode(),
+            _ => self.handle_action_hotkey(key),
         }
     }
 
-    fn handle_key_city_view(&mut self, key: KeyCode) {
-        if key == KeyCode::Escape {
-            if let Some(game) = &mut self.game_state {
-                game.active_screen = UIScreen::Overworld;
-                game.city_view_data = None;
-            }
-        }
-    }
-
-    fn handle_key_main_menu(&mut self, key: KeyCode) {
-        let game = match &mut self.game_state {
-            Some(g) => g,
-            None => return,
-        };
-        match key {
+    fn handle_key_main_menu(&mut self, key: KeyCode, selected_index: usize) {
+        let selected_index = match key {
+            KeyCode::ArrowUp => selected_index.saturating_sub(1),
+            KeyCode::ArrowDown => (selected_index + 1).min(menu::MENU_ITEMS.len() - 1),
             KeyCode::Escape => {
-                game.active_screen = UIScreen::Overworld;
-            }
-            KeyCode::ArrowUp => {
-                if let UIScreen::MainMenu { selected_index } = &mut game.active_screen {
-                    if *selected_index > 0 {
-                        *selected_index -= 1;
-                    }
-                }
-            }
-            KeyCode::ArrowDown => {
-                if let UIScreen::MainMenu { selected_index } = &mut game.active_screen {
-                    if *selected_index < menu::MENU_ITEMS.len() - 1 {
-                        *selected_index += 1;
-                    }
-                }
+                self.active_screen = UIScreen::Overworld;
+                return;
             }
             KeyCode::Enter | KeyCode::NumpadEnter => {
-                if let UIScreen::MainMenu { selected_index } = &game.active_screen {
-                    match *selected_index {
-                        0 => {
-                            // Resume Game
-                            game.active_screen = UIScreen::Overworld;
-                        }
-                        1 => {
-                            // Exit Game
-                            game.exit_requested = true;
-                        }
-                        _ => {}
-                    }
-                }
+                self.activate_menu_item(selected_index);
+                return;
             }
-            _ => {}
-        }
+            _ => return,
+        };
+        self.active_screen = UIScreen::MainMenu { selected_index };
     }
 
-    fn handle_build_city(&mut self) {
-        let game = match &mut self.game_state {
-            Some(g) => g,
-            None => return,
-        };
-        if game.auto_play || game.game_over {
-            return;
-        }
-        let unit_id = match game.input.selected_unit {
-            Some(uid) => uid,
-            None => return,
-        };
-        if game.engine.current_player() != game.viewing_player {
-            return;
-        }
-
-        // Check if build_city action is available for this unit
-        let available = game.available_commands();
-        let can_found = available
-            .iter()
-            .any(|cmd| matches!(cmd, AvailableCommand::UnitAction { unit_id: uid, action_id, .. } if *uid == unit_id && action_id == "build_city"));
-        if !can_found {
-            return;
-        }
-
-        // Queue the BUILD animation before submitting the command — the settler
-        // should remain visible on screen until the animation finishes.
-        let unit_type = lookup_unit_type_name(&game.engine, unit_id);
-        game.animations
-            .queue_named_anim(unit_id, &unit_type, "BUILD", 0.4);
-        game.pending_found_city = Some(unit_id);
-        game.input.selected_unit = None;
-        game.input.goto_mode = false;
+    /// Whether the player may give commands now.
+    fn accepts_commands(&self) -> bool {
+        !self.auto_play && !self.game_over && self.engine.current_player() == self.viewing_player
     }
 
-    fn dispatch_action_box(&mut self, action_id: &str) {
-        match action_id {
+    /// The selected unit, if the player may give it a command now.
+    fn commandable_unit(&self) -> Option<UnitId> {
+        self.input.selected_unit.filter(|_| self.accepts_commands())
+    }
+
+    fn dispatch_action_box(&mut self, action_id: String) {
+        match action_id.as_str() {
             "__fortify" => self.handle_fortify(),
             "__skip" => self.handle_skip(),
-            "__goto" => {
-                if let Some(game) = &mut self.game_state {
-                    if game.input.selected_unit.is_some() {
-                        game.input.goto_mode = true;
-                    }
-                }
-            }
-            "build_city" => self.handle_build_city(),
-            other => {
-                let action_id = other.to_string();
-                let game = match &mut self.game_state {
-                    Some(g) => g,
-                    None => return,
-                };
-                if game.auto_play || game.game_over {
-                    return;
-                }
-                let unit_id = match game.input.selected_unit {
-                    Some(uid) => uid,
-                    None => return,
-                };
-                if game.engine.current_player() != game.viewing_player {
-                    return;
-                }
-                let result = game.submit(
-                    game.viewing_player,
-                    Command::PerformAction { unit_id, action_id },
-                );
-                if result.errors.is_empty() {
-                    game.animations.queue_action_pause(unit_id, 0.3);
-                    game.pending_auto_cycle = true;
-                }
-            }
+            "__goto" => self.enter_goto_mode(),
+            _ => self.perform_action(action_id),
+        }
+    }
+
+    fn enter_goto_mode(&mut self) {
+        if self.input.selected_unit.is_some() {
+            self.input.goto_mode = true;
         }
     }
 
     fn handle_fortify(&mut self) {
-        let game = match &mut self.game_state {
-            Some(g) => g,
-            None => return,
-        };
-        if game.auto_play || game.game_over {
+        let Some(unit_id) = self.commandable_unit() else {
             return;
-        }
-        let unit_id = match game.input.selected_unit {
-            Some(uid) => uid,
-            None => return,
         };
-        if game.engine.current_player() != game.viewing_player {
-            return;
-        }
+        let unit_type = lookup_unit_type_name(&self.engine, unit_id);
 
-        let unit_type = lookup_unit_type_name(&game.engine, unit_id);
-
-        game.submit(game.viewing_player, Command::FortifyUnit { unit_id });
+        self.submit(self.viewing_player, Command::FortifyUnit { unit_id });
 
         // Queue fortify animation (or fallback pause) and defer auto-cycle
-        game.animations.queue_fortify(unit_id, &unit_type);
-        game.pending_auto_cycle = true;
+        self.animations.queue_fortify(unit_id, &unit_type);
+        self.pending_auto_cycle = true;
     }
 
     fn handle_skip(&mut self) {
-        let game = match &mut self.game_state {
-            Some(g) => g,
-            None => return,
-        };
-        if game.auto_play || game.game_over {
+        let Some(unit_id) = self.commandable_unit() else {
             return;
-        }
-        let unit_id = match game.input.selected_unit {
-            Some(uid) => uid,
-            None => return,
         };
-        if game.engine.current_player() != game.viewing_player {
-            return;
-        }
 
-        game.submit(game.viewing_player, Command::SkipUnit { unit_id });
+        self.submit(self.viewing_player, Command::SkipUnit { unit_id });
 
         // Queue a brief pause animation and defer auto-cycle
-        game.animations.queue_action_pause(unit_id, 0.3);
-        game.pending_auto_cycle = true;
+        self.animations.queue_action_pause(unit_id, 0.3);
+        self.pending_auto_cycle = true;
     }
 
+    /// Have the selected unit perform one of the actions its unit type defines.
+    fn perform_action(&mut self, action_id: String) {
+        let Some(unit_id) = self.commandable_unit() else {
+            return;
+        };
+
+        if action_id == "build_city" {
+            let available = self.available_commands();
+            let can_found = available
+                .iter()
+                .any(|cmd| matches!(cmd, AvailableCommand::UnitAction { unit_id: uid, action_id, .. } if *uid == unit_id && action_id == "build_city"));
+            if !can_found {
+                return;
+            }
+
+            // Queue the BUILD animation before submitting the command — the settler
+            // should remain visible on screen until the animation finishes.
+            let unit_type = lookup_unit_type_name(&self.engine, unit_id);
+            self.animations
+                .queue_named_anim(unit_id, &unit_type, "BUILD", 0.4);
+            self.pending_found_city = Some(unit_id);
+            self.input.selected_unit = None;
+            self.input.goto_mode = false;
+            return;
+        }
+
+        let result = self.submit(
+            self.viewing_player,
+            Command::PerformAction { unit_id, action_id },
+        );
+        if result.errors.is_empty() {
+            self.animations.queue_action_pause(unit_id, 0.3);
+            self.pending_auto_cycle = true;
+        }
+    }
+
+    /// The letter of a key that can be an action's hotkey. F and G have fixed meanings.
     fn keycode_to_letter(key: KeyCode) -> Option<char> {
         match key {
             KeyCode::KeyA => Some('a'),
@@ -2133,8 +1734,6 @@ impl DesktopApp {
             KeyCode::KeyC => Some('c'),
             KeyCode::KeyD => Some('d'),
             KeyCode::KeyE => Some('e'),
-            KeyCode::KeyF => Some('f'),
-            KeyCode::KeyG => Some('g'),
             KeyCode::KeyH => Some('h'),
             KeyCode::KeyI => Some('i'),
             KeyCode::KeyJ => Some('j'),
@@ -2150,7 +1749,6 @@ impl DesktopApp {
             KeyCode::KeyT => Some('t'),
             KeyCode::KeyU => Some('u'),
             KeyCode::KeyV => Some('v'),
-            KeyCode::KeyW => Some('w'),
             KeyCode::KeyY => Some('y'),
             KeyCode::KeyZ => Some('z'),
             _ => None,
@@ -2158,256 +1756,171 @@ impl DesktopApp {
     }
 
     fn handle_action_hotkey(&mut self, key: KeyCode) {
-        let letter = match Self::keycode_to_letter(key) {
-            Some(c) => c,
-            None => return,
+        let (Some(letter), Some(selected)) =
+            (Self::keycode_to_letter(key), self.commandable_unit())
+        else {
+            return;
         };
 
-        // Check for a build_city action first (needs special handling for city view)
-        let is_build_city = {
-            let game = match &mut self.game_state {
-                Some(g) => g,
-                None => return,
-            };
-            if game.auto_play || game.game_over {
-                return;
+        // Find an action for this unit with a matching hotkey
+        let available = self.available_commands();
+        let matching_action = available.iter().find_map(|cmd| match cmd {
+            AvailableCommand::UnitAction {
+                unit_id,
+                action_id,
+                hotkey: Some(hotkey),
+                ..
+            } if *unit_id == selected && hotkey.to_lowercase() == letter.to_string() => {
+                Some(action_id.clone())
             }
-            let unit_id = match game.input.selected_unit {
-                Some(uid) => uid,
-                None => return,
-            };
-            if game.engine.current_player() != game.viewing_player {
-                return;
-            }
-
-            // Find an action for this unit with a matching hotkey
-            let available = game.available_commands();
-            let matching_action = available.iter().find_map(|cmd| {
-                if let AvailableCommand::UnitAction {
-                    unit_id: uid,
-                    action_id,
-                    hotkey,
-                    ..
-                } = cmd
-                {
-                    if *uid == unit_id
-                        && hotkey
-                            .as_ref()
-                            .is_some_and(|h| h.to_lowercase() == letter.to_string())
-                    {
-                        return Some(action_id.clone());
-                    }
-                }
-                None
-            });
-
-            match matching_action {
-                Some(ref id) if id == "build_city" => true,
-                Some(action_id) => {
-                    let result = game.submit(
-                        game.viewing_player,
-                        Command::PerformAction { unit_id, action_id },
-                    );
-                    if result.errors.is_empty() {
-                        game.animations.queue_action_pause(unit_id, 0.3);
-                        game.pending_auto_cycle = true;
-                    }
-                    return;
-                }
-                None => return,
-            }
-        };
-
-        if is_build_city {
-            self.handle_build_city();
+            _ => None,
+        });
+        if let Some(action_id) = matching_action {
+            self.perform_action(action_id);
         }
     }
 
     /// Enter key handler: cycles through unhandled units, then ends the turn.
     fn handle_enter(&mut self) {
-        // Check preconditions and try unit cycling
-        let has_units = {
-            let game = match &mut self.game_state {
-                Some(g) => g,
-                None => return,
-            };
-            if game.auto_play || game.game_over {
-                return;
-            }
-            if game.engine.current_player() != game.viewing_player {
-                return;
-            }
-            Self::select_next_unit(game)
-        };
+        if self.accepts_commands() && !self.select_next_unit() {
+            self.end_turn();
+        }
+    }
 
-        if has_units {
+    fn end_turn(&mut self) {
+        self.input.selected_unit = None;
+        self.input.goto_mode = false;
+        let result = self.submit(self.viewing_player, Command::EndTurn);
+        if !result.errors.is_empty() {
             return;
         }
 
-        // No unhandled units — end turn
-        self.handle_end_turn();
-    }
+        // Process AI turns until it's the human's turn again (or game over)
+        self.process_ai_turns();
 
-    fn handle_end_turn(&mut self) {
-        let needs_tech = {
-            let game = match &mut self.game_state {
-                Some(g) => g,
-                None => return,
-            };
-            if game.auto_play || game.game_over {
-                return;
-            }
-            if game.engine.current_player() != game.viewing_player {
-                return;
-            }
+        // Reset cycle index for new turn and select first unit
+        self.input.unit_cycle_index = 0;
+        self.select_next_unit();
 
-            // Submit EndTurn for the human player
-            game.input.selected_unit = None;
-            game.input.goto_mode = false;
-            let result = game.submit(game.viewing_player, Command::EndTurn);
-
-            if !result.errors.is_empty() {
-                return;
-            }
-
-            // Process AI turns until it's the human's turn again (or game over)
-            Self::process_ai_turns(game);
-
-            // Reset cycle index for new turn and select first unit
-            game.input.unit_cycle_index = 0;
-            Self::select_next_unit(game);
-
-            // Check if tech popup needed at turn start:
-            // player has science income but no research selected
-            let view = game.view();
-            view.science_per_turn > 0 && view.researching.is_none()
-        };
-
-        if needs_tech {
+        // Check if tech popup needed at turn start:
+        // player has science income but no research selected
+        let view = self.view();
+        if view.science_per_turn > 0 && view.researching.is_none() {
             self.open_tech_popup();
         }
     }
 
     /// Run all AI player turns until it's the human player's turn again.
-    fn process_ai_turns(game: &mut GameState) {
-        let human = game.viewing_player;
-        let mut safety = 0;
-        let max_iterations = 5000; // prevent infinite loop
-
-        while game.engine.current_player() != human && !game.game_over && safety < max_iterations {
-            safety += 1;
-
-            if game.engine.is_game_over().is_some() {
-                game.game_over = true;
+    fn process_ai_turns(&mut self) {
+        // The limit prevents an infinite loop
+        for _ in 0..5000 {
+            if self.engine.current_player() == self.viewing_player || self.game_over {
                 break;
             }
-
-            let current = game.engine.current_player();
-            if !game.engine.is_player_alive(current) {
-                game.submit(current, Command::EndTurn);
-                continue;
+            if let Some((mut events, _)) = self.run_ai_command() {
+                // Only animate what the human player can see
+                events.retain(|event| match event {
+                    Event::UnitMoved { from, to, .. } => {
+                        self.sees_tile(*from) || self.sees_tile(*to)
+                    }
+                    Event::CombatStarted { tile, .. } => self.sees_tile(*tile),
+                    Event::UnitDestroyed { at, .. } => self.sees_tile(*at),
+                    _ => false,
+                });
+                self.animate_ai_events(&events);
             }
+        }
+    }
 
-            let view = game.engine.player_view(current);
-            let available = game.engine.available_commands(current);
-            let agent_idx = current.0 as usize;
-            let cmd = game.agents[agent_idx].decide(&view, &available);
+    /// Spectator mode: run one AI command, and switch to the view of the next player at
+    /// the end of a turn.
+    fn step_ai(&mut self) {
+        if self.game_over || self.paused {
+            return;
+        }
+        if let Some((events, ended_turn)) = self.run_ai_command() {
+            self.animate_ai_events(&events);
+            if ended_turn {
+                self.viewing_player = self.engine.current_player();
+                self.invalidate_cached_state();
+            }
+        }
+    }
 
-            let result = game.submit(current, cmd);
+    /// Submit the next command of the current player's agent. Returns its events and
+    /// whether it ended the turn, or None if the game is over or the player is dead.
+    fn run_ai_command(&mut self) -> Option<(Vec<Event>, bool)> {
+        if self.engine.is_game_over().is_some() {
+            self.game_over = true;
+            return None;
+        }
 
-            // Queue animations for events visible to the human player
-            for event in &result.events {
-                match event {
-                    Event::UnitMoved {
-                        unit_id, from, to, ..
-                    } => {
-                        // Only animate if human can see either the from or to tile
-                        if game.sees_tile(*from) || game.sees_tile(*to) {
-                            let ut = lookup_unit_type_name(&game.engine, *unit_id);
-                            game.animations.start_move(*unit_id, *from, *to, &ut);
-                        }
-                    }
-                    Event::CombatStarted { tile, .. } => {
-                        if game.sees_tile(*tile) {
-                            game.animations.start_combat_flash(*tile);
-                        }
-                    }
-                    Event::UnitDestroyed { at, .. } => {
-                        if game.sees_tile(*at) {
-                            game.animations.start_combat_flash(*at);
-                        }
-                    }
-                    _ => {}
+        let current = self.engine.current_player();
+        if !self.engine.is_player_alive(current) {
+            self.submit(current, Command::EndTurn);
+            return None;
+        }
+
+        let view = self.engine.player_view(current);
+        let available = self.engine.available_commands(current);
+        let cmd = self.agents[current.0 as usize].decide(&view, &available);
+        let ends_turn = matches!(cmd, Command::EndTurn);
+        let result = self.submit(current, cmd);
+
+        self.game_over = self.engine.is_game_over().is_some();
+        Some((result.events, ends_turn))
+    }
+
+    fn animate_ai_events(&mut self, events: &[Event]) {
+        for event in events {
+            match event {
+                Event::UnitMoved {
+                    unit_id, from, to, ..
+                } => {
+                    let ut = lookup_unit_type_name(&self.engine, *unit_id);
+                    self.animations.start_move(*unit_id, *from, *to, &ut);
                 }
-            }
-
-            if game.engine.is_game_over().is_some() {
-                game.game_over = true;
-                break;
+                Event::CombatStarted { tile, .. } => {
+                    self.animations.start_combat_flash(*tile);
+                }
+                Event::UnitDestroyed { at, .. } => {
+                    self.animations.start_combat_flash(*at);
+                }
+                _ => {}
             }
         }
     }
 
     /// Process an event returned from a UI layer.
-    fn process_layer_event_static(game: &mut GameState, event: LayerEvent) {
+    fn process_layer_event(&mut self, event: LayerEvent) {
         match event {
             LayerEvent::Consumed => {}
             LayerEvent::Close => {
-                game.ui_layers.pop();
+                self.ui_layers.pop();
             }
             LayerEvent::ProductionSelected { city_id, item } => {
-                game.submit(
-                    game.viewing_player,
+                self.submit(
+                    self.viewing_player,
                     Command::SetProduction { city_id, item },
                 );
-                game.ui_layers.pop();
+                self.ui_layers.pop();
 
                 // Refresh city view data if we're in city view for this city
-                if let UIScreen::CityView {
-                    city_id: view_city_id,
-                } = &game.active_screen
+                if matches!(self.active_screen, UIScreen::CityView { city_id: shown } if shown == city_id)
                 {
-                    if *view_city_id == city_id {
-                        // Refresh city view data
-                        let player = game.viewing_player;
-                        let view = game.view();
-                        if let Some(city) = view.own_cities.iter().find(|c| c.id == city_id) {
-                            let tile_yields = game
-                                .engine
-                                .query_city_tile_yields(player, city_id)
-                                .unwrap_or_default();
-                            let radius_tiles =
-                                game.engine.query_city_radius(city_id).unwrap_or_default();
-                            let tile_snapshots: Vec<TileSnapshot> = radius_tiles
-                                .iter()
-                                .filter_map(|coord| {
-                                    view.visible_tiles
-                                        .iter()
-                                        .find(|t| t.coord == *coord)
-                                        .cloned()
-                                })
-                                .collect();
-                            game.city_view_data = Some(CityViewData {
-                                city: city.clone(),
-                                tile_yields,
-                                tile_snapshots,
-                            });
-                        }
-                    }
+                    self.load_city_view(city_id);
                 }
             }
-            LayerEvent::DebugCommand { command } => {
-                Self::process_debug_command(game, &command);
-            }
+            LayerEvent::DebugCommand { command } => self.process_debug_command(&command),
         }
     }
 
-    fn process_debug_command(game: &mut GameState, command: &str) {
+    fn process_debug_command(&mut self, command: &str) {
         let response = match command {
             "reveal" => {
-                game.debug_reveal = !game.debug_reveal;
-                game.invalidate_cached_state();
-                if game.debug_reveal {
+                self.debug_reveal = !self.debug_reveal;
+                self.invalidate_cached_state();
+                if self.debug_reveal {
                     "Map revealed.".to_string()
                 } else {
                     "Fog of war restored.".to_string()
@@ -2416,20 +1929,20 @@ impl DesktopApp {
             "help" => "Commands: reveal, help".to_string(),
             _ => format!("Unknown command: {command}"),
         };
-        if let Some(UILayer::DebugTerminal { output_lines, .. }) = game.ui_layers.last_mut() {
+        if let Some(UILayer::DebugTerminal { output_lines, .. }) = self.ui_layers.last_mut() {
             output_lines.push(response);
         }
     }
 
     /// Select the next unhandled unit belonging to the human player, cycling
     /// through them by `unit_cycle_index`. Returns true if a unit was selected.
-    fn select_next_unit(game: &mut GameState) -> bool {
-        let view = game.view();
+    fn select_next_unit(&mut self) -> bool {
+        let view = self.view();
         let mut eligible: Vec<_> = view
             .known_units
             .iter()
             .filter(|u| {
-                u.owner == game.viewing_player
+                u.owner == self.viewing_player
                     && u.movement > 0
                     && !u.fortified
                     && !u.skipped
@@ -2441,1005 +1954,973 @@ impl DesktopApp {
         // Stable ordering by unit ID
         eligible.sort_by_key(|(id, _)| (id.index, id.generation));
 
-        game.input.goto_mode = false;
+        self.input.goto_mode = false;
 
         if eligible.is_empty() {
-            game.input.selected_unit = None;
+            self.input.selected_unit = None;
             return false;
         }
 
-        let idx = game.input.unit_cycle_index % eligible.len();
+        let idx = self.input.unit_cycle_index % eligible.len();
         let (uid, pos) = eligible[idx];
-        game.input.selected_unit = Some(uid);
-        game.camera.center_on(pos);
-        game.input.unit_cycle_index = idx + 1;
+        self.input.selected_unit = Some(uid);
+        self.camera.center_on(pos);
+        self.input.unit_cycle_index = idx + 1;
         true
     }
 
-    fn update_and_render(&mut self) {
-        // --- Frame-common update ---
-        let game = match &mut self.game_state {
-            Some(g) => g,
-            None => return,
-        };
-
+    /// Advance the clocks, the camera, the AI players in spectator mode and the
+    /// animations by one frame. Returns the unit whose BUILD animation has finished, which
+    /// founds its city after this frame is drawn.
+    fn update(&mut self) -> Option<UnitId> {
         let now = Instant::now();
-        let dt = now.duration_since(game.last_frame).as_secs_f32();
-        game.last_frame = now;
+        let dt = now.duration_since(self.last_frame).as_secs_f32();
+        self.last_frame = now;
 
-        game.frame_count += 1;
-        game.fps_timer += dt;
-        if game.fps_timer >= 1.0 {
-            game.current_fps = game.frame_count as f32 / game.fps_timer;
-            game.frame_count = 0;
-            game.fps_timer = 0.0;
+        self.frame_count += 1;
+        self.fps_timer += dt;
+        if self.fps_timer >= 1.0 {
+            self.current_fps = self.frame_count as f32 / self.fps_timer;
+            self.frame_count = 0;
+            self.fps_timer = 0.0;
         }
 
         // Camera pan from held keys (only in overworld)
-        if matches!(game.active_screen, UIScreen::Overworld) {
+        if matches!(self.active_screen, UIScreen::Overworld) {
             let pan_speed = 15.0;
+            let held = |arrow, letter| {
+                self.input.keys_held.contains(&arrow) || self.input.keys_held.contains(&letter)
+            };
             let mut dx = 0.0f32;
             let mut dy = 0.0f32;
-            if game.input.keys_held.contains(&KeyCode::ArrowLeft)
-                || game.input.keys_held.contains(&KeyCode::KeyA)
-            {
+            if held(KeyCode::ArrowLeft, KeyCode::KeyA) {
                 dx -= pan_speed * dt;
             }
-            if game.input.keys_held.contains(&KeyCode::ArrowRight)
-                || game.input.keys_held.contains(&KeyCode::KeyD)
-            {
+            if held(KeyCode::ArrowRight, KeyCode::KeyD) {
                 dx += pan_speed * dt;
             }
-            if game.input.keys_held.contains(&KeyCode::ArrowUp)
-                || game.input.keys_held.contains(&KeyCode::KeyW)
-            {
+            if held(KeyCode::ArrowUp, KeyCode::KeyW) {
                 dy -= pan_speed * dt;
             }
-            if game.input.keys_held.contains(&KeyCode::ArrowDown)
-                || game.input.keys_held.contains(&KeyCode::KeyS)
-            {
+            if held(KeyCode::ArrowDown, KeyCode::KeyS) {
                 dy += pan_speed * dt;
             }
             if dx != 0.0 || dy != 0.0 {
-                game.camera
-                    .pan(-dx * game.camera.zoom, -dy * game.camera.zoom);
+                self.camera
+                    .pan(-dx * self.camera.zoom, -dy * self.camera.zoom);
             }
         }
 
         // AI step timer
-        if game.auto_play {
-            game.ai_timer += dt;
-            if game.ai_timer >= AI_STEP_INTERVAL {
-                game.ai_timer -= AI_STEP_INTERVAL;
-                Self::step_ai(game);
+        if self.auto_play {
+            self.ai_timer += dt;
+            if self.ai_timer >= AI_STEP_INTERVAL {
+                self.ai_timer -= AI_STEP_INTERVAL;
+                self.step_ai();
             }
         }
 
-        game.animations.update(dt);
+        self.animations.update(dt);
+        if self.animations.is_busy() {
+            return None;
+        }
 
         // Auto-cycle when queued animations finish
-        if !game.animations.is_busy() && game.pending_auto_cycle {
-            game.pending_auto_cycle = false;
-            Self::select_next_unit(game);
+        if self.pending_auto_cycle {
+            self.pending_auto_cycle = false;
+            self.select_next_unit();
         }
-
-        // When the BUILD animation finishes, submit the deferred build_city command
-        // and open the city view.
-        let deferred_found = if !game.animations.is_busy() {
-            game.pending_found_city.take()
-        } else {
-            None
-        };
-
-        // --- Screen-specific rendering ---
-        let screen = game.active_screen.clone();
-        match screen {
-            UIScreen::Overworld => self.render_overworld(),
-            UIScreen::CityView { city_id } => self.render_city_view(city_id),
-            UIScreen::MainMenu { selected_index } => {
-                // Render overworld as background, then overlay the menu
-                self.render_overworld_and_menu(selected_index);
-            }
-        }
-
-        // Submit the deferred build_city command now that the animation is done
-        if let Some(unit_id) = deferred_found {
-            let game = match &mut self.game_state {
-                Some(g) => g,
-                None => return,
-            };
-            let result = game.submit(
-                game.viewing_player,
-                Command::PerformAction {
-                    unit_id,
-                    action_id: "build_city".to_string(),
-                },
-            );
-            if let Some(cid) = result.events.iter().find_map(|e| match e {
-                Event::CityFounded { city_id, .. } => Some(*city_id),
-                _ => None,
-            }) {
-                self.open_city_view(cid);
-            }
-        }
+        self.pending_found_city.take()
     }
 
-    fn render_overworld(&mut self) {
-        let (game, rs) = match (&mut self.game_state, &mut self.render_state) {
-            (Some(g), Some(r)) => (g, r),
-            _ => return,
-        };
-
-        let view = game.view();
-
-        let (path_lines, path_turns_info) = if !game.auto_play {
-            Self::compute_path_preview(game)
-        } else {
-            (Vec::new(), None)
-        };
-
-        let wrap_offsets = game.camera.wrap_offsets();
-
-        let pulse_time = game.frame_count as f32 * 0.016;
-        let selection_pulse = 0.35 + 0.15 * (pulse_time * 4.0).sin();
-
-        let selected_tile = game.input.selected_unit.and_then(|uid| {
-            view.known_units
-                .iter()
-                .find(|u| u.id == uid)
-                .map(|u| u.position)
+    /// Submit the build_city command deferred until the BUILD animation finished, and open
+    /// the city view.
+    fn found_city(&mut self, unit_id: UnitId) {
+        let result = self.submit(
+            self.viewing_player,
+            Command::PerformAction {
+                unit_id,
+                action_id: "build_city".to_string(),
+            },
+        );
+        let founded = result.events.iter().find_map(|e| match e {
+            Event::CityFounded { city_id, .. } => Some(*city_id),
+            _ => None,
         });
+        if let Some(city_id) = founded {
+            self.open_city_view(city_id);
+        }
+    }
+}
 
-        let overlays = TileOverlays {
-            flash_tiles: game.animations.combat_flash_tiles(),
-            hovered_tile: game.input.hovered_tile,
-            selected_tile,
-            selection_pulse,
+impl DesktopApp {
+    fn update_and_render(&mut self) {
+        let (Some(game), Some(rs)) = (&mut self.game_state, &mut self.render_state) else {
+            return;
         };
 
-        rs.upload_map(&view, game.state_version, &wrap_offsets, overlays);
-        let path_line_instances = apply_wrap_path_line(&path_lines, &wrap_offsets);
+        let founding_unit = game.update();
 
-        // Build selection circle instance for the selected unit's tile
-        let selection_circle_instances: Vec<SelectionCircleInstance> =
-            if let Some(tile) = selected_tile {
-                wrap_offsets
-                    .iter()
-                    .map(|off| SelectionCircleInstance {
-                        position: [tile.x as f32 + off, tile.y as f32],
-                        alpha: selection_pulse,
-                        _pad: 0.0,
-                    })
-                    .collect()
-            } else {
-                Vec::new()
-            };
+        match game.active_screen {
+            UIScreen::Overworld => render_overworld(game, rs),
+            UIScreen::CityView { .. } => render_city_view(game, rs),
+            // Render overworld as background, then overlay the menu
+            UIScreen::MainMenu { selected_index } => {
+                render_overworld_and_menu(game, rs, selected_index);
+            }
+        }
 
-        let (unit_instances, unit_batches) = build_unit_instances(
-            &view,
-            &game.animations,
-            &rs.renderer.unit_atlas,
-            game.input.selected_unit,
-            &game.input.tile_stack_index,
-            game.viewing_player,
-            &wrap_offsets,
-        );
+        if let Some(unit_id) = founding_unit {
+            game.found_city(unit_id);
+        }
+    }
+}
 
-        let camera_uniform = game.camera.to_uniform();
-        let turn = game.engine.current_turn();
-        let viewing_player = game.viewing_player;
-        let game_over = game.game_over;
-        let paused = game.paused;
-        let fps = game.current_fps;
-        let winner = game.engine.is_game_over();
-        let camera_center_x = game.camera.center_x;
-        let camera_center_y = game.camera.center_y;
-        let camera_zoom = game.camera.zoom;
+fn render_overworld(game: &mut GameState, rs: &mut RenderState) {
+    let view = game.view();
 
-        let map_height_f = view.map_height as f32;
+    let (path_lines, path_turns_info) = game.path_preview();
 
-        // Build action hints and action boxes for selected unit from available commands
-        let ui_atlas_w = rs.renderer.ui_atlas.width;
-        let ui_atlas_h = rs.renderer.ui_atlas.height;
-        let ui_layer_h = rs.renderer.ui_atlas_layer_height;
-        game.action_boxes.clear();
-        if let Some(uid) = game.input.selected_unit {
-            if !game.auto_play && !game.game_over {
-                let available = game.available_commands();
-                let mut has_fortify = false;
-                let mut has_skip = false;
-                let mut has_move = false;
-                for cmd in available.iter() {
-                    match cmd {
-                        AvailableCommand::Move { unit_id, .. } if *unit_id == uid => {
-                            has_move = true;
-                        }
-                        AvailableCommand::Fortify { unit_id } if *unit_id == uid => {
-                            has_fortify = true;
-                        }
-                        AvailableCommand::Skip { unit_id } if *unit_id == uid => {
-                            has_skip = true;
-                        }
-                        AvailableCommand::UnitAction {
-                            unit_id,
-                            name,
-                            hotkey,
-                            action_id,
-                            icon_atlas_pos,
-                            ..
-                        } if *unit_id == uid => {
-                            let (col, row) = icon_atlas_pos.unwrap_or((7, 4));
-                            game.action_boxes.push((
-                                build_action_uibox(
-                                    0.0,
-                                    0.0,
-                                    icon_uvs_from_pos(col, row, ui_atlas_w, ui_atlas_h, ui_layer_h),
-                                ),
-                                action_id.clone(),
-                            ));
-                        }
-                        _ => {}
+    let wrap_offsets = game.camera.wrap_offsets();
+
+    let pulse_time = game.frame_count as f32 * 0.016;
+    let selection_pulse = 0.35 + 0.15 * (pulse_time * 4.0).sin();
+
+    let selected_tile = game.input.selected_unit.and_then(|uid| {
+        view.known_units
+            .iter()
+            .find(|u| u.id == uid)
+            .map(|u| u.position)
+    });
+
+    let overlays = TileOverlays {
+        flash_tiles: game.animations.combat_flash_tiles(),
+        hovered_tile: game.input.hovered_tile,
+        selected_tile,
+        selection_pulse,
+    };
+
+    rs.upload_map(&view, game.state_version, &wrap_offsets, overlays);
+    let path_line_instances = apply_wrap_path_line(&path_lines, &wrap_offsets);
+
+    // Build selection circle instance for the selected unit's tile
+    let selection_circle_instances: Vec<SelectionCircleInstance> = if let Some(tile) = selected_tile
+    {
+        wrap_offsets
+            .iter()
+            .map(|off| SelectionCircleInstance {
+                position: [tile.x as f32 + off, tile.y as f32],
+                alpha: selection_pulse,
+                _pad: 0.0,
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
+
+    let (unit_instances, unit_batches) = build_unit_instances(
+        &view,
+        &game.animations,
+        &rs.renderer.unit_atlas,
+        game.input.selected_unit,
+        &game.input.tile_stack_index,
+        game.viewing_player,
+        &wrap_offsets,
+    );
+
+    let camera_uniform = game.camera.to_uniform();
+    let turn = game.engine.current_turn();
+    let viewing_player = game.viewing_player;
+    let game_over = game.game_over;
+    let paused = game.paused;
+    let fps = game.current_fps;
+    let winner = game.engine.is_game_over();
+    let camera_center_x = game.camera.center_x;
+    let camera_center_y = game.camera.center_y;
+    let camera_zoom = game.camera.zoom;
+
+    let map_height_f = view.map_height as f32;
+
+    // Build action hints and action boxes for selected unit from available commands
+    let ui_atlas_w = rs.renderer.ui_atlas.width;
+    let ui_atlas_h = rs.renderer.ui_atlas.height;
+    let ui_layer_h = rs.renderer.ui_atlas_layer_height;
+    game.action_boxes.clear();
+    if let Some(uid) = game.input.selected_unit {
+        if !game.auto_play && !game.game_over {
+            let available = game.available_commands();
+            let mut has_fortify = false;
+            let mut has_skip = false;
+            let mut has_move = false;
+            for cmd in available.iter() {
+                match cmd {
+                    AvailableCommand::Move { unit_id, .. } if *unit_id == uid => {
+                        has_move = true;
                     }
-                }
-                // Prepend fortify and skip buttons
-                if has_skip {
-                    game.action_boxes.insert(
-                        0,
-                        (
+                    AvailableCommand::Fortify { unit_id } if *unit_id == uid => {
+                        has_fortify = true;
+                    }
+                    AvailableCommand::Skip { unit_id } if *unit_id == uid => {
+                        has_skip = true;
+                    }
+                    AvailableCommand::UnitAction {
+                        unit_id,
+                        name,
+                        hotkey,
+                        action_id,
+                        icon_atlas_pos,
+                        ..
+                    } if *unit_id == uid => {
+                        let (col, row) = icon_atlas_pos.unwrap_or((7, 4));
+                        game.action_boxes.push((
                             build_action_uibox(
                                 0.0,
                                 0.0,
-                                icon_uvs_from_pos(0, 0, ui_atlas_w, ui_atlas_h, ui_layer_h),
+                                icon_uvs_from_pos(col, row, ui_atlas_w, ui_atlas_h, ui_layer_h),
                             ),
-                            "__skip".to_string(),
-                        ),
-                    );
-                }
-                if has_fortify {
-                    game.action_boxes.insert(
-                        0,
-                        (
-                            build_action_uibox(
-                                0.0,
-                                0.0,
-                                icon_uvs_from_pos(2, 0, ui_atlas_w, ui_atlas_h, ui_layer_h),
-                            ),
-                            "__fortify".to_string(),
-                        ),
-                    );
-                }
-                if has_move {
-                    game.action_boxes.insert(
-                        0,
-                        (
-                            build_action_uibox(
-                                0.0,
-                                0.0,
-                                icon_uvs_from_pos(4, 0, ui_atlas_w, ui_atlas_h, ui_layer_h),
-                            ),
-                            "__goto".to_string(),
-                        ),
-                    );
+                            action_id.clone(),
+                        ));
+                    }
+                    _ => {}
                 }
             }
-        }
-        // Position action boxes centered at the bottom of the screen
-        {
-            let vw = rs.renderer.config.width as f32;
-            let vh = rs.renderer.config.height as f32;
-            let btn_size = 32.0;
-            let gap = 4.0;
-            let total_w = game.action_boxes.len() as f32 * (btn_size + gap) - gap;
-            let start_x = (vw - total_w) / 2.0;
-            let btn_y = vh - btn_size - 34.0; // above the bottom HUD text
-            for (i, (b, _)) in game.action_boxes.iter_mut().enumerate() {
-                b.x = start_x + i as f32 * (btn_size + gap);
-                b.y = btn_y;
-            }
-        }
-
-        // Right box: top text (unit info) — 3 lines
-        let mut right_box_unit_lines: Vec<String> = game
-            .input
-            .selected_unit
-            .and_then(|uid| {
-                let u = view.known_units.iter().find(|u| u.id == uid)?;
-                let terrain_name = view
-                    .visible_tiles
-                    .iter()
-                    .find(|t| t.coord == u.position)
-                    .map(|t| {
-                        let veg = match t.vegetation {
-                            Vegetation::Forest => "Forest ",
-                            Vegetation::Jungle => "Jungle ",
-                            Vegetation::None => "",
-                        };
-                        format!("{}{:?}", veg, t.terrain)
-                    })
-                    .unwrap_or_default();
-                Some(vec![
-                    u.unit_type_name.clone(),
-                    "Regular".to_string(),
-                    format!(
-                        "{}.{}.{}/{}",
-                        u.attack,
-                        u.defense,
-                        u.movement / 3,
-                        u.max_movement / 3
+            // Prepend fortify and skip buttons
+            if has_skip {
+                game.action_boxes.insert(
+                    0,
+                    (
+                        build_action_uibox(
+                            0.0,
+                            0.0,
+                            icon_uvs_from_pos(0, 0, ui_atlas_w, ui_atlas_h, ui_layer_h),
+                        ),
+                        "__skip".to_string(),
                     ),
-                    terrain_name,
-                ])
-            })
-            .unwrap_or_default();
-
-        // Right box: bottom text (civ, gold, research) — 3 lines
-        let civ_name = view.civ_name.as_deref().unwrap_or("Unknown");
-        let gold_delta = view.gold_per_turn;
-        let gold_delta_str = if gold_delta >= 0 {
-            format!("+{}", gold_delta)
-        } else {
-            format!("{}", gold_delta)
-        };
-        let research_line = match (&view.researching_name, view.research_turns_left) {
-            (Some(name), Some(turns)) if turns >= 0 => {
-                format!("{} ({} turns)", name, turns)
+                );
             }
-            (Some(name), _) => name.clone(),
-            (None, _) => String::new(),
-        };
-        let mut right_box_bottom_lines = vec![
-            format!("{} - Despotism", civ_name),
-            format!("{} Gold ({} per turn)", view.gold, gold_delta_str),
-            research_line,
-        ];
-        let auto_play = game.auto_play;
-
-        let can_end_turn = if auto_play {
-            false
-        } else {
-            let has_unhandled = view.known_units.iter().any(|u| {
-                u.owner == viewing_player
-                    && u.movement > 0
-                    && !u.fortified
-                    && !u.skipped
-                    && u.current_action.is_none()
-            });
-            let has_idle_city = view.own_cities.iter().any(|c| c.producing.is_none());
-            let needs_research = view.researching.is_none() && !view.own_cities.is_empty();
-            !has_unhandled && !has_idle_city && !needs_research
-        };
-        if can_end_turn && right_box_unit_lines.is_empty() {
-            right_box_unit_lines.push("ENTER for next turn".to_string());
-        }
-
-        // Compute screen position for path turns label
-        let path_turns_screen: Option<(f32, f32, String)> =
-            path_turns_info.map(|(coord, turns)| {
-                let lx = coord.x as f32 + 0.5;
-                let ly = coord.y as f32 + 0.5;
-                let display_y = camera::adjust_y_for_wrap(lx, ly, map_height_f, view.wrap_y);
-                let (ix, iy) = logical_to_iso(lx, display_y);
-                (ix, iy, turns.to_string())
-            });
-
-        let (mut layer_rects, mut layer_texts) = build_layer_visuals(&game.ui_layers);
-
-        // Build component dialog (if active)
-        let width = rs.renderer.config.width;
-        let height = rs.renderer.config.height;
-        let vw = width as f32;
-        let vh = height as f32;
-
-        // Build city banner data (screen positions + text lines)
-        let mut city_banners: Vec<CityBannerInfo> = Vec::new();
-        for c in view.own_cities.iter().chain(view.known_cities.iter()) {
-            let cx = c.position.x as f32 + 0.5;
-            let cy = c.position.y as f32 + 0.5;
-            let color = player_color(c.owner);
-
-            let turns_to_growth = match (c.food_per_turn, c.food_stockpile, c.food_growth_threshold)
-            {
-                (Some(fpt), Some(fs), Some(fgt)) if fpt > 0 => Some(((fgt - fs) + fpt - 1) / fpt),
-                _ => None,
-            };
-            let turns_to_production =
-                match (c.shields_per_turn, c.shield_stockpile, c.production_cost) {
-                    (Some(spt), Some(ss), Some(pc)) if spt > 0 => Some(((pc - ss) + spt - 1) / spt),
-                    _ => None,
-                };
-
-            let line1 = match turns_to_growth {
-                Some(t) => format!("{}: {}", c.name, t),
-                None => c.name.clone(),
-            };
-            let line2 = match (&c.producing, turns_to_production) {
-                (Some(prod), Some(t)) => format!("{}: {}", prod, t),
-                (Some(prod), None) => prod.clone(),
-                _ => String::new(),
-            };
-            let text_w =
-                line1.len().max(line2.len().max(1)) as f32 * BANNER_CHAR_W + BANNER_TEXT_PAD;
-
-            for off in &wrap_offsets {
-                let lx = cx + off;
-                let display_y = camera::adjust_y_for_wrap(lx, cy, map_height_f, view.wrap_y);
-                let (ix, iy) = logical_to_iso(lx, display_y);
-                let screen_x = (ix - camera_center_x) * camera_zoom + vw / 2.0;
-                let screen_y = (iy - camera_center_y) * camera_zoom + vh / 2.0;
-
-                if screen_x < -200.0
-                    || screen_x > vw + 200.0
-                    || screen_y < -50.0
-                    || screen_y > vh + 50.0
-                {
-                    continue;
-                }
-
-                city_banners.push(CityBannerInfo {
-                    screen_x,
-                    screen_y,
-                    pop: c.population,
-                    color,
-                    line1: line1.clone(),
-                    line2: line2.clone(),
-                    text_w,
-                });
+            if has_fortify {
+                game.action_boxes.insert(
+                    0,
+                    (
+                        build_action_uibox(
+                            0.0,
+                            0.0,
+                            icon_uvs_from_pos(2, 0, ui_atlas_w, ui_atlas_h, ui_layer_h),
+                        ),
+                        "__fortify".to_string(),
+                    ),
+                );
+            }
+            if has_move {
+                game.action_boxes.insert(
+                    0,
+                    (
+                        build_action_uibox(
+                            0.0,
+                            0.0,
+                            icon_uvs_from_pos(4, 0, ui_atlas_w, ui_atlas_h, ui_layer_h),
+                        ),
+                        "__goto".to_string(),
+                    ),
+                );
             }
         }
+    }
+    // Position action boxes centered at the bottom of the screen
+    {
+        let vw = rs.renderer.config.width as f32;
+        let vh = rs.renderer.config.height as f32;
+        let btn_size = 32.0;
+        let gap = 4.0;
+        let total_w = game.action_boxes.len() as f32 * (btn_size + gap) - gap;
+        let start_x = (vw - total_w) / 2.0;
+        let btn_y = vh - btn_size - 34.0; // above the bottom HUD text
+        for (i, (b, _)) in game.action_boxes.iter_mut().enumerate() {
+            b.x = start_x + i as f32 * (btn_size + gap);
+            b.y = btn_y;
+        }
+    }
 
-        let mut dialog_nine_slices: Vec<UITexturedRectInstance> = Vec::new();
-        let mut advisor_rects: Vec<UITexturedRectInstance> = Vec::new();
-        // Deferred action from component dialog (processed after view borrow is dropped)
-        let mut deferred_tech_select: Option<String> = None;
-        let mut deferred_dialog_close = false;
-        if game.active_dialog.is_some() {
-            let mouse_pos = game.input.mouse_screen_pos;
-            let mouse_clicked = game.dialog_mouse_clicked;
-            let key_pressed = game.dialog_key_pressed.take();
-            let scroll_delta = game.dialog_scroll_delta;
-            game.dialog_mouse_clicked = false;
-            game.dialog_scroll_delta = 0.0;
-
-            let nine_slice_id = rs.renderer.dialog_nine_slice_id;
-            let nine_slice_tile = nine_slice_id.and_then(|id| {
-                rs.renderer
-                    .nine_slice_registry
-                    .get(id)
-                    .map(|img| (img.sizes[1], img.sizes[4]))
-            });
-
-            // Compute advisor UV rect if the atlas is loaded
-            let advisor_uv = rs.renderer.advisor_atlas.as_ref().map(|atlas| {
-                advisor::advisor_uv_rect(
-                    advisor::Age::Ancient,
-                    advisor::Emotion::Happy,
-                    atlas.width,
-                    atlas.height,
-                )
-            });
-
-            let dialog_action = match &game.active_dialog {
-                Some(ActiveDialog::TechSelect { options }) => {
-                    let props = TechDialogProps {
-                        options: options
-                            .iter()
-                            .map(|o| TechItem {
-                                id: o.id.clone(),
-                                name: o.name.clone(),
-                                cost: o.cost,
-                            })
-                            .collect(),
-                        nine_slice_id,
-                        nine_slice_tile,
-                        advisor_uv,
+    // Right box: top text (unit info) — 3 lines
+    let mut right_box_unit_lines: Vec<String> = game
+        .input
+        .selected_unit
+        .and_then(|uid| {
+            let u = view.known_units.iter().find(|u| u.id == uid)?;
+            let terrain_name = view
+                .visible_tiles
+                .iter()
+                .find(|t| t.coord == u.position)
+                .map(|t| {
+                    let veg = match t.vegetation {
+                        Vegetation::Forest => "Forest ",
+                        Vegetation::Jungle => "Jungle ",
+                        Vegetation::None => "",
                     };
-                    let mut ctx = BuildCtx::new(
-                        &mut game.component_state,
-                        mouse_pos,
-                        mouse_clicked,
-                        key_pressed,
-                        scroll_delta,
-                        vw,
-                        vh,
-                    );
-                    let (element, action) = ctx.component::<TechDialog>(&props);
-                    let mut flat = FlattenedUI::new();
-                    flatten(
-                        &element,
-                        0.0,
-                        0.0,
-                        [vw, vh],
-                        &rs.renderer.nine_slice_registry,
-                        &mut flat,
-                    );
-                    layer_rects.extend(flat.rects);
-                    layer_texts.extend(flat.texts);
-                    dialog_nine_slices = flat.textured_rects;
-                    advisor_rects = flat.image_rects;
-                    action
-                }
-                None => None,
-            };
+                    format!("{}{:?}", veg, t.terrain)
+                })
+                .unwrap_or_default();
+            Some(vec![
+                u.unit_type_name.clone(),
+                "Regular".to_string(),
+                format!(
+                    "{}.{}.{}/{}",
+                    u.attack,
+                    u.defense,
+                    u.movement / 3,
+                    u.max_movement / 3
+                ),
+                terrain_name,
+            ])
+        })
+        .unwrap_or_default();
 
-            // Defer dialog action processing (view borrow still active)
-            if let Some(action) = dialog_action {
-                match action {
-                    TechDialogAction::SelectTech { tech_id } => {
-                        deferred_tech_select = Some(tech_id);
-                    }
-                    TechDialogAction::Close => {
-                        deferred_dialog_close = true;
-                    }
-                }
-            }
+    // Right box: bottom text (civ, gold, research) — 3 lines
+    let civ_name = view.civ_name.as_deref().unwrap_or("Unknown");
+    let gold_delta = view.gold_per_turn;
+    let gold_delta_str = if gold_delta >= 0 {
+        format!("+{}", gold_delta)
+    } else {
+        format!("{}", gold_delta)
+    };
+    let research_line = match (&view.researching_name, view.research_turns_left) {
+        (Some(name), Some(turns)) if turns >= 0 => {
+            format!("{} ({} turns)", name, turns)
         }
+        (Some(name), _) => name.clone(),
+        (None, _) => String::new(),
+    };
+    let mut right_box_bottom_lines = vec![
+        format!("{} - Despotism", civ_name),
+        format!("{} Gold ({} per turn)", view.gold, gold_delta_str),
+        research_line,
+    ];
+    let auto_play = game.auto_play;
 
-        rs.renderer.update_camera(&camera_uniform);
-
-        rs.renderer.upload_path_lines(&path_line_instances);
-        rs.renderer
-            .upload_selection_circles(&selection_circle_instances);
-        rs.renderer.upload_units(&unit_instances, unit_batches);
-
-        // Upload dialog 9-slice quads and advisor portrait
-        rs.renderer.upload_dialog_nine_slices(&dialog_nine_slices);
-        rs.renderer.upload_advisor_rects(&advisor_rects);
-
-        // Upload UI layer rects + city banner rects
-        let mut ui_rect_instances = rects_to_instances(&layer_rects, vw, vh);
-        for banner in &city_banners {
-            banner.push_rects([vw, vh], &mut ui_rect_instances);
-        }
-        rs.renderer.upload_ui_rects(&ui_rect_instances);
-
-        // Upload UI chrome (box left/right)
-        rs.renderer.upload_ui_chrome(vw, vh);
-
-        // Upload action box textured rects
-        let textured_rect_instances: Vec<UITexturedRectInstance> = game
-            .action_boxes
-            .iter()
-            .enumerate()
-            .map(|(i, (b, _))| {
-                let state = if game.active_box_index == Some(i) {
-                    BoxState::Active
-                } else if game.hovered_box_index == Some(i) {
-                    BoxState::Hovered
-                } else {
-                    BoxState::Default
-                };
-                b.to_instance(&state, vw, vh)
-            })
-            .collect();
-        rs.renderer
-            .upload_ui_textured_rects(&textured_rect_instances);
-
-        // Upload menu button textured rects
-        let menu_instances: Vec<UITexturedRectInstance> = game
-            .menu_boxes
-            .iter()
-            .enumerate()
-            .map(|(i, b)| {
-                let state = if game.active_menu_index == Some(i) {
-                    BoxState::Active
-                } else if game.hovered_menu_index == Some(i) {
-                    BoxState::Hovered
-                } else {
-                    BoxState::Default
-                };
-                b.to_instance(&state, vw, vh)
-            })
-            .collect();
-        rs.renderer.upload_menu_buttons(&menu_instances);
-
-        let minimap_rect =
-            rs.upload_minimap(&view, game.state_version, &game.camera, MINIMAP_MARGIN);
-
-        let hud_text = if game_over {
-            let w = winner.map(|p| p.0).unwrap_or(0);
-            format!("GAME OVER — Player {} wins!", w)
-        } else if auto_play {
-            format!("Turn {} — Player {}", turn, viewing_player.0)
-        } else {
-            format!("Turn {}", turn)
-        };
-
-        let mut labels = vec![Label::new(
-            hud_text,
-            (18.0, 22.0),
-            [vw, 30.0],
-            [10.0, 5.0],
-            [240, 240, 240],
-        )];
-
-        // Right box: unit info at the top right, civ/gold/research centered at the bottom
-        let [box_w, box_h] = rs.renderer.box_right_size;
-        let (box_x, box_y) = (vw - box_w, vh - box_h);
-        let line_height = 14.0;
-        let box_label = |text: String, top: f32, align: Align| {
-            Label::new(
-                text,
-                (12.0, line_height),
-                [box_w - 60.0, line_height + 2.0],
-                [box_x + 30.0, top],
-                [0, 0, 0],
-            )
-            .align(align)
-        };
-        for (i, line) in right_box_unit_lines.into_iter().enumerate() {
-            let top = box_y + 20.0 + i as f32 * line_height;
-            labels.push(box_label(line, top, Align::Right));
-        }
-        right_box_bottom_lines.retain(|line| !line.is_empty());
-        let bottom_block_h = right_box_bottom_lines.len() as f32 * line_height;
-        let bottom_start_y = box_y + box_h - bottom_block_h - 14.0;
-        for (i, line) in right_box_bottom_lines.into_iter().enumerate() {
-            let top = bottom_start_y + i as f32 * line_height;
-            labels.push(box_label(line, top, Align::Center));
-        }
-
-        for banner in &city_banners {
-            banner.push_labels(&mut labels);
-        }
-
-        // Path turns label on hovered destination tile
-        if let Some((ix, iy, turns)) = path_turns_screen {
-            let sx = (ix - camera_center_x) * camera_zoom + vw / 2.0;
-            let sy = (iy - camera_center_y) * camera_zoom + vh / 2.0;
-            let label_width = turns.len() as f32 * 10.0 + 8.0;
-            labels.push(Label::new(
-                turns,
-                (16.0, 18.0),
-                [label_width, 20.0],
-                [sx - label_width / 2.0, sy - 9.0],
-                [255, 255, 255],
-            ));
-        }
-
-        labels.extend(layer_texts.into_iter().map(Label::from));
-        rs.text_state.prepare(&rs.renderer, &labels);
-        rs.render(minimap_rect);
-
-        // Process deferred component dialog actions (after view borrow is released)
-        if let Some(tech_id) = deferred_tech_select {
-            game.submit(game.viewing_player, Command::SetResearch { tech_id });
-            game.active_dialog = None;
-        } else if deferred_dialog_close {
-            game.active_dialog = None;
-        }
-
-        let status = if game_over {
-            let w = winner.map(|p| p.0).unwrap_or(0);
-            format!("GAME OVER — Player {} wins!", w)
-        } else if paused {
-            "PAUSED".to_string()
-        } else {
-            format!("Turn {} — Player {}", turn, viewing_player.0)
-        };
-        rs.renderer
-            .window
-            .set_title(&format!("FreeC3 — {} — {:.0} FPS", status, fps));
+    let can_end_turn = if auto_play {
+        false
+    } else {
+        let has_unhandled = view.known_units.iter().any(|u| {
+            u.owner == viewing_player
+                && u.movement > 0
+                && !u.fortified
+                && !u.skipped
+                && u.current_action.is_none()
+        });
+        let has_idle_city = view.own_cities.iter().any(|c| c.producing.is_none());
+        let needs_research = view.researching.is_none() && !view.own_cities.is_empty();
+        !has_unhandled && !has_idle_city && !needs_research
+    };
+    if can_end_turn && right_box_unit_lines.is_empty() {
+        right_box_unit_lines.push("ENTER for next turn".to_string());
     }
 
-    fn render_overworld_and_menu(&mut self, selected_index: usize) {
-        // First render the overworld as background
-        let (game, rs) = match (&mut self.game_state, &mut self.render_state) {
-            (Some(g), Some(r)) => (g, r),
-            _ => return,
+    // Compute screen position for path turns label
+    let path_turns_screen: Option<(f32, f32, String)> = path_turns_info.map(|(coord, turns)| {
+        let lx = coord.x as f32 + 0.5;
+        let ly = coord.y as f32 + 0.5;
+        let display_y = camera::adjust_y_for_wrap(lx, ly, map_height_f, view.wrap_y);
+        let (ix, iy) = logical_to_iso(lx, display_y);
+        (ix, iy, turns.to_string())
+    });
+
+    let (mut layer_rects, mut layer_texts) = build_layer_visuals(&game.ui_layers);
+
+    // Build component dialog (if active)
+    let width = rs.renderer.config.width;
+    let height = rs.renderer.config.height;
+    let vw = width as f32;
+    let vh = height as f32;
+
+    // Build city banner data (screen positions + text lines)
+    let mut city_banners: Vec<CityBannerInfo> = Vec::new();
+    for c in view.own_cities.iter().chain(view.known_cities.iter()) {
+        let cx = c.position.x as f32 + 0.5;
+        let cy = c.position.y as f32 + 0.5;
+        let color = player_color(c.owner);
+
+        let turns_to_growth = match (c.food_per_turn, c.food_stockpile, c.food_growth_threshold) {
+            (Some(fpt), Some(fs), Some(fgt)) if fpt > 0 => Some(((fgt - fs) + fpt - 1) / fpt),
+            _ => None,
+        };
+        let turns_to_production = match (c.shields_per_turn, c.shield_stockpile, c.production_cost)
+        {
+            (Some(spt), Some(ss), Some(pc)) if spt > 0 => Some(((pc - ss) + spt - 1) / spt),
+            _ => None,
         };
 
-        let view = game.view();
-        let wrap_offsets = game.camera.wrap_offsets();
-
-        rs.upload_map(
-            &view,
-            game.state_version,
-            &wrap_offsets,
-            TileOverlays::default(),
-        );
-        let (unit_instances, unit_batches) = build_unit_instances(
-            &view,
-            &game.animations,
-            &rs.renderer.unit_atlas,
-            game.input.selected_unit,
-            &game.input.tile_stack_index,
-            game.viewing_player,
-            &wrap_offsets,
-        );
-
-        let camera_uniform = game.camera.to_uniform();
-        let turn = game.engine.current_turn();
-        let viewing_player = game.viewing_player;
-        let fps = game.current_fps;
-        rs.renderer.update_camera(&camera_uniform);
-
-        let width = rs.renderer.config.width;
-        let height = rs.renderer.config.height;
-
-        rs.renderer.upload_path_lines(&[]);
-        rs.renderer.upload_selection_circles(&[]);
-        rs.renderer.upload_units(&unit_instances, unit_batches);
-
-        rs.renderer.upload_ui_rects(&[]);
-        rs.renderer.upload_ui_textured_rects(&[]);
-        rs.renderer.upload_dialog_nine_slices(&[]);
-        rs.renderer.upload_advisor_rects(&[]);
-        rs.renderer.ui_chrome_buffer = None;
-        rs.renderer.ui_chrome_count = 0;
-        rs.renderer.ui_chrome_batches.clear();
-
-        let minimap_x = width as f32 - MINIMAP_W - MINIMAP_MARGIN;
-        let minimap_rect = rs.upload_minimap(&view, game.state_version, &game.camera, minimap_x);
-
-        let width_f = width as f32;
-        let height_f = height as f32;
-
-        let mut labels = vec![Label::new(
-            "MENU",
-            (28.0, 34.0),
-            [300.0, 40.0],
-            [width_f / 2.0 - 40.0, height_f / 2.0 - 80.0],
-            [255, 255, 255],
-        )];
-        for (i, item) in menu::MENU_ITEMS.iter().enumerate() {
-            let (prefix, color) = if i == selected_index {
-                ("> ", [255, 255, 100])
-            } else {
-                ("  ", [200, 200, 200])
-            };
-            labels.push(Label::new(
-                format!("{}{}", prefix, item),
-                (22.0, 28.0),
-                [300.0, 30.0],
-                [
-                    width_f / 2.0 - 80.0,
-                    height_f / 2.0 - 40.0 + i as f32 * 30.0,
-                ],
-                color,
-            ));
-        }
-        labels.push(close_label(width_f));
-        labels.push(Label::new(
-            "Arrow keys to navigate, Enter to select, Escape to close",
-            (14.0, 18.0),
-            [400.0, 24.0],
-            [width_f / 2.0 - 200.0, height_f / 2.0 + 40.0],
-            [150, 150, 150],
-        ));
-        rs.text_state.prepare(&rs.renderer, &labels);
-        rs.render(minimap_rect);
-
-        rs.renderer.window.set_title(&format!(
-            "FreeC3 — Menu — Turn {} — Player {} — {:.0} FPS",
-            turn, viewing_player.0, fps
-        ));
-    }
-
-    fn render_city_view(&mut self, city_id: fc3_core::id::CityId) {
-        let game = match &mut self.game_state {
-            Some(g) => g,
-            None => return,
+        let line1 = match turns_to_growth {
+            Some(t) => format!("{}: {}", c.name, t),
+            None => c.name.clone(),
         };
-
-        let fps = game.current_fps;
-        let turn = game.engine.current_turn();
-
-        // Get city view data
-        let cvd = match &game.city_view_data {
-            Some(d) => d,
-            None => {
-                // Data not loaded — go back to overworld
-                game.active_screen = UIScreen::Overworld;
-                return;
-            }
+        let line2 = match (&c.producing, turns_to_production) {
+            (Some(prod), Some(t)) => format!("{}: {}", prod, t),
+            (Some(prod), None) => prod.clone(),
+            _ => String::new(),
         };
+        let text_w = line1.len().max(line2.len().max(1)) as f32 * BANNER_CHAR_W + BANNER_TEXT_PAD;
 
-        let city = &cvd.city;
-        let city_pos = city.position;
+        for off in &wrap_offsets {
+            let lx = cx + off;
+            let display_y = camera::adjust_y_for_wrap(lx, cy, map_height_f, view.wrap_y);
+            let (ix, iy) = logical_to_iso(lx, display_y);
+            let screen_x = (ix - camera_center_x) * camera_zoom + vw / 2.0;
+            let screen_y = (iy - camera_center_y) * camera_zoom + vh / 2.0;
 
-        // Build tile instances for the city radius (top half of screen)
-        let mut tile_instances = Vec::new();
-        let worked_set: std::collections::HashSet<TileCoord> = city
-            .worked_tiles
-            .as_ref()
-            .map(|wt| wt.iter().copied().collect())
-            .unwrap_or_default();
-
-        for ts in &cvd.tile_snapshots {
-            let mut color = terrain_color(ts.terrain);
-            color = vegetation_tint(color, ts.vegetation);
-            if ts.road_level > 0 {
-                color = road_tint(color);
-            }
-            if let Some(imp) = ts.improvement {
-                color = improvement_tint(color, imp);
-            }
-            // Worked tiles get brighter tint
-            if worked_set.contains(&ts.coord) {
-                for c in &mut color {
-                    *c = (*c + 0.15).min(1.0);
-                }
-            }
-            // City center gets special highlight
-            if ts.coord == city_pos {
-                let highlight = [1.0, 0.9, 0.3];
-                for i in 0..3 {
-                    color[i] = color[i] * 0.6 + highlight[i] * 0.4;
-                }
-            }
-            tile_instances.push(TileInstance {
-                position: [ts.coord.x as f32, ts.coord.y as f32],
-                color,
-                border_color: [0.0; 3],
-                border_mask: 0.0,
-                base_alpha: 1.0,
-            });
-        }
-
-        let (layer_rects, layer_texts) = build_layer_visuals(&game.ui_layers);
-
-        // Extract camera params before borrowing render_state
-        let cam_map_height = game.camera.map_height;
-        let cam_wrap_y = game.camera.wrap_y;
-        let city_lx = city_pos.x as f32 + 0.5;
-        let city_ly = city_pos.y as f32 + 0.5;
-        let city_display_ly =
-            camera::adjust_y_for_wrap(city_lx, city_ly, cam_map_height, cam_wrap_y);
-        let (city_iso_x, city_iso_y) = logical_to_iso(city_lx, city_display_ly);
-
-        // City view camera: centered on city, zoomed to show ~7 tiles
-        let rs = match &mut self.render_state {
-            Some(rs) => rs,
-            None => return,
-        };
-
-        let width = rs.renderer.config.width;
-        let height = rs.renderer.config.height;
-        let width_f = width as f32;
-        let height_f = height as f32;
-        let half_h = height_f / 2.0;
-
-        // This screen empties the map buffers, and draws its tiles with the minimap's
-        // buffers (they never coexist)
-        rs.uploaded_map = None;
-        rs.uploaded_minimap = None;
-        let city_zoom = half_h / 7.0; // ~7 iso units across the top half
-        let city_camera = CameraUniform {
-            center: [city_iso_x, city_iso_y],
-            zoom: city_zoom,
-            aspect: width_f / half_h,
-            viewport_w: width_f,
-            viewport_h: half_h,
-            map_height: cam_map_height,
-            wrap_y: if cam_wrap_y { 1.0 } else { 0.0 },
-        };
-        rs.renderer.update_minimap_camera(&city_camera);
-        rs.renderer.upload_minimap_tiles(&tile_instances);
-        rs.renderer.upload_minimap_overlay(&[]);
-
-        // Clear main tile/unit/city/path buffers
-        rs.renderer.upload_junctions(&[]);
-        rs.renderer.upload_features(&[]);
-        rs.renderer.upload_tiles(&[]);
-        rs.renderer.upload_borders(&[]);
-        rs.renderer.upload_path_lines(&[]);
-        rs.renderer.upload_selection_circles(&[]);
-        rs.renderer.upload_units(&[], Vec::new());
-        rs.renderer.upload_cities(&[]);
-
-        // Upload UI layer rects
-        let ui_rect_instances = rects_to_instances(&layer_rects, width_f, height_f);
-        rs.renderer.upload_ui_rects(&ui_rect_instances);
-        rs.renderer.upload_ui_textured_rects(&[]);
-        rs.renderer.upload_dialog_nine_slices(&[]);
-        rs.renderer.upload_advisor_rects(&[]);
-        rs.renderer.ui_chrome_buffer = None;
-        rs.renderer.ui_chrome_count = 0;
-        rs.renderer.ui_chrome_batches.clear();
-
-        // Build text overlays
-        let pop = city.population;
-        let food_stockpile = city.food_stockpile.unwrap_or(0);
-        let food_per_turn = city.food_per_turn.unwrap_or(0);
-        let shield_stockpile = city.shield_stockpile.unwrap_or(0);
-        let shields_per_turn = city.shields_per_turn.unwrap_or(0);
-        let commerce_per_turn = city.commerce_per_turn.unwrap_or(0);
-        let growth_threshold = city.food_growth_threshold.unwrap_or(10 + 2 * pop);
-        let producing_name = city.producing.as_deref().unwrap_or("None");
-        let prod_cost = city.production_cost.unwrap_or(0);
-        let turns_left = if shields_per_turn > 0 && prod_cost > 0 {
-            let remaining = (prod_cost - shield_stockpile).max(0);
-            (remaining + shields_per_turn - 1) / shields_per_turn
-        } else {
-            0
-        };
-
-        let producing_line = if producing_name == "None" {
-            "Producing: None  [Change]".to_string()
-        } else if turns_left > 0 {
-            format!(
-                "Producing: {} -- {} turns  [Change]",
-                producing_name, turns_left
-            )
-        } else {
-            format!("Producing: {}  [Change]", producing_name)
-        };
-
-        let info_lines = vec![
-            format!("{} -- Pop: {}", city.name, pop),
-            String::new(),
-            format!(
-                "Food:     +{}/turn   {}/{}",
-                food_per_turn, food_stockpile, growth_threshold
-            ),
-            format!(
-                "Shields:  +{}/turn   {}/{}",
-                shields_per_turn, shield_stockpile, prod_cost
-            ),
-            format!("Commerce: +{}/turn", commerce_per_turn),
-            String::new(),
-            producing_line,
-            String::new(),
-            "[Escape] Close".to_string(),
-        ];
-
-        let mut labels = Vec::new();
-
-        // Yield annotations on tiles (top half)
-        for &(coord, f, s, c) in &cvd.tile_yields {
-            let (tile_ix, tile_iy) = logical_to_iso(coord.x as f32 + 0.5, coord.y as f32 + 0.5);
-            let screen_x = (tile_ix - city_iso_x) * city_zoom + width_f / 2.0;
-            let screen_y = (tile_iy - city_iso_y) * city_zoom + half_h / 2.0;
-
-            if screen_x < -50.0
-                || screen_x > width_f + 50.0
+            if screen_x < -200.0
+                || screen_x > vw + 200.0
                 || screen_y < -50.0
-                || screen_y > half_h + 50.0
+                || screen_y > vh + 50.0
             {
                 continue;
             }
 
-            labels.push(
-                Label::new(
-                    format!("{}/{}/{}", f, s, c),
-                    (12.0, 14.0),
-                    [80.0, 16.0],
-                    [screen_x - 20.0, screen_y - 7.0],
-                    [255, 255, 200],
-                )
-                .clip_bottom(half_h),
-            );
-        }
-
-        // Info panel (bottom half)
-        for (i, line) in info_lines.into_iter().enumerate() {
-            let color = match i {
-                0 => [255, 255, 100], // City name in yellow
-                6 => [100, 200, 255], // Producing line in cyan (clickable)
-                _ => [220, 220, 220],
-            };
-            labels.push(Label::new(
-                line,
-                (18.0, 22.0),
-                [width_f - 60.0, 26.0],
-                [30.0, half_h + 20.0 + i as f32 * 24.0],
+            city_banners.push(CityBannerInfo {
+                screen_x,
+                screen_y,
+                pop: c.population,
                 color,
-            ));
+                line1: line1.clone(),
+                line2: line2.clone(),
+                text_w,
+            });
         }
+    }
 
-        labels.push(close_label(width_f));
-        labels.extend(layer_texts.into_iter().map(Label::from));
-        rs.text_state.prepare(&rs.renderer, &labels);
+    let mut dialog_nine_slices: Vec<UITexturedRectInstance> = Vec::new();
+    let mut advisor_rects: Vec<UITexturedRectInstance> = Vec::new();
+    // Deferred action from component dialog (processed after view borrow is dropped)
+    let mut deferred_tech_select: Option<String> = None;
+    let mut deferred_dialog_close = false;
+    if game.active_dialog.is_some() {
+        let mouse_pos = game.input.mouse_screen_pos;
+        let mouse_clicked = game.dialog_mouse_clicked;
+        let key_pressed = game.dialog_key_pressed.take();
+        let scroll_delta = game.dialog_scroll_delta;
+        game.dialog_mouse_clicked = false;
+        game.dialog_scroll_delta = 0.0;
 
-        // Render: city tiles in top half using minimap viewport, text everywhere
-        rs.render([0.0, 0.0, width_f, half_h]);
+        let nine_slice_id = rs.renderer.dialog_nine_slice_id;
+        let nine_slice_tile = nine_slice_id.and_then(|id| {
+            rs.renderer
+                .nine_slice_registry
+                .get(id)
+                .map(|img| (img.sizes[1], img.sizes[4]))
+        });
 
-        let _ = city_id; // used for type clarity
-        rs.renderer.window.set_title(&format!(
-            "FreeC3 — City: {} — Turn {} — {:.0} FPS",
-            cvd.city.name, turn, fps
+        // Compute advisor UV rect if the atlas is loaded
+        let advisor_uv = rs.renderer.advisor_atlas.as_ref().map(|atlas| {
+            advisor::advisor_uv_rect(
+                advisor::Age::Ancient,
+                advisor::Emotion::Happy,
+                atlas.width,
+                atlas.height,
+            )
+        });
+
+        let dialog_action = match &game.active_dialog {
+            Some(ActiveDialog::TechSelect { options }) => {
+                let props = TechDialogProps {
+                    options: options
+                        .iter()
+                        .map(|o| TechItem {
+                            id: o.id.clone(),
+                            name: o.name.clone(),
+                            cost: o.cost,
+                        })
+                        .collect(),
+                    nine_slice_id,
+                    nine_slice_tile,
+                    advisor_uv,
+                };
+                let mut ctx = BuildCtx::new(
+                    &mut game.component_state,
+                    mouse_pos,
+                    mouse_clicked,
+                    key_pressed,
+                    scroll_delta,
+                    vw,
+                    vh,
+                );
+                let (element, action) = ctx.component::<TechDialog>(&props);
+                let mut flat = FlattenedUI::new();
+                flatten(
+                    &element,
+                    0.0,
+                    0.0,
+                    [vw, vh],
+                    &rs.renderer.nine_slice_registry,
+                    &mut flat,
+                );
+                layer_rects.extend(flat.rects);
+                layer_texts.extend(flat.texts);
+                dialog_nine_slices = flat.textured_rects;
+                advisor_rects = flat.image_rects;
+                action
+            }
+            None => None,
+        };
+
+        // Defer dialog action processing (view borrow still active)
+        if let Some(action) = dialog_action {
+            match action {
+                TechDialogAction::SelectTech { tech_id } => {
+                    deferred_tech_select = Some(tech_id);
+                }
+                TechDialogAction::Close => {
+                    deferred_dialog_close = true;
+                }
+            }
+        }
+    }
+
+    rs.renderer.update_camera(&camera_uniform);
+
+    rs.renderer.upload_path_lines(&path_line_instances);
+    rs.renderer
+        .upload_selection_circles(&selection_circle_instances);
+    rs.renderer.upload_units(&unit_instances, unit_batches);
+
+    // Upload dialog 9-slice quads and advisor portrait
+    rs.renderer.upload_dialog_nine_slices(&dialog_nine_slices);
+    rs.renderer.upload_advisor_rects(&advisor_rects);
+
+    // Upload UI layer rects + city banner rects
+    let mut ui_rect_instances = rects_to_instances(&layer_rects, vw, vh);
+    for banner in &city_banners {
+        banner.push_rects([vw, vh], &mut ui_rect_instances);
+    }
+    rs.renderer.upload_ui_rects(&ui_rect_instances);
+
+    // Upload UI chrome (box left/right)
+    rs.renderer.upload_ui_chrome(vw, vh);
+
+    // Upload action box textured rects
+    let textured_rect_instances: Vec<UITexturedRectInstance> = game
+        .action_boxes
+        .iter()
+        .enumerate()
+        .map(|(i, (b, _))| {
+            let state = if game.active_box_index == Some(i) {
+                BoxState::Active
+            } else if game.hovered_box_index == Some(i) {
+                BoxState::Hovered
+            } else {
+                BoxState::Default
+            };
+            b.to_instance(&state, vw, vh)
+        })
+        .collect();
+    rs.renderer
+        .upload_ui_textured_rects(&textured_rect_instances);
+
+    // Upload menu button textured rects
+    let menu_instances: Vec<UITexturedRectInstance> = game
+        .menu_boxes
+        .iter()
+        .enumerate()
+        .map(|(i, b)| {
+            let state = if game.active_menu_index == Some(i) {
+                BoxState::Active
+            } else if game.hovered_menu_index == Some(i) {
+                BoxState::Hovered
+            } else {
+                BoxState::Default
+            };
+            b.to_instance(&state, vw, vh)
+        })
+        .collect();
+    rs.renderer.upload_menu_buttons(&menu_instances);
+
+    let minimap_rect = rs.upload_minimap(&view, game.state_version, &game.camera, MINIMAP_MARGIN);
+
+    let hud_text = if game_over {
+        let w = winner.map(|p| p.0).unwrap_or(0);
+        format!("GAME OVER — Player {} wins!", w)
+    } else if auto_play {
+        format!("Turn {} — Player {}", turn, viewing_player.0)
+    } else {
+        format!("Turn {}", turn)
+    };
+
+    let mut labels = vec![Label::new(
+        hud_text,
+        (18.0, 22.0),
+        [vw, 30.0],
+        [10.0, 5.0],
+        [240, 240, 240],
+    )];
+
+    // Right box: unit info at the top right, civ/gold/research centered at the bottom
+    let [box_w, box_h] = rs.renderer.box_right_size;
+    let (box_x, box_y) = (vw - box_w, vh - box_h);
+    let line_height = 14.0;
+    let box_label = |text: String, top: f32, align: Align| {
+        Label::new(
+            text,
+            (12.0, line_height),
+            [box_w - 60.0, line_height + 2.0],
+            [box_x + 30.0, top],
+            [0, 0, 0],
+        )
+        .align(align)
+    };
+    for (i, line) in right_box_unit_lines.into_iter().enumerate() {
+        let top = box_y + 20.0 + i as f32 * line_height;
+        labels.push(box_label(line, top, Align::Right));
+    }
+    right_box_bottom_lines.retain(|line| !line.is_empty());
+    let bottom_block_h = right_box_bottom_lines.len() as f32 * line_height;
+    let bottom_start_y = box_y + box_h - bottom_block_h - 14.0;
+    for (i, line) in right_box_bottom_lines.into_iter().enumerate() {
+        let top = bottom_start_y + i as f32 * line_height;
+        labels.push(box_label(line, top, Align::Center));
+    }
+
+    for banner in &city_banners {
+        banner.push_labels(&mut labels);
+    }
+
+    // Path turns label on hovered destination tile
+    if let Some((ix, iy, turns)) = path_turns_screen {
+        let sx = (ix - camera_center_x) * camera_zoom + vw / 2.0;
+        let sy = (iy - camera_center_y) * camera_zoom + vh / 2.0;
+        let label_width = turns.len() as f32 * 10.0 + 8.0;
+        labels.push(Label::new(
+            turns,
+            (16.0, 18.0),
+            [label_width, 20.0],
+            [sx - label_width / 2.0, sy - 9.0],
+            [255, 255, 255],
         ));
     }
+
+    labels.extend(layer_texts.into_iter().map(Label::from));
+    rs.text_state.prepare(&rs.renderer, &labels);
+    rs.render(minimap_rect);
+
+    // Process deferred component dialog actions (after view borrow is released)
+    if let Some(tech_id) = deferred_tech_select {
+        game.submit(game.viewing_player, Command::SetResearch { tech_id });
+        game.active_dialog = None;
+    } else if deferred_dialog_close {
+        game.active_dialog = None;
+    }
+
+    let status = if game_over {
+        let w = winner.map(|p| p.0).unwrap_or(0);
+        format!("GAME OVER — Player {} wins!", w)
+    } else if paused {
+        "PAUSED".to_string()
+    } else {
+        format!("Turn {} — Player {}", turn, viewing_player.0)
+    };
+    rs.renderer
+        .window
+        .set_title(&format!("FreeC3 — {} — {:.0} FPS", status, fps));
+}
+
+fn render_overworld_and_menu(game: &mut GameState, rs: &mut RenderState, selected_index: usize) {
+    let view = game.view();
+    let wrap_offsets = game.camera.wrap_offsets();
+
+    rs.upload_map(
+        &view,
+        game.state_version,
+        &wrap_offsets,
+        TileOverlays::default(),
+    );
+    let (unit_instances, unit_batches) = build_unit_instances(
+        &view,
+        &game.animations,
+        &rs.renderer.unit_atlas,
+        game.input.selected_unit,
+        &game.input.tile_stack_index,
+        game.viewing_player,
+        &wrap_offsets,
+    );
+
+    let camera_uniform = game.camera.to_uniform();
+    let turn = game.engine.current_turn();
+    let viewing_player = game.viewing_player;
+    let fps = game.current_fps;
+    rs.renderer.update_camera(&camera_uniform);
+
+    let width = rs.renderer.config.width;
+    let height = rs.renderer.config.height;
+
+    rs.renderer.upload_path_lines(&[]);
+    rs.renderer.upload_selection_circles(&[]);
+    rs.renderer.upload_units(&unit_instances, unit_batches);
+
+    rs.renderer.upload_ui_rects(&[]);
+    rs.renderer.upload_ui_textured_rects(&[]);
+    rs.renderer.upload_dialog_nine_slices(&[]);
+    rs.renderer.upload_advisor_rects(&[]);
+    rs.renderer.ui_chrome_buffer = None;
+    rs.renderer.ui_chrome_count = 0;
+    rs.renderer.ui_chrome_batches.clear();
+
+    let minimap_x = width as f32 - MINIMAP_W - MINIMAP_MARGIN;
+    let minimap_rect = rs.upload_minimap(&view, game.state_version, &game.camera, minimap_x);
+
+    let width_f = width as f32;
+    let height_f = height as f32;
+
+    let mut labels = vec![Label::new(
+        "MENU",
+        (28.0, 34.0),
+        [300.0, 40.0],
+        [width_f / 2.0 - 40.0, height_f / 2.0 - 80.0],
+        [255, 255, 255],
+    )];
+    for (i, item) in menu::MENU_ITEMS.iter().enumerate() {
+        let (prefix, color) = if i == selected_index {
+            ("> ", [255, 255, 100])
+        } else {
+            ("  ", [200, 200, 200])
+        };
+        labels.push(Label::new(
+            format!("{}{}", prefix, item),
+            (22.0, 28.0),
+            [300.0, 30.0],
+            [
+                width_f / 2.0 - 80.0,
+                height_f / 2.0 - 40.0 + i as f32 * 30.0,
+            ],
+            color,
+        ));
+    }
+    labels.push(close_label(width_f));
+    labels.push(Label::new(
+        "Arrow keys to navigate, Enter to select, Escape to close",
+        (14.0, 18.0),
+        [400.0, 24.0],
+        [width_f / 2.0 - 200.0, height_f / 2.0 + 40.0],
+        [150, 150, 150],
+    ));
+    rs.text_state.prepare(&rs.renderer, &labels);
+    rs.render(minimap_rect);
+
+    rs.renderer.window.set_title(&format!(
+        "FreeC3 — Menu — Turn {} — Player {} — {:.0} FPS",
+        turn, viewing_player.0, fps
+    ));
+}
+
+fn render_city_view(game: &mut GameState, rs: &mut RenderState) {
+    let fps = game.current_fps;
+    let turn = game.engine.current_turn();
+
+    // Get city view data
+    let cvd = match &game.city_view_data {
+        Some(d) => d,
+        None => {
+            // Data not loaded — go back to overworld
+            game.active_screen = UIScreen::Overworld;
+            return;
+        }
+    };
+
+    let city = &cvd.city;
+    let city_pos = city.position;
+
+    // Build tile instances for the city radius (top half of screen)
+    let mut tile_instances = Vec::new();
+    let worked_set: std::collections::HashSet<TileCoord> = city
+        .worked_tiles
+        .as_ref()
+        .map(|wt| wt.iter().copied().collect())
+        .unwrap_or_default();
+
+    for ts in &cvd.tile_snapshots {
+        let mut color = terrain_color(ts.terrain);
+        color = vegetation_tint(color, ts.vegetation);
+        if ts.road_level > 0 {
+            color = road_tint(color);
+        }
+        if let Some(imp) = ts.improvement {
+            color = improvement_tint(color, imp);
+        }
+        // Worked tiles get brighter tint
+        if worked_set.contains(&ts.coord) {
+            for c in &mut color {
+                *c = (*c + 0.15).min(1.0);
+            }
+        }
+        // City center gets special highlight
+        if ts.coord == city_pos {
+            let highlight = [1.0, 0.9, 0.3];
+            for i in 0..3 {
+                color[i] = color[i] * 0.6 + highlight[i] * 0.4;
+            }
+        }
+        tile_instances.push(TileInstance {
+            position: [ts.coord.x as f32, ts.coord.y as f32],
+            color,
+            border_color: [0.0; 3],
+            border_mask: 0.0,
+            base_alpha: 1.0,
+        });
+    }
+
+    let (layer_rects, layer_texts) = build_layer_visuals(&game.ui_layers);
+
+    // Extract camera params before borrowing render_state
+    let cam_map_height = game.camera.map_height;
+    let cam_wrap_y = game.camera.wrap_y;
+    let city_lx = city_pos.x as f32 + 0.5;
+    let city_ly = city_pos.y as f32 + 0.5;
+    let city_display_ly = camera::adjust_y_for_wrap(city_lx, city_ly, cam_map_height, cam_wrap_y);
+    let (city_iso_x, city_iso_y) = logical_to_iso(city_lx, city_display_ly);
+
+    // City view camera: centered on city, zoomed to show ~7 tiles
+
+    let width = rs.renderer.config.width;
+    let height = rs.renderer.config.height;
+    let width_f = width as f32;
+    let height_f = height as f32;
+    let half_h = height_f / 2.0;
+
+    // This screen empties the map buffers, and draws its tiles with the minimap's
+    // buffers (they never coexist)
+    rs.uploaded_map = None;
+    rs.uploaded_minimap = None;
+    let city_zoom = half_h / 7.0; // ~7 iso units across the top half
+    let city_camera = CameraUniform {
+        center: [city_iso_x, city_iso_y],
+        zoom: city_zoom,
+        aspect: width_f / half_h,
+        viewport_w: width_f,
+        viewport_h: half_h,
+        map_height: cam_map_height,
+        wrap_y: if cam_wrap_y { 1.0 } else { 0.0 },
+    };
+    rs.renderer.update_minimap_camera(&city_camera);
+    rs.renderer.upload_minimap_tiles(&tile_instances);
+    rs.renderer.upload_minimap_overlay(&[]);
+
+    // Clear main tile/unit/city/path buffers
+    rs.renderer.upload_junctions(&[]);
+    rs.renderer.upload_features(&[]);
+    rs.renderer.upload_tiles(&[]);
+    rs.renderer.upload_borders(&[]);
+    rs.renderer.upload_path_lines(&[]);
+    rs.renderer.upload_selection_circles(&[]);
+    rs.renderer.upload_units(&[], Vec::new());
+    rs.renderer.upload_cities(&[]);
+
+    // Upload UI layer rects
+    let ui_rect_instances = rects_to_instances(&layer_rects, width_f, height_f);
+    rs.renderer.upload_ui_rects(&ui_rect_instances);
+    rs.renderer.upload_ui_textured_rects(&[]);
+    rs.renderer.upload_dialog_nine_slices(&[]);
+    rs.renderer.upload_advisor_rects(&[]);
+    rs.renderer.ui_chrome_buffer = None;
+    rs.renderer.ui_chrome_count = 0;
+    rs.renderer.ui_chrome_batches.clear();
+
+    // Build text overlays
+    let pop = city.population;
+    let food_stockpile = city.food_stockpile.unwrap_or(0);
+    let food_per_turn = city.food_per_turn.unwrap_or(0);
+    let shield_stockpile = city.shield_stockpile.unwrap_or(0);
+    let shields_per_turn = city.shields_per_turn.unwrap_or(0);
+    let commerce_per_turn = city.commerce_per_turn.unwrap_or(0);
+    let growth_threshold = city.food_growth_threshold.unwrap_or(10 + 2 * pop);
+    let producing_name = city.producing.as_deref().unwrap_or("None");
+    let prod_cost = city.production_cost.unwrap_or(0);
+    let turns_left = if shields_per_turn > 0 && prod_cost > 0 {
+        let remaining = (prod_cost - shield_stockpile).max(0);
+        (remaining + shields_per_turn - 1) / shields_per_turn
+    } else {
+        0
+    };
+
+    let producing_line = if producing_name == "None" {
+        "Producing: None  [Change]".to_string()
+    } else if turns_left > 0 {
+        format!(
+            "Producing: {} -- {} turns  [Change]",
+            producing_name, turns_left
+        )
+    } else {
+        format!("Producing: {}  [Change]", producing_name)
+    };
+
+    let info_lines = vec![
+        format!("{} -- Pop: {}", city.name, pop),
+        String::new(),
+        format!(
+            "Food:     +{}/turn   {}/{}",
+            food_per_turn, food_stockpile, growth_threshold
+        ),
+        format!(
+            "Shields:  +{}/turn   {}/{}",
+            shields_per_turn, shield_stockpile, prod_cost
+        ),
+        format!("Commerce: +{}/turn", commerce_per_turn),
+        String::new(),
+        producing_line,
+        String::new(),
+        "[Escape] Close".to_string(),
+    ];
+
+    let mut labels = Vec::new();
+
+    // Yield annotations on tiles (top half)
+    for &(coord, f, s, c) in &cvd.tile_yields {
+        let (tile_ix, tile_iy) = logical_to_iso(coord.x as f32 + 0.5, coord.y as f32 + 0.5);
+        let screen_x = (tile_ix - city_iso_x) * city_zoom + width_f / 2.0;
+        let screen_y = (tile_iy - city_iso_y) * city_zoom + half_h / 2.0;
+
+        if screen_x < -50.0
+            || screen_x > width_f + 50.0
+            || screen_y < -50.0
+            || screen_y > half_h + 50.0
+        {
+            continue;
+        }
+
+        labels.push(
+            Label::new(
+                format!("{}/{}/{}", f, s, c),
+                (12.0, 14.0),
+                [80.0, 16.0],
+                [screen_x - 20.0, screen_y - 7.0],
+                [255, 255, 200],
+            )
+            .clip_bottom(half_h),
+        );
+    }
+
+    // Info panel (bottom half)
+    for (i, line) in info_lines.into_iter().enumerate() {
+        let color = match i {
+            0 => [255, 255, 100], // City name in yellow
+            6 => [100, 200, 255], // Producing line in cyan (clickable)
+            _ => [220, 220, 220],
+        };
+        labels.push(Label::new(
+            line,
+            (18.0, 22.0),
+            [width_f - 60.0, 26.0],
+            [30.0, half_h + 20.0 + i as f32 * 24.0],
+            color,
+        ));
+    }
+
+    labels.push(close_label(width_f));
+    labels.extend(layer_texts.into_iter().map(Label::from));
+    rs.text_state.prepare(&rs.renderer, &labels);
+
+    // Render: city tiles in top half using minimap viewport, text everywhere
+    rs.render([0.0, 0.0, width_f, half_h]);
+
+    rs.renderer.window.set_title(&format!(
+        "FreeC3 — City: {} — Turn {} — {:.0} FPS",
+        cvd.city.name, turn, fps
+    ));
 }
 
 /// Close button "[X]" in the top-right corner of the menu and the city screen.
