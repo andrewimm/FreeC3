@@ -26,6 +26,7 @@ use fc3_core::world::WorldConfig;
 
 mod advisor;
 mod animation;
+mod borders;
 mod camera;
 mod city_atlas;
 mod city_view;
@@ -47,6 +48,7 @@ mod ui_layer;
 mod unit_atlas;
 
 use animation::AnimationState;
+use borders::{border_edges, build_border_instances, owners};
 use camera::{adjust_y_for_wrap, logical_to_iso, Camera, CameraUniform};
 use city_view::CityViewData;
 use colors::{
@@ -352,6 +354,7 @@ struct MapInstances {
     junctions: Vec<JunctionInstance>,
     features: Vec<SpriteInstance>,
     tiles: Vec<TileInstance>,
+    borders: Vec<SpriteInstance>,
 }
 
 fn build_map_instances(
@@ -375,6 +378,15 @@ fn build_map_instances(
     } else {
         (Vec::new(), Vec::new())
     };
+
+    // Borders are dashed sprites when the art is there, and otherwise solid lines
+    // drawn with the tiles
+    let borders = if textured && terrain_atlas.has_borders() {
+        Some(build_border_instances(view, shape, &known, terrain_atlas))
+    } else {
+        None
+    };
+    let owners = owners(view);
 
     let mut instances = Vec::with_capacity(view.visible_tiles.len() + view.fringe_tiles.len());
 
@@ -425,13 +437,12 @@ fn build_map_instances(
             }
         }
 
-        let border_mask = compute_border_mask(
-            tile,
-            &view.visible_tiles,
-            view.map_width,
-            view.map_height,
-            view.wrap_y,
-        );
+        let border_mask = match (tile.owner, &borders) {
+            (Some(owner), None) => {
+                solid_border_mask(border_edges(shape, &owners, tile.coord, owner))
+            }
+            _ => 0,
+        };
         let border_color = tile.owner.map(player_color).unwrap_or([0.0; 3]);
 
         instances.push(TileInstance {
@@ -461,6 +472,7 @@ fn build_map_instances(
         junctions,
         features,
         tiles: instances,
+        borders: borders.unwrap_or_default(),
     }
 }
 
@@ -674,49 +686,11 @@ fn build_city_instances(view: &PlayerView, city_sprite_rect: [f32; 4]) -> Vec<Ci
         .collect()
 }
 
-fn compute_border_mask(
-    tile: &TileSnapshot,
-    all_tiles: &[TileSnapshot],
-    map_width: u32,
-    map_height: u32,
-    wrap_y: bool,
-) -> u32 {
-    let owner = match tile.owner {
-        Some(o) => o,
-        None => return 0,
-    };
-
-    let find_owner = |dx: i32, dy: i32| -> Option<PlayerId> {
-        let nx = (tile.coord.x as i32 + dx).rem_euclid(map_width as i32) as u32;
-        let ny = tile.coord.y as i32 + dy;
-        let ny = if wrap_y {
-            ny.rem_euclid(map_height as i32) as u32
-        } else {
-            if ny < 0 || ny >= map_height as i32 {
-                return None;
-            }
-            ny as u32
-        };
-        all_tiles
-            .iter()
-            .find(|t| t.coord.x == nx && t.coord.y == ny)
-            .and_then(|t| t.owner)
-    };
-
-    let mut mask = 0u32;
-    if find_owner(0, -1) != Some(owner) {
-        mask |= 1;
-    }
-    if find_owner(1, 0) != Some(owner) {
-        mask |= 2;
-    }
-    if find_owner(0, 1) != Some(owner) {
-        mask |= 4;
-    }
-    if find_owner(-1, 0) != Some(owner) {
-        mask |= 8;
-    }
-    mask
+/// Border edges ([NW, NE, SW, SE]) as the bitmask tile.wgsl draws solid borders
+/// from: NE = 1, SE = 2, SW = 4, NW = 8.
+fn solid_border_mask(edges: [bool; 4]) -> u32 {
+    let [nw, ne, sw, se] = edges;
+    (ne as u32) | (se as u32) << 1 | (sw as u32) << 2 | (nw as u32) << 3
 }
 
 /// Duplicate tile instances at each wrap offset for seamless x-axis wrapping.
@@ -2530,6 +2504,8 @@ impl DesktopApp {
             apply_wrap_junction(&map.junctions, &wrap_offsets, view.map_height, view.wrap_y);
         let feature_instances =
             wrap_back_to_front(&map.features, &wrap_offsets, view.map_height, view.wrap_y);
+        let border_instances =
+            wrap_back_to_front(&map.borders, &wrap_offsets, view.map_height, view.wrap_y);
         let tile_instances = apply_wrap_tile(&map.tiles, &wrap_offsets);
         let path_line_instances = apply_wrap_path_line(&path_lines, &wrap_offsets);
 
@@ -2925,6 +2901,7 @@ impl DesktopApp {
         rs.renderer.upload_junctions(&junction_instances);
         rs.renderer.upload_features(&feature_instances);
         rs.renderer.upload_tiles(&tile_instances);
+        rs.renderer.upload_borders(&border_instances);
         rs.renderer.upload_path_lines(&path_line_instances);
         rs.renderer
             .upload_selection_circles(&selection_circle_instances);
@@ -3483,6 +3460,8 @@ impl DesktopApp {
             apply_wrap_junction(&map.junctions, &wrap_offsets, view.map_height, view.wrap_y);
         let feature_instances =
             wrap_back_to_front(&map.features, &wrap_offsets, view.map_height, view.wrap_y);
+        let border_instances =
+            wrap_back_to_front(&map.borders, &wrap_offsets, view.map_height, view.wrap_y);
         let tile_instances = apply_wrap_tile(&map.tiles, &wrap_offsets);
         let (raw_units, raw_batches) = build_unit_instances(
             view,
@@ -3515,6 +3494,7 @@ impl DesktopApp {
         rs.renderer.upload_junctions(&junction_instances);
         rs.renderer.upload_features(&feature_instances);
         rs.renderer.upload_tiles(&tile_instances);
+        rs.renderer.upload_borders(&border_instances);
         rs.renderer.upload_path_lines(&[]);
         rs.renderer.upload_selection_circles(&[]);
         rs.renderer.upload_units(&unit_instances, unit_batches);
@@ -3839,6 +3819,7 @@ impl DesktopApp {
         rs.renderer.upload_junctions(&[]);
         rs.renderer.upload_features(&[]);
         rs.renderer.upload_tiles(&[]);
+        rs.renderer.upload_borders(&[]);
         rs.renderer.upload_path_lines(&[]);
         rs.renderer.upload_selection_circles(&[]);
         rs.renderer.upload_units(&[], Vec::new());

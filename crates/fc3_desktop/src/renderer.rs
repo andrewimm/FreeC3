@@ -49,8 +49,8 @@ pub struct Renderer {
 
     // Pipelines
     // Map surface, in draw order: base terrain (junction sprites), terrain features
-    // (sprites on tiles), grid and borders, then fog of war (junction sprites again,
-    // multiply-blended).
+    // (sprites on tiles), grid, territory borders (sprites on tiles), then fog of war
+    // (junction sprites again, multiply-blended).
     pub terrain_pipeline: wgpu::RenderPipeline,
     pub sprite_pipeline: wgpu::RenderPipeline,
     pub tile_pipeline: wgpu::RenderPipeline,
@@ -91,6 +91,8 @@ pub struct Renderer {
     pub feature_count: u32,
     pub tile_buffer: Option<wgpu::Buffer>,
     pub tile_count: u32,
+    pub border_buffer: Option<wgpu::Buffer>,
+    pub border_count: u32,
     pub unit_buffer: Option<wgpu::Buffer>,
     pub unit_count: u32,
     pub unit_batches: Vec<UnitDrawBatch>,
@@ -461,6 +463,8 @@ impl Renderer {
             feature_count: 0,
             tile_buffer: None,
             tile_count: 0,
+            border_buffer: None,
+            border_count: 0,
             unit_buffer: None,
             unit_count: 0,
             unit_batches: Vec::new(),
@@ -786,6 +790,22 @@ impl Renderer {
         self.feature_buffer = Some(self.device.create_buffer_init(
             &wgpu::util::BufferInitDescriptor {
                 label: Some("feature_instances"),
+                contents: bytemuck::cast_slice(instances),
+                usage: wgpu::BufferUsages::VERTEX,
+            },
+        ));
+    }
+
+    /// Territory border sprites.
+    pub fn upload_borders(&mut self, instances: &[SpriteInstance]) {
+        self.border_count = instances.len() as u32;
+        if instances.is_empty() {
+            self.border_buffer = None;
+            return;
+        }
+        self.border_buffer = Some(self.device.create_buffer_init(
+            &wgpu::util::BufferInitDescriptor {
+                label: Some("border_instances"),
                 contents: bytemuck::cast_slice(instances),
                 usage: wgpu::BufferUsages::VERTEX,
             },
@@ -1178,7 +1198,7 @@ impl Renderer {
                 render_pass.draw(0..6, 0..self.feature_count);
             }
 
-            // Pass 1c: Grid lines and territory borders
+            // Pass 1c: Grid lines (and, without the border art, solid territory borders)
             if let Some(ref buf) = self.tile_buffer {
                 render_pass.set_pipeline(&self.tile_pipeline);
                 render_pass.set_bind_group(0, &self.camera_bind_group, &[]);
@@ -1186,7 +1206,16 @@ impl Renderer {
                 render_pass.draw(0..6, 0..self.tile_count);
             }
 
-            // Pass 1d: Fog of war over the map surface (same junction instances)
+            // Pass 1d: Territory borders
+            if let Some(ref buf) = self.border_buffer {
+                render_pass.set_pipeline(&self.sprite_pipeline);
+                render_pass.set_bind_group(0, &self.camera_bind_group, &[]);
+                render_pass.set_bind_group(1, &self.terrain_atlas.bind_group, &[]);
+                render_pass.set_vertex_buffer(0, buf.slice(..));
+                render_pass.draw(0..6, 0..self.border_count);
+            }
+
+            // Pass 1e: Fog of war over the map surface (same junction instances)
             if let Some(ref buf) = self.junction_buffer {
                 render_pass.set_pipeline(&self.fog_pipeline);
                 render_pass.set_bind_group(0, &self.camera_bind_group, &[]);

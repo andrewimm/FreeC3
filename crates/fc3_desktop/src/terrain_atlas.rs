@@ -41,7 +41,7 @@ const BASE_SHEETS: [(&str, [Terrain; 3]); 7] = [
 ];
 
 /// Every other sheet the map is drawn from.
-const OVERLAY_SHEETS: [(Sheet, &str); 11] = [
+const OVERLAY_SHEETS: [(Sheet, &str); 12] = [
     (Sheet::Fog, "FogOfWar.pcx"),
     (Sheet::Hills, "xhills.pcx"),
     (Sheet::HillForests, "hill forests.pcx"),
@@ -53,6 +53,7 @@ const OVERLAY_SHEETS: [(Sheet, &str); 11] = [
     (Sheet::PlainsForests, "plains forests.pcx"),
     (Sheet::TundraForests, "tundra forests.pcx"),
     (Sheet::IceCaps, "polarICEcaps-final.pcx"),
+    (Sheet::Territory, "Territory.pcx"),
 ];
 
 /// Sheets are packed into columns no taller than this.
@@ -71,6 +72,13 @@ const FOREST_CELL: (u32, u32) = (128, 88);
 const ICE_CELL: (u32, u32) = (128, 64);
 const ICE_COLUMNS: u32 = 8;
 
+/// Cell size of the territory border sheet: a row per tile edge, with a flat and a
+/// raised border in each.
+const BORDER_CELL: (u32, u32) = (128, 72);
+
+/// How much darker the outline of a border dash is than its middle.
+const BORDER_OUTLINE_SHADE: f32 = 0.6;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Sheet {
     /// Index into `BASE_SHEETS`.
@@ -86,6 +94,7 @@ enum Sheet {
     PlainsForests,
     TundraForests,
     IceCaps,
+    Territory,
 }
 
 /// Raised terrain, drawn as a sprite over the base terrain.
@@ -154,6 +163,42 @@ fn keep_ice_only(rgba: &mut [u8]) {
         if pixel[0] < 128 {
             pixel[3] = 0;
         }
+    }
+}
+
+/// Encode a linear brightness as an sRGB byte, as the atlas texture stores them.
+fn srgb_byte(linear: f32) -> u8 {
+    let encoded = if linear <= 0.003_130_8 {
+        linear * 12.92
+    } else {
+        1.055 * linear.powf(1.0 / 2.4) - 0.055
+    };
+    (encoded.clamp(0.0, 1.0) * 255.0).round() as u8
+}
+
+/// Turn the territory border sheet into a mask to be multiplied by a player's color.
+///
+/// The sheet is drawn in placeholder colors: yellow for the middle of each dash, red
+/// for its outline, and two pinks for the band the dashes sit on, over a gray tile
+/// that only shows where the border goes. In the mask the dashes are opaque (white,
+/// with a darker outline) and the band is translucent, fainter where the pink is
+/// paler. Everything else is transparent.
+fn territory_to_tint_mask(rgba: &mut [u8]) {
+    let outline = srgb_byte(BORDER_OUTLINE_SHADE);
+    for pixel in rgba.chunks_exact_mut(4) {
+        let [r, g, b, a] = [pixel[0], pixel[1], pixel[2], pixel[3]];
+        let (shade, alpha) = if a == 0 || r < 200 {
+            (0, 0)
+        } else if b < 100 && g > 200 {
+            (255, 255) // yellow
+        } else if b < 100 && g < 100 {
+            (outline, 255) // red
+        } else if b > 200 {
+            (255, 255 - g) // pink
+        } else {
+            (0, 0)
+        };
+        pixel.copy_from_slice(&[shade, shade, shade, alpha]);
     }
 }
 
@@ -330,8 +375,10 @@ fn load_sheet(dir: &Path, sheet: Sheet, filename: &str) -> Option<RawSheet> {
     };
     match fc3_pcx::read_pcx(&bytes) {
         Ok(mut image) => {
-            if sheet == Sheet::IceCaps {
-                keep_ice_only(&mut image.data);
+            match sheet {
+                Sheet::IceCaps => keep_ice_only(&mut image.data),
+                Sheet::Territory => territory_to_tint_mask(&mut image.data),
+                _ => {}
             }
             Some(RawSheet {
                 sheet,
@@ -478,6 +525,19 @@ impl TerrainAtlas {
         };
         self.layout
             .grid_cell(sheet, RELIEF_GRID, mask % (RELIEF_GRID * RELIEF_GRID))
+    }
+
+    /// Whether territory borders can be drawn as sprites.
+    pub fn has_borders(&self) -> bool {
+        self.layout.has(Sheet::Territory)
+    }
+
+    /// The territory border along one edge of a tile, as a mask to tint with the
+    /// owner's color. `edge` counts NW, NE, SW, SE; `raised` picks the border that
+    /// climbs over a ridge instead of lying flat.
+    pub fn border_sprite(&self, edge: usize, raised: bool) -> Option<Sprite> {
+        self.layout
+            .cell(Sheet::Territory, BORDER_CELL, raised as u32, edge as u32)
     }
 
     /// An ice sprite, the size of a tile. `variant` is any number: it picks one of the
@@ -806,6 +866,45 @@ mod tests {
         let mut rgba = [233, 246, 245, 255, 63, 158, 134, 255, 255, 0, 255, 0];
         keep_ice_only(&mut rgba);
         assert_eq!(rgba, [233, 246, 245, 255, 63, 158, 134, 0, 255, 0, 255, 0]);
+    }
+
+    #[test]
+    fn test_territory_mask_keeps_dashes_and_band_and_drops_the_rest() {
+        let mut rgba = [
+            236, 255, 0, 255, // dash middle
+            255, 0, 0, 255, // dash outline
+            255, 163, 255, 255, // band, inner
+            255, 218, 255, 255, // band, outer
+            177, 177, 177, 255, // guide tile
+            128, 0, 128, 0, // background
+        ];
+        territory_to_tint_mask(&mut rgba);
+        let pixels: Vec<&[u8]> = rgba.chunks_exact(4).collect();
+        assert_eq!(pixels[0], [255, 255, 255, 255]);
+        assert_eq!(pixels[1][3], 255);
+        assert!(pixels[1][0] < 255 && pixels[1][0] > 128);
+        assert_eq!(pixels[2], [255, 255, 255, 92]);
+        assert_eq!(pixels[3], [255, 255, 255, 37]);
+        assert_eq!(pixels[4], [0, 0, 0, 0]);
+        assert_eq!(pixels[5], [0, 0, 0, 0]);
+    }
+
+    #[test]
+    fn test_srgb_byte_encodes_linear_brightness() {
+        assert_eq!(srgb_byte(0.0), 0);
+        assert_eq!(srgb_byte(1.0), 255);
+        // Linear 0.6 is well above the halfway byte
+        assert_eq!(srgb_byte(0.6), 203);
+    }
+
+    #[test]
+    fn test_border_sheet_has_a_row_per_edge_and_a_column_per_shape() {
+        let layout = AtlasLayout::pack(&[(Sheet::Territory, 256, 288)], 4096);
+        let cell = |col, row| layout.cell(Sheet::Territory, BORDER_CELL, col, row);
+        assert_eq!(cell(1, 3).map(|s| (s.width, s.height)), Some((128, 72)));
+        assert_eq!(cell(1, 3).unwrap().atlas_rect, [0.5, 0.75, 0.5, 0.25]);
+        assert!(cell(2, 0).is_none());
+        assert!(cell(0, 4).is_none());
     }
 
     #[test]

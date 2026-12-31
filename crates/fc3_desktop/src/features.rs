@@ -97,6 +97,21 @@ fn relief_mask(
     mask
 }
 
+/// Which edges of a tile are ridges: where its hill or mountain is drawn running
+/// into the neighbor's. In `EDGE_NEIGHBORS` order; all false for flat tiles.
+pub fn raised_edges(
+    shape: MapShape,
+    known: &KnownTiles,
+    coord: TileCoord,
+    terrain: Terrain,
+) -> [bool; 4] {
+    if relief_of(terrain).is_none() {
+        return [false; 4];
+    }
+    let mask = relief_mask(coord, &edge_neighbors(shape, known, coord), ridge_joins);
+    [0, 1, 2, 3].map(|bit| mask & (1 << bit) != 0)
+}
+
 /// Decide the feature for a tile from its own state and its edge neighbors. Tiles
 /// the player knows nothing about count as flat land.
 pub fn tile_feature(
@@ -316,6 +331,28 @@ mod tests {
         assert_eq!(edge(&behind), Some(IcePart::BehindEdge));
         assert_eq!(edge(&in_front), Some(IcePart::FrontEdge));
         assert_eq!(edge(&one_side), None);
+    }
+
+    #[test]
+    fn test_raised_edges_match_the_relief_sprite() {
+        let mut known = map(&[((5, 5), Terrain::Hill)]);
+        for (dx, dy) in EDGE_NEIGHBORS {
+            known.insert(((5 + dx) as u32, (5 + dy) as u32), (Terrain::Mountain, 2));
+        }
+        let edges = raised_edges(TORUS, &known, at(5, 5), Terrain::Hill);
+        let Some(Feature::Relief { mask, .. }) =
+            tile_feature(TORUS, &known, at(5, 5), Terrain::Hill, Vegetation::None)
+        else {
+            panic!("expected relief");
+        };
+        for (bit, raised) in edges.iter().enumerate() {
+            assert_eq!(*raised, mask & (1 << bit) != 0);
+        }
+        // A flat tile among mountains has no ridges of its own
+        assert_eq!(
+            raised_edges(TORUS, &known, at(5, 5), Terrain::Grassland),
+            [false; 4]
+        );
     }
 
     /// The mask with every pair of raised neighbors joined.
