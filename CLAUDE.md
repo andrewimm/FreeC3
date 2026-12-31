@@ -48,7 +48,11 @@ let engine = Engine::load_json(r#"{
 }"#)?;
 ```
 
-Things are named, not numbered: unit types, buildings, techs. What the engine derives from the world (yields, sight, unit support) is not saved but worked out on loading. New game state goes into `SavedGame` with a default, and the tests in `engine/tests/save_tests.rs` must still hold: a loaded game saves as the game it was loaded from and plays on like it. State that a mod keeps outside the world goes through the `on_game_save` and `on_game_load` hooks.
+Things are named, not numbered: unit types, buildings, techs. What the engine derives from the world (yields, sight, unit support) is not saved but worked out on loading.
+
+New game state cannot be left out by accident. `engine/save.rs` names every field of `World`, `Player` and the stores where it writes them, and every field of the save where it restores them, so a new field does not compile until it is saved and restored, or ignored there with the reason. Give a new field of the save a default, so that older saves and short scenarios still load. The tests in `engine/tests/save_tests.rs` hold the result to it: a loaded game has the world of the game it was saved from, and plays on like it. They can only tell for state that their games reach, so a new mechanic needs a game or a scenario there that uses it.
+
+What a mod keeps in Lua variables is out of the compiler's reach. Keep rule state in the engine where possible (unit attributes, `Player.set`); what must live in Lua is handed over in the `on_game_save` and `on_game_load` hooks.
 
 ## Conventions
 
