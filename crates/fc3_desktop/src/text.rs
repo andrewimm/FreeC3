@@ -77,16 +77,29 @@ impl From<TextElement> for Label {
     }
 }
 
+/// Which of the two texts of a frame: that of the screen, or that of the popups, dialogs
+/// and debug console, whose backgrounds cover the screen's text.
+#[derive(Clone, Copy)]
+pub enum TextLayer {
+    Base,
+    Modal,
+}
+
+struct LayerText {
+    renderer: TextRenderer,
+    /// The previous frame's labels, by position in the list. Most stay the same from one
+    /// frame to the next.
+    shaped: Vec<(TextShape, TextBuffer)>,
+}
+
 pub struct TextState {
     font_system: FontSystem,
     swash_cache: SwashCache,
     atlas: TextAtlas,
     viewport: Viewport,
-    text_renderer: TextRenderer,
     ui_font_family: Option<String>,
-    /// The previous frame's labels, by position in the list. Most stay the same from one
-    /// frame to the next.
-    shaped: Vec<(TextShape, TextBuffer)>,
+    /// By `TextLayer`.
+    layers: [LayerText; 2],
 }
 
 impl TextState {
@@ -103,43 +116,50 @@ impl TextState {
             renderer.config.format,
         );
         let viewport = Viewport::new(&renderer.device, &cache);
-        let text_renderer = TextRenderer::new(
-            &mut atlas,
-            &renderer.device,
-            wgpu::MultisampleState::default(),
-            None,
-        );
+        let layers = [TextLayer::Base, TextLayer::Modal].map(|_| LayerText {
+            renderer: TextRenderer::new(
+                &mut atlas,
+                &renderer.device,
+                wgpu::MultisampleState::default(),
+                None,
+            ),
+            shaped: Vec::new(),
+        });
         TextState {
             font_system,
             swash_cache: SwashCache::new(),
             atlas,
             viewport,
-            text_renderer,
             ui_font_family,
-            shaped: Vec::new(),
+            layers,
         }
     }
 
-    /// Prepare the labels for drawing, in order.
-    pub fn prepare(&mut self, renderer: &Renderer, labels: &[Label]) {
+    /// Prepare the labels of both layers for drawing.
+    pub fn prepare(&mut self, renderer: &Renderer, base: &[Label], modal: &[Label]) {
         let width = renderer.config.width;
         let height = renderer.config.height;
         self.viewport
             .update(&renderer.queue, Resolution { width, height });
 
-        self.shaped.truncate(labels.len());
+        self.prepare_layer(renderer, TextLayer::Base, base);
+        self.prepare_layer(renderer, TextLayer::Modal, modal);
+    }
+
+    fn prepare_layer(&mut self, renderer: &Renderer, layer: TextLayer, labels: &[Label]) {
+        let width = renderer.config.width;
+        let height = renderer.config.height;
+        let mut shaped = std::mem::take(&mut self.layers[layer as usize].shaped);
+        shaped.truncate(labels.len());
         for (i, label) in labels.iter().enumerate() {
-            match self.shaped.get(i) {
+            match shaped.get(i) {
                 Some((shape, _)) if *shape == label.shape => {}
-                Some(_) => self.shaped[i] = self.shape(&label.shape),
-                None => {
-                    let shaped = self.shape(&label.shape);
-                    self.shaped.push(shaped);
-                }
+                Some(_) => shaped[i] = self.shape(&label.shape),
+                None => shaped.push(self.shape(&label.shape)),
             }
         }
 
-        let areas = labels.iter().zip(&self.shaped).map(|(label, (_, buffer))| {
+        let areas = labels.iter().zip(&shaped).map(|(label, (_, buffer))| {
             let [r, g, b] = label.color;
             TextArea {
                 buffer,
@@ -156,7 +176,8 @@ impl TextState {
                 custom_glyphs: &[],
             }
         });
-        let _ = self.text_renderer.prepare(
+        let layer = &mut self.layers[layer as usize];
+        let _ = layer.renderer.prepare(
             &renderer.device,
             &renderer.queue,
             &mut self.font_system,
@@ -165,6 +186,7 @@ impl TextState {
             areas,
             &mut self.swash_cache,
         );
+        layer.shaped = shaped;
     }
 
     fn shape(&mut self, shape: &TextShape) -> (TextShape, TextBuffer) {
@@ -188,8 +210,9 @@ impl TextState {
         (shape.clone(), buffer)
     }
 
-    /// What `Renderer::render_with_minimap` needs to draw the prepared labels.
-    pub fn render_info(&self) -> (&TextRenderer, &TextAtlas, &Viewport) {
-        (&self.text_renderer, &self.atlas, &self.viewport)
+    /// Draw the prepared labels of a layer.
+    pub fn draw(&self, layer: TextLayer, pass: &mut wgpu::RenderPass) {
+        let renderer = &self.layers[layer as usize].renderer;
+        let _ = renderer.render(&self.atlas, &self.viewport, pass);
     }
 }

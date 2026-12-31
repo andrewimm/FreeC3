@@ -51,7 +51,7 @@ pub struct PopupMenuItem {
 }
 
 /// Visual constants for popup menus.
-const POPUP_BG: [f32; 4] = [0.1, 0.1, 0.15, 0.92];
+const POPUP_BG: [f32; 4] = [0.1, 0.1, 0.15, 1.0];
 const POPUP_HOVER: [f32; 4] = [0.25, 0.25, 0.35, 0.8];
 const POPUP_SELECTED: [f32; 4] = [0.3, 0.3, 0.5, 0.9];
 const ITEM_HEIGHT: f32 = 28.0;
@@ -485,7 +485,7 @@ impl UILayer {
                 let mut rects = Vec::new();
                 let mut texts = Vec::new();
 
-                // Semi-transparent black background covering the whole screen
+                // Nearly opaque black background covering the whole screen
                 rects.push(RectElement {
                     rect: Rect {
                         x: 0.0,
@@ -493,7 +493,7 @@ impl UILayer {
                         w: *screen_w,
                         h: *screen_h,
                     },
-                    color: [0.0, 0.0, 0.0, 0.8],
+                    color: [0.0, 0.0, 0.0, 0.95],
                 });
 
                 let font_size = 16.0;

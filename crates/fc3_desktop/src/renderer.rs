@@ -12,6 +12,7 @@ use crate::instances::{
     TileInstance, UIRectInstance, UITexturedRectInstance, UnitInstance,
 };
 use crate::terrain_atlas::TerrainAtlas;
+use crate::text::{TextLayer, TextState};
 use crate::ui_atlas::UIAtlas;
 use crate::ui_component::{NineSliceId, NineSliceImage, NineSliceRegistry};
 use crate::unit_atlas::UnitAtlasSet;
@@ -168,6 +169,7 @@ pub struct Renderer {
     path_lines: InstanceBuffer,
     selection_circles: InstanceBuffer,
     ui_rects: InstanceBuffer,
+    modal_rects: InstanceBuffer,
     ui_textured_rects: InstanceBuffer,
 
     // Dialog atlas (9-slice panel background)
@@ -500,6 +502,7 @@ impl Renderer {
             path_lines: InstanceBuffer::default(),
             selection_circles: InstanceBuffer::default(),
             ui_rects: InstanceBuffer::default(),
+            modal_rects: InstanceBuffer::default(),
             ui_textured_rects: InstanceBuffer::default(),
             dialog_atlas,
             nine_slice_registry,
@@ -582,6 +585,12 @@ impl Renderer {
     pub fn upload_ui_rects(&mut self, instances: &[UIRectInstance]) {
         self.ui_rects
             .upload(&self.device, &self.queue, "ui_rect_instances", instances);
+    }
+
+    /// Rectangles of popups, dialogs and the debug console, drawn over everything else.
+    pub fn upload_modal_rects(&mut self, instances: &[UIRectInstance]) {
+        self.modal_rects
+            .upload(&self.device, &self.queue, "modal_rect_instances", instances);
     }
 
     /// Upload UI chrome instances (box left, box right) for the current frame.
@@ -686,11 +695,7 @@ impl Renderer {
 
     pub fn render_with_minimap(
         &self,
-        text_renderer: Option<(
-            &glyphon::TextRenderer,
-            &glyphon::TextAtlas,
-            &glyphon::Viewport,
-        )>,
+        text: &TextState,
         minimap_rect: Option<[f32; 4]>, // [x, y, width, height] in pixels
     ) -> Result<(), wgpu::SurfaceError> {
         let output = self.surface.get_current_texture()?;
@@ -790,24 +795,6 @@ impl Renderer {
             self.ui_rects
                 .draw(&mut render_pass, &self.ui_rect_pipeline, &[]);
 
-            // Pass 3.55: Dialog 9-slice panels (screen-space, dialog atlas)
-            if let Some(ref atlas) = self.dialog_atlas {
-                self.dialog_nine_slices.draw(
-                    &mut render_pass,
-                    &self.ui_textured_rect_pipeline,
-                    &[&atlas.bind_group],
-                );
-            }
-
-            // Pass 3.56: Advisor portraits (on top of dialog background, below text)
-            if let Some(ref atlas) = self.advisor_atlas {
-                self.advisor_rects.draw(
-                    &mut render_pass,
-                    &self.ui_textured_rect_pipeline,
-                    &[&atlas.bind_group],
-                );
-            }
-
             // Pass 3.6: UI chrome boxes (box left, box right — each with own atlas)
             if let Some(ref buf) = self.ui_chrome_buffer {
                 render_pass.set_pipeline(&self.ui_textured_rect_pipeline);
@@ -865,10 +852,34 @@ impl Renderer {
                 );
             }
 
-            // Pass 4: Text overlays
-            if let Some((tr, atlas, viewport)) = text_renderer {
-                let _ = tr.render(atlas, viewport, &mut render_pass);
+            // Pass 4: Text of everything so far
+            text.draw(TextLayer::Base, &mut render_pass);
+
+            // Pass 5: Popups, dialogs and the debug console, covering all of the above
+            // including its text
+            self.modal_rects
+                .draw(&mut render_pass, &self.ui_rect_pipeline, &[]);
+
+            // Pass 5.1: Dialog 9-slice panels (screen-space, dialog atlas)
+            if let Some(ref atlas) = self.dialog_atlas {
+                self.dialog_nine_slices.draw(
+                    &mut render_pass,
+                    &self.ui_textured_rect_pipeline,
+                    &[&atlas.bind_group],
+                );
             }
+
+            // Pass 5.2: Advisor portraits
+            if let Some(ref atlas) = self.advisor_atlas {
+                self.advisor_rects.draw(
+                    &mut render_pass,
+                    &self.ui_textured_rect_pipeline,
+                    &[&atlas.bind_group],
+                );
+            }
+
+            // Pass 5.3: Text of the popups, dialogs and the debug console
+            text.draw(TextLayer::Modal, &mut render_pass);
         }
 
         self.queue.submit(std::iter::once(encoder.finish()));

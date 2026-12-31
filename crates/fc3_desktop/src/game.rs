@@ -575,6 +575,8 @@ impl GameState {
             })
             .collect();
 
+        // Drop the selection and scroll offset of the last time
+        self.component_state = StateStore::new();
         self.tech_dialog = Some(TechDialogProps {
             options: items,
             nine_slice_id: None,
@@ -757,6 +759,11 @@ impl GameState {
             _ => return,
         };
         self.active_screen = UIScreen::MainMenu { selected_index };
+    }
+
+    /// Whether a popup, a dialog or the debug console is open over the screen.
+    pub fn modal_open(&self) -> bool {
+        self.tech_dialog.is_some() || !self.ui_layers.is_empty()
     }
 
     /// Whether the player may give commands now.
@@ -1202,6 +1209,8 @@ fn is_adjacent(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::tech_dialog::TechDialog;
+    use crate::ui_component::{flatten, BuildCtx, FlattenedUI, NineSliceRegistry};
 
     /// The tile in the middle of the main view.
     fn centered_tile(game: &GameState) -> TileCoord {
@@ -1214,6 +1223,26 @@ mod tests {
                 MAP_HEIGHT,
             )
             .expect("the camera looks at the map")
+    }
+
+    /// The id of the player's first unit that can found a city.
+    fn settler(game: &mut GameState) -> UnitId {
+        let available = game.available_commands();
+        let settler = available.iter().find_map(|cmd| match cmd {
+            AvailableCommand::UnitAction {
+                unit_id, action_id, ..
+            } if action_id == "build_city" => Some(*unit_id),
+            _ => None,
+        });
+        settler.expect("players start with a settler")
+    }
+
+    fn found_first_city(game: &mut GameState) {
+        let unit_id = settler(game);
+        let action_id = "build_city".to_string();
+        let found_city = Command::PerformAction { unit_id, action_id };
+        let result = game.submit(game.viewing_player, found_city);
+        assert!(result.errors.is_empty(), "{:?}", result.errors);
     }
 
     #[test]
@@ -1238,6 +1267,48 @@ mod tests {
             game.step_ai();
         }
         assert_eq!(viewed.len(), NUM_PLAYERS as usize);
+    }
+
+    #[test]
+    fn test_tech_dialog_opens_scrolled_to_the_top() {
+        let mut game = GameState::new(false);
+        let options = (0..30).map(|i| TechItem {
+            id: format!("tech{i}"),
+            name: String::new(),
+            cost: 1,
+        });
+        let long_list = TechDialogProps {
+            options: options.collect(),
+            nine_slice_id: None,
+            nine_slice_tile: None,
+            advisor_uv: None,
+        };
+        // How many of the marks for more rows above and below the list are shown, after
+        // turning the wheel by `scroll`
+        let scroll_marks = |game: &mut GameState, scroll| {
+            let mut ctx = BuildCtx::new(
+                &mut game.component_state,
+                (0.0, 0.0),
+                false,
+                None,
+                scroll,
+                1280.0,
+                720.0,
+            );
+            let (element, _) = ctx.component::<TechDialog>(&long_list);
+            let mut flat = FlattenedUI::new();
+            let registry = NineSliceRegistry::new();
+            flatten(&element, 0.0, 0.0, [1280.0, 720.0], &registry, &mut flat);
+            flat.texts.iter().filter(|t| t.text == "...").count()
+        };
+        assert_eq!(scroll_marks(&mut game, 0.0), 1);
+        assert_eq!(scroll_marks(&mut game, 1.0), 2);
+        assert_eq!(scroll_marks(&mut game, 0.0), 2);
+
+        found_first_city(&mut game);
+        game.open_tech_popup();
+        assert!(game.tech_dialog.is_some());
+        assert_eq!(scroll_marks(&mut game, 0.0), 1);
     }
 
     #[test]

@@ -42,7 +42,7 @@ const PADDING: f32 = 12.0;
 const MAX_VISIBLE: usize = 12;
 const ADVISOR_PORTRAIT_SIZE: f32 = 150.0;
 
-const BG_COLOR: [f32; 4] = [0.08, 0.08, 0.14, 0.95];
+const BG_COLOR: [f32; 4] = [0.08, 0.08, 0.14, 1.0];
 const TEXT_COLOR: [u8; 3] = [0, 0, 0];
 const HOVER_COLOR: [u8; 3] = [0, 0, 200];
 

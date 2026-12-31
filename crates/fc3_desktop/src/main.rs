@@ -184,10 +184,9 @@ impl RenderState {
 
     /// Draw a frame from the uploaded buffers and the prepared text.
     fn render(&mut self, minimap_rect: [f32; 4]) {
-        let text_info = Some(self.text_state.render_info());
         match self
             .renderer
-            .render_with_minimap(text_info, Some(minimap_rect))
+            .render_with_minimap(&self.text_state, Some(minimap_rect))
         {
             Ok(()) => {}
             Err(wgpu::SurfaceError::Lost) => {
@@ -375,8 +374,8 @@ impl ApplicationHandler for DesktopApp {
                     game.input.hovered_tile =
                         game.camera.screen_to_tile(sx, sy, MAP_WIDTH, MAP_HEIGHT);
 
-                    // Update hovered action box and menu button (only when no layers open)
-                    if game.ui_layers.is_empty() {
+                    // Update hovered action box and menu button (only when nothing covers them)
+                    if !game.modal_open() {
                         game.hovered_box_index = game
                             .action_boxes
                             .iter()
@@ -472,7 +471,7 @@ fn render_overworld(game: &mut GameState, rs: &mut RenderState) {
 
     let overlays = TileOverlays {
         flash_tiles: game.animations.combat_flash_tiles(),
-        hovered_tile: game.input.hovered_tile,
+        hovered_tile: game.input.hovered_tile.filter(|_| !game.modal_open()),
         selected_tile,
         selection_pulse,
     };
@@ -787,12 +786,14 @@ fn render_overworld(game: &mut GameState, rs: &mut RenderState) {
     rs.renderer.upload_dialog_nine_slices(&dialog_nine_slices);
     rs.renderer.upload_advisor_rects(&advisor_rects);
 
-    // Upload UI layer rects + city banner rects
-    let mut ui_rect_instances = rects_to_instances(&layer_rects, vw, vh);
+    // Upload city banner rects, and UI layer rects to go on top of everything
+    let mut banner_rects = Vec::new();
     for banner in &city_banners {
-        banner.push_rects([vw, vh], &mut ui_rect_instances);
+        banner.push_rects([vw, vh], &mut banner_rects);
     }
-    rs.renderer.upload_ui_rects(&ui_rect_instances);
+    rs.renderer.upload_ui_rects(&banner_rects);
+    rs.renderer
+        .upload_modal_rects(&rects_to_instances(&layer_rects, vw, vh));
 
     // Upload UI chrome (box left/right)
     rs.renderer.upload_ui_chrome(vw, vh);
@@ -882,8 +883,8 @@ fn render_overworld(game: &mut GameState, rs: &mut RenderState) {
         ));
     }
 
-    labels.extend(layer_texts.into_iter().map(Label::from));
-    rs.text_state.prepare(&rs.renderer, &labels);
+    let modal_labels: Vec<Label> = layer_texts.into_iter().map(Label::from).collect();
+    rs.text_state.prepare(&rs.renderer, &labels, &modal_labels);
     rs.render(minimap_rect);
 
     if let Some(action) = dialog_action {
@@ -934,6 +935,10 @@ fn render_overworld_and_menu(game: &mut GameState, rs: &mut RenderState, selecte
     rs.renderer.upload_units(&unit_instances, unit_batches);
 
     rs.renderer.upload_ui_rects(&[]);
+    let (layer_rects, layer_texts) = build_layer_visuals(&game.ui_layers);
+    let layer_rects = rects_to_instances(&layer_rects, width as f32, height as f32);
+    rs.renderer.upload_modal_rects(&layer_rects);
+    rs.renderer.upload_menu_buttons(&[]);
     rs.renderer.upload_ui_textured_rects(&[]);
     rs.renderer.upload_dialog_nine_slices(&[]);
     rs.renderer.upload_advisor_rects(&[]);
@@ -978,7 +983,8 @@ fn render_overworld_and_menu(game: &mut GameState, rs: &mut RenderState, selecte
         [width_f / 2.0 - 200.0, height_f / 2.0 + 40.0],
         [150, 150, 150],
     ));
-    rs.text_state.prepare(&rs.renderer, &labels);
+    let modal_labels: Vec<Label> = layer_texts.into_iter().map(Label::from).collect();
+    rs.text_state.prepare(&rs.renderer, &labels, &modal_labels);
     rs.render(minimap_rect);
 
     rs.set_title(format!(
@@ -1082,8 +1088,10 @@ fn render_city_view(game: &mut GameState, rs: &mut RenderState) {
     rs.renderer.upload_cities(&[]);
 
     // Upload UI layer rects
-    let ui_rect_instances = rects_to_instances(&layer_rects, width_f, height_f);
-    rs.renderer.upload_ui_rects(&ui_rect_instances);
+    rs.renderer.upload_ui_rects(&[]);
+    rs.renderer
+        .upload_modal_rects(&rects_to_instances(&layer_rects, width_f, height_f));
+    rs.renderer.upload_menu_buttons(&[]);
     rs.renderer.upload_ui_textured_rects(&[]);
     rs.renderer.upload_dialog_nine_slices(&[]);
     rs.renderer.upload_advisor_rects(&[]);
@@ -1181,8 +1189,8 @@ fn render_city_view(game: &mut GameState, rs: &mut RenderState) {
     }
 
     labels.push(close_label(width_f));
-    labels.extend(layer_texts.into_iter().map(Label::from));
-    rs.text_state.prepare(&rs.renderer, &labels);
+    let modal_labels: Vec<Label> = layer_texts.into_iter().map(Label::from).collect();
+    rs.text_state.prepare(&rs.renderer, &labels, &modal_labels);
 
     // Render: city tiles in top half using minimap viewport, text everywhere
     rs.render([0.0, 0.0, width_f, half_h]);
