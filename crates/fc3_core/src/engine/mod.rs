@@ -13,7 +13,7 @@ use std::rc::Rc;
 
 use serde::{Deserialize, Serialize};
 
-use crate::id::{CityId, UnitId};
+use crate::id::UnitId;
 use crate::pathfinding::MovementCostCache;
 use crate::protocol::{
     AvailableCommand, Command, CommandResult, Event, GameError, PlayerView, TechOption,
@@ -336,7 +336,6 @@ impl Engine {
         let mut commands = Vec::new();
         // What the Lua callbacks below decide on, once the world is not borrowed
         let mut action_candidates: Vec<(UnitId, String)> = Vec::new();
-        let city_ids: Vec<CityId>;
         let all_units_handled;
 
         {
@@ -421,16 +420,11 @@ impl Engine {
                 }
             }
 
-            city_ids = world
-                .cities
-                .iter_alive()
-                .filter(|&(_, idx)| world.cities.owner[idx] == player)
-                .map(|(cid, _)| cid)
-                .collect();
             all_units_handled = !has_unhandled_unit(&world, player);
         }
 
         // SetProduction: build options per city using can_produce callbacks
+        let city_ids = self.cities_of(player);
         for &city_id in &city_ids {
             commands.push(AvailableCommand::SetProduction {
                 city_id,

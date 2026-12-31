@@ -1,10 +1,11 @@
 use mlua::Table;
 
+use crate::city::ProductionItem;
 use crate::id::CityId;
-use crate::protocol::{CommandResult, Event, GameError};
+use crate::protocol::{CommandResult, Event, GameError, ProductionOption};
 use crate::scripting::api_city::city_id_to_lua;
 use crate::tile::{Terrain, TileStore};
-use crate::types::{PlayerId, TileCoord};
+use crate::types::{PlayerId, TileCoord, UnitTypeId};
 
 use super::{blocked_reason, Engine};
 
@@ -16,7 +17,7 @@ impl Engine {
         let options = self.buildable_options(city_id);
         let chosen = options
             .iter()
-            .filter(|o| !matches!(o.item, crate::city::ProductionItem::Wealth))
+            .filter(|o| !matches!(o.item, ProductionItem::Wealth))
             .min_by_key(|o| o.cost)
             .or(options.first());
         if let Some(opt) = chosen {
@@ -86,7 +87,7 @@ impl Engine {
     /// Reassigns tiles for a city based on its population.
     /// City of population N works the city center + N best tiles.
     /// The city center always produces at minimum {2, 1, 0} or the terrain yield, whichever is better.
-    pub fn reassign_city_tiles(&self, city_id: crate::id::CityId) {
+    pub fn reassign_city_tiles(&self, city_id: CityId) {
         let (city_pos, city_pop) = {
             let world = self.world.borrow();
             let idx = match world.cities.get(city_id) {
@@ -103,7 +104,7 @@ impl Engine {
         };
 
         // Calculate yield for each tile, excluding tiles worked by other cities
-        let mut tile_yields: Vec<(crate::types::TileCoord, i32, i32, i32)> = Vec::new();
+        let mut tile_yields: Vec<(TileCoord, i32, i32, i32)> = Vec::new();
         for tile_pos in &radius_tiles {
             if *tile_pos == city_pos {
                 continue; // City center handled separately
@@ -128,17 +129,15 @@ impl Engine {
 
         // Pick the top N tiles (population count)
         let num_tiles = city_pop.max(0) as usize;
-        let selected: Vec<crate::types::TileCoord> =
-            tile_yields.iter().take(num_tiles).map(|t| t.0).collect();
+        let selected: Vec<TileCoord> = tile_yields.iter().take(num_tiles).map(|t| t.0).collect();
 
         // Clear old worked_by for this city, set new ones
         {
             let mut world = self.world.borrow_mut();
             // Clear all tiles previously worked by this city
-            let total_tiles = (world.tiles.width * world.tiles.height) as usize;
-            for i in 0..total_tiles {
-                if world.tiles.worked_by[i] == Some(city_id) {
-                    world.tiles.worked_by[i] = None;
+            for worked_by in &mut world.tiles.worked_by {
+                if *worked_by == Some(city_id) {
+                    *worked_by = None;
                 }
             }
 
@@ -336,11 +335,9 @@ impl Engine {
 
     /// Returns the list of buildable production options for a city.
     /// Calls `check_can_produce` for each unit type and always appends wealth.
-    pub(super) fn buildable_options(
-        &self,
-        city_id: crate::id::CityId,
-    ) -> Vec<crate::protocol::ProductionOption> {
-        let unit_types_info: Vec<(String, crate::types::UnitTypeId, i32)> = {
+    pub(super) fn buildable_options(&self, city_id: CityId) -> Vec<ProductionOption> {
+        // Copied because the checks call Lua, which may borrow the world
+        let unit_types: Vec<(String, UnitTypeId, i32)> = {
             let world = self.world.borrow();
             world
                 .unit_types
@@ -348,22 +345,7 @@ impl Engine {
                 .map(|ut| (ut.name.clone(), ut.id, ut.cost))
                 .collect()
         };
-
-        let mut options = Vec::new();
-        for (name, type_id, cost) in &unit_types_info {
-            if self.check_can_produce(city_id, name).is_none() {
-                options.push(crate::protocol::ProductionOption {
-                    name: name.clone(),
-                    item: crate::city::ProductionItem::Unit {
-                        unit_type_id: *type_id,
-                    },
-                    cost: *cost,
-                });
-            }
-        }
-
-        // Buildings
-        let buildings_info: Vec<(String, String, i32)> = {
+        let buildings: Vec<(String, String, i32)> = {
             let world = self.world.borrow();
             world
                 .building_registry
@@ -373,25 +355,33 @@ impl Engine {
                 .collect()
         };
 
-        for (bid, bname, bcost) in &buildings_info {
-            if self.check_can_produce_building(city_id, bid).is_none() {
-                options.push(crate::protocol::ProductionOption {
-                    name: bname.clone(),
-                    item: crate::city::ProductionItem::Building {
-                        building_id: bid.clone(),
-                    },
-                    cost: *bcost,
+        let mut options = Vec::new();
+        for (name, unit_type_id, cost) in unit_types {
+            if self.check_can_produce(city_id, &name).is_none() {
+                options.push(ProductionOption {
+                    name,
+                    item: ProductionItem::Unit { unit_type_id },
+                    cost,
                 });
             }
         }
-
-        // Wealth is always available
-        options.push(crate::protocol::ProductionOption {
+        for (building_id, name, cost) in buildings {
+            if self
+                .check_can_produce_building(city_id, &building_id)
+                .is_none()
+            {
+                options.push(ProductionOption {
+                    name,
+                    item: ProductionItem::Building { building_id },
+                    cost,
+                });
+            }
+        }
+        options.push(ProductionOption {
             name: "wealth".to_string(),
-            item: crate::city::ProductionItem::Wealth,
+            item: ProductionItem::Wealth,
             cost: 0,
         });
-
         options
     }
 
@@ -399,8 +389,8 @@ impl Engine {
     pub(super) fn handle_set_production(
         &mut self,
         player: PlayerId,
-        city_id: crate::id::CityId,
-        item: crate::city::ProductionItem,
+        city_id: CityId,
+        item: ProductionItem,
     ) -> CommandResult {
         // Validate city exists and player owns it
         let current_producing = {
@@ -417,7 +407,7 @@ impl Engine {
 
         // Resolve the item to get its name and cost
         let (item_name, cost) = match &item {
-            crate::city::ProductionItem::Unit { unit_type_id } => {
+            ProductionItem::Unit { unit_type_id } => {
                 let world = self.world.borrow();
                 match world.unit_types.get(*unit_type_id) {
                     Some(ut) => (ut.name.clone(), ut.cost),
@@ -428,7 +418,7 @@ impl Engine {
                     }
                 }
             }
-            crate::city::ProductionItem::Building { building_id } => {
+            ProductionItem::Building { building_id } => {
                 let world = self.world.borrow();
                 match world.building_registry.get(building_id) {
                     Some(b) => (b.name.clone(), b.cost),
@@ -439,22 +429,22 @@ impl Engine {
                     }
                 }
             }
-            crate::city::ProductionItem::Wealth => ("wealth".to_string(), 0),
+            ProductionItem::Wealth => ("wealth".to_string(), 0),
         };
 
         // Validate via can_produce callbacks and on_can_produce hook
         match &item {
-            crate::city::ProductionItem::Unit { .. } => {
+            ProductionItem::Unit { .. } => {
                 if let Some(reason) = self.check_can_produce(city_id, &item_name) {
                     return CommandResult::err(GameError::Custom(reason));
                 }
             }
-            crate::city::ProductionItem::Building { building_id } => {
+            ProductionItem::Building { building_id } => {
                 if let Some(reason) = self.check_can_produce_building(city_id, building_id) {
                     return CommandResult::err(GameError::Custom(reason));
                 }
             }
-            crate::city::ProductionItem::Wealth => {}
+            ProductionItem::Wealth => {}
         }
 
         // If changing production item, reset shield stockpile
@@ -477,22 +467,23 @@ impl Engine {
         })
     }
 
+    /// Lists the living cities that belong to a player.
+    pub(super) fn cities_of(&self, player: PlayerId) -> Vec<CityId> {
+        let world = self.world.borrow();
+        world
+            .cities
+            .iter_alive()
+            .filter(|&(_, idx)| world.cities.owner[idx] == player)
+            .map(|(city_id, _)| city_id)
+            .collect()
+    }
+
     /// Processes city food and growth for all cities belonging to the given player.
     /// Called at the start of a player's turn. Returns events for growth/starvation.
     pub(super) fn process_city_food(&self, player: PlayerId) -> Vec<Event> {
         let mut events = Vec::new();
 
-        // Collect city data for cities owned by this player
-        let cities: Vec<(crate::id::CityId, usize)> = {
-            let world = self.world.borrow();
-            world
-                .cities
-                .iter_alive()
-                .filter(|&(_, idx)| world.cities.owner[idx] == player)
-                .collect()
-        };
-
-        for (city_id, _) in cities {
+        for city_id in self.cities_of(player) {
             let (food_per_turn, food_stockpile, population) = {
                 let world = self.world.borrow();
                 let idx = match world.cities.get(city_id) {
@@ -539,12 +530,12 @@ impl Engine {
                     world.cities.food_stockpile[idx] = new_food_stockpile;
                 }
 
+                // Reassign tiles when population changes
                 if grew {
                     events.push(Event::CityGrew {
                         city_id,
                         new_population: new_pop,
                     });
-                    // Reassign tiles when population changes
                     self.reassign_city_tiles(city_id);
                 }
 
@@ -553,7 +544,6 @@ impl Engine {
                         city_id,
                         new_population: new_pop,
                     });
-                    // Reassign tiles when population changes
                     self.reassign_city_tiles(city_id);
                 }
             }
@@ -568,37 +558,27 @@ impl Engine {
     pub(super) fn process_city_production(&mut self, player: PlayerId) -> Vec<Event> {
         let mut events = Vec::new();
 
-        let cities: Vec<(crate::id::CityId, usize)> = {
-            let world = self.world.borrow();
-            world
-                .cities
-                .iter_alive()
-                .filter(|&(_, idx)| world.cities.owner[idx] == player)
-                .collect()
-        };
-
-        for (city_id, _) in cities {
-            let (shields_per_turn, shield_stockpile, production_cost, producing, city_pos) = {
+        for city_id in self.cities_of(player) {
+            let (shields_per_turn, shield_stockpile, production_cost, item, item_name) = {
                 let world = self.world.borrow();
-                let idx = match world.cities.get(city_id) {
-                    Some(i) => i,
-                    None => continue,
+                let Some(idx) = world.cities.get(city_id) else {
+                    continue;
                 };
+                let Some(item) = world.cities.producing[idx].clone() else {
+                    continue;
+                };
+                let item_name = world.production_item_name(&item);
                 (
                     world.cities.shields_per_turn[idx],
                     world.cities.shield_stockpile[idx],
                     world.cities.production_cost[idx],
-                    world.cities.producing[idx].clone(),
-                    world.cities.position[idx],
+                    item,
+                    item_name,
                 )
             };
 
-            if producing.is_none() {
-                continue;
-            }
-
             // Wealth: convert shields to gold, skip normal production pipeline
-            if matches!(producing, Some(crate::city::ProductionItem::Wealth)) {
+            if item == ProductionItem::Wealth {
                 let mut world = self.world.borrow_mut();
                 if let Some(p) = world.players.get_mut(player.0 as usize) {
                     p.gold += shields_per_turn;
@@ -606,31 +586,10 @@ impl Engine {
                 continue;
             }
 
-            // Fire on_city_process_production hook
-            let producing_name = match &producing {
-                Some(crate::city::ProductionItem::Unit { unit_type_id }) => {
-                    let world = self.world.borrow();
-                    world
-                        .unit_types
-                        .get(*unit_type_id)
-                        .map(|ut| ut.name.clone())
-                        .unwrap_or_default()
-                }
-                Some(crate::city::ProductionItem::Building { building_id }) => {
-                    let world = self.world.borrow();
-                    world
-                        .building_registry
-                        .get(building_id)
-                        .map(|b| b.name.clone())
-                        .unwrap_or_default()
-                }
-                _ => continue,
-            };
-
             let fire = || -> mlua::Result<Table> {
                 let ctx = self.scripts.lua.create_table()?;
                 ctx.set("city_id", city_id_to_lua(city_id))?;
-                ctx.set("producing", producing_name.as_str())?;
+                ctx.set("producing", item_name.as_str())?;
                 ctx.set("shields_per_turn", shields_per_turn)?;
                 ctx.set("shield_stockpile", shield_stockpile)?;
                 ctx.set("production_cost", production_cost)?;
@@ -638,118 +597,103 @@ impl Engine {
                 ctx.set("overflow", 0)?;
                 self.scripts.fire_hook("on_city_process_production", ctx)
             };
+            let Ok(table) = fire() else {
+                continue;
+            };
 
-            if let Ok(table) = fire() {
-                let new_shield_stockpile = table
-                    .get::<i64>("shield_stockpile")
-                    .unwrap_or(shield_stockpile as i64)
-                    as i32;
-                let complete = table.get::<bool>("production_complete").unwrap_or(false);
+            if table.get::<bool>("production_complete").unwrap_or(false) {
                 let overflow = table.get::<i64>("overflow").unwrap_or(0) as i32;
-
-                if complete {
-                    events.push(Event::ProductionComplete {
-                        city_id,
-                        item_name: producing_name.clone(),
-                    });
-
-                    // Handle completed production by type
-                    let mut is_settler_type = false;
-                    match &producing {
-                        Some(crate::city::ProductionItem::Unit { unit_type_id }) => {
-                            let (unit_id, settler) = {
-                                let mut world = self.world.borrow_mut();
-                                if let Some(template) = world.unit_types.get(*unit_type_id).cloned()
-                                {
-                                    let is_settler =
-                                        template.actions.contains(&"build_city".to_string());
-                                    let uid = world.units.spawn(
-                                        *unit_type_id,
-                                        player,
-                                        city_pos,
-                                        &template,
-                                    );
-                                    (Some(uid), is_settler)
-                                } else {
-                                    (None, false)
-                                }
-                            };
-                            is_settler_type = settler;
-                            if let Some(uid) = unit_id {
-                                events.push(Event::UnitProduced {
-                                    city_id,
-                                    unit_id: uid,
-                                    unit_type: producing_name.clone(),
-                                    at: city_pos,
-                                });
-                            }
-                        }
-                        Some(crate::city::ProductionItem::Building { building_id }) => {
-                            let bid = building_id.clone();
-                            // Add building to city
-                            {
-                                let mut world = self.world.borrow_mut();
-                                let idx = match world.cities.get(city_id) {
-                                    Some(i) => i,
-                                    None => continue,
-                                };
-                                if !world.cities.buildings[idx].contains(&bid) {
-                                    world.cities.buildings[idx].push(bid.clone());
-                                }
-                            }
-
-                            // Errors in the callback are ignored, as for hooks
-                            let _ = self.building_on_complete(city_id, &bid, player);
-
-                            events.push(Event::BuildingCompleted {
-                                city_id,
-                                building_id: bid,
-                            });
-                        }
-                        _ => {}
-                    }
-
-                    // Reset production and set overflow shields.
-                    // Also reduce population by 2 (min 1) if a settler was produced.
-                    {
-                        let mut world = self.world.borrow_mut();
-                        let idx = match world.cities.get(city_id) {
-                            Some(i) => i,
-                            None => continue,
-                        };
-                        world.cities.shield_stockpile[idx] = overflow;
-
-                        if is_settler_type {
-                            world.cities.population[idx] =
-                                (world.cities.population[idx] - 2).max(1);
-                        }
-                    }
-
-                    // Reassign worked tiles if settler cost reduced population
-                    if is_settler_type {
-                        self.reassign_city_tiles(city_id);
-                    }
-
-                    // Update visibility for new unit (only needed for unit production)
-                    if matches!(producing, Some(crate::city::ProductionItem::Unit { .. })) {
-                        self.update_visibility(player);
-                    }
-
-                    // Auto-set cheapest production for the city
-                    self.auto_set_cheapest_production(city_id);
-                } else {
-                    // Just update shield stockpile
-                    let mut world = self.world.borrow_mut();
-                    let idx = match world.cities.get(city_id) {
-                        Some(i) => i,
-                        None => continue,
-                    };
-                    world.cities.shield_stockpile[idx] = new_shield_stockpile;
+                self.complete_production(player, city_id, item, item_name, overflow, &mut events);
+            } else {
+                let mut world = self.world.borrow_mut();
+                if let Some(idx) = world.cities.get(city_id) {
+                    world.cities.shield_stockpile[idx] = table
+                        .get::<i64>("shield_stockpile")
+                        .unwrap_or(shield_stockpile as i64)
+                        as i32;
                 }
             }
         }
 
         events
+    }
+
+    /// Adds the unit or building that a city just finished, charges the city for
+    /// it and picks what the city builds next.
+    fn complete_production(
+        &self,
+        player: PlayerId,
+        city_id: CityId,
+        item: ProductionItem,
+        item_name: String,
+        overflow: i32,
+        events: &mut Vec<Event>,
+    ) {
+        events.push(Event::ProductionComplete {
+            city_id,
+            item_name: item_name.clone(),
+        });
+
+        let is_unit = matches!(item, ProductionItem::Unit { .. });
+        let mut is_settler = false;
+        match item {
+            ProductionItem::Unit { unit_type_id } => {
+                let mut world = self.world.borrow_mut();
+                let world = &mut *world;
+                let Some(city_idx) = world.cities.get(city_id) else {
+                    return;
+                };
+                if let Some(template) = world.unit_types.get(unit_type_id) {
+                    is_settler = template.actions.iter().any(|a| a == "build_city");
+                    let at = world.cities.position[city_idx];
+                    let unit_id = world.units.spawn(unit_type_id, player, at, template);
+                    events.push(Event::UnitProduced {
+                        city_id,
+                        unit_id,
+                        unit_type: item_name,
+                        at,
+                    });
+                }
+            }
+            ProductionItem::Building { building_id } => {
+                {
+                    let mut world = self.world.borrow_mut();
+                    let Some(idx) = world.cities.get(city_id) else {
+                        return;
+                    };
+                    let buildings = &mut world.cities.buildings[idx];
+                    if !buildings.contains(&building_id) {
+                        buildings.push(building_id.clone());
+                    }
+                }
+                // Errors in the callback are ignored, as for hooks
+                let _ = self.building_on_complete(city_id, &building_id, player);
+                events.push(Event::BuildingCompleted {
+                    city_id,
+                    building_id,
+                });
+            }
+            ProductionItem::Wealth => {}
+        }
+
+        {
+            let mut world = self.world.borrow_mut();
+            let Some(idx) = world.cities.get(city_id) else {
+                return;
+            };
+            world.cities.shield_stockpile[idx] = overflow;
+            if is_settler {
+                // A settler costs the city 2 population
+                world.cities.population[idx] = (world.cities.population[idx] - 2).max(1);
+            }
+        }
+        if is_settler {
+            self.reassign_city_tiles(city_id);
+        }
+        if is_unit {
+            self.update_visibility(player);
+        }
+        self.auto_set_cheapest_production(city_id);
     }
 
     /// Calls the `on_complete` callback of a building that a city just finished.

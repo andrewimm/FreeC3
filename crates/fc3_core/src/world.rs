@@ -134,10 +134,9 @@ impl World {
         }
     }
 
-    /// What a city's owner knows about it.
-    fn own_city_snapshot(&self, id: CityId, idx: usize) -> CitySnapshot {
-        let producing = self.cities.producing[idx].as_ref();
-        let producing_name = producing.map(|item| match item {
+    /// Returns the name of a production item, empty if its type is unknown.
+    pub fn production_item_name(&self, item: &ProductionItem) -> String {
+        match item {
             ProductionItem::Unit { unit_type_id } => self
                 .unit_types
                 .get(*unit_type_id)
@@ -149,14 +148,19 @@ impl World {
                 .map(|b| b.name.clone())
                 .unwrap_or_default(),
             ProductionItem::Wealth => "wealth".to_string(),
-        });
+        }
+    }
+
+    /// What a city's owner knows about it.
+    fn own_city_snapshot(&self, id: CityId, idx: usize) -> CitySnapshot {
+        let producing = self.cities.producing[idx].as_ref();
         CitySnapshot {
             food_stockpile: Some(self.cities.food_stockpile[idx]),
             food_per_turn: Some(self.cities.food_per_turn[idx]),
             shield_stockpile: Some(self.cities.shield_stockpile[idx]),
             shields_per_turn: Some(self.cities.shields_per_turn[idx]),
             commerce_per_turn: Some(self.cities.commerce_per_turn[idx]),
-            producing: producing_name,
+            producing: producing.map(|item| self.production_item_name(item)),
             worked_tiles: Some(self.cities.worked_tiles[idx].clone()),
             production_cost: producing.map(|_| self.cities.production_cost[idx]),
             food_growth_threshold: Some(10 + 2 * self.cities.population[idx]),
