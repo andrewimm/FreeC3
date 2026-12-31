@@ -2,7 +2,8 @@ use mlua::{Lua, Result as LuaResult, Value};
 
 use crate::dynamic::AttrValue;
 use crate::id::UnitId;
-use crate::scripting::api_engine::shared_world;
+use crate::scripting::api_engine::{assign, shared_world};
+use crate::types::TileCoord;
 
 /// Encode a `UnitId` as a single Lua integer: `(generation << 32) | index`.
 pub fn unit_id_to_lua(id: UnitId) -> i64 {
@@ -45,14 +46,10 @@ pub fn register(lua: &Lua) -> LuaResult<()> {
                 "fortified" => Value::Boolean(world.units.fortified[idx]),
                 "has_moved" => Value::Boolean(world.units.has_moved[idx]),
                 "skipped" => Value::Boolean(world.units.skipped[idx]),
-                "destination_x" => match world.units.destination[idx] {
-                    Some(dest) => Value::Integer(dest.x as i64),
-                    None => Value::Nil,
-                },
-                "destination_y" => match world.units.destination[idx] {
-                    Some(dest) => Value::Integer(dest.y as i64),
-                    None => Value::Nil,
-                },
+                "destination_x" => world.units.destination[idx]
+                    .map_or(Value::Nil, |dest| Value::Integer(dest.x.into())),
+                "destination_y" => world.units.destination[idx]
+                    .map_or(Value::Nil, |dest| Value::Integer(dest.y.into())),
                 _ => {
                     // Fallback to dynamic columns
                     match world.units.dynamic.get(&attr, idx) {
@@ -79,79 +76,34 @@ pub fn register(lua: &Lua) -> LuaResult<()> {
                 None => return Ok(false),
             };
 
-            match attr.as_str() {
-                "movement" => {
-                    if let Value::Integer(v) = value {
-                        world.units.movement[idx] = v as i32;
-                        return Ok(true);
+            let units = &mut world.units;
+            let int = value.as_integer().map(|v| v as i32);
+            let flag = value.as_boolean();
+            let stored = match attr.as_str() {
+                "movement" => assign(&mut units.movement[idx], int),
+                "max_movement" => assign(&mut units.max_movement[idx], int),
+                "hp" => assign(&mut units.hp[idx], int),
+                "max_hp" => assign(&mut units.max_hp[idx], int),
+                "fortified" => assign(&mut units.fortified[idx], flag),
+                "has_moved" => assign(&mut units.has_moved[idx], flag),
+                "skipped" => assign(&mut units.skipped[idx], flag),
+                // Setting one coordinate creates the destination; nil clears both
+                "destination_x" | "destination_y" => match value {
+                    Value::Nil => {
+                        units.destination[idx] = None;
+                        true
                     }
-                }
-                "max_movement" => {
-                    if let Value::Integer(v) = value {
-                        world.units.max_movement[idx] = v as i32;
-                        return Ok(true);
+                    Value::Integer(v) => {
+                        let dest = units.destination[idx].get_or_insert(TileCoord { x: 0, y: 0 });
+                        if attr == "destination_x" {
+                            dest.x = v as u32;
+                        } else {
+                            dest.y = v as u32;
+                        }
+                        true
                     }
-                }
-                "hp" => {
-                    if let Value::Integer(v) = value {
-                        world.units.hp[idx] = v as i32;
-                        return Ok(true);
-                    }
-                }
-                "max_hp" => {
-                    if let Value::Integer(v) = value {
-                        world.units.max_hp[idx] = v as i32;
-                        return Ok(true);
-                    }
-                }
-                "fortified" => {
-                    if let Value::Boolean(v) = value {
-                        world.units.fortified[idx] = v;
-                        return Ok(true);
-                    }
-                }
-                "has_moved" => {
-                    if let Value::Boolean(v) = value {
-                        world.units.has_moved[idx] = v;
-                        return Ok(true);
-                    }
-                }
-                "skipped" => {
-                    if let Value::Boolean(v) = value {
-                        world.units.skipped[idx] = v;
-                        return Ok(true);
-                    }
-                }
-                "destination_x" => {
-                    if let Value::Nil = value {
-                        world.units.destination[idx] = None;
-                        return Ok(true);
-                    }
-                    if let Value::Integer(v) = value {
-                        let dest = world.units.destination[idx]
-                            .unwrap_or(crate::types::TileCoord { x: 0, y: 0 });
-                        world.units.destination[idx] = Some(crate::types::TileCoord {
-                            x: v as u32,
-                            y: dest.y,
-                        });
-                        return Ok(true);
-                    }
-                }
-                "destination_y" => {
-                    if let Value::Nil = value {
-                        world.units.destination[idx] = None;
-                        return Ok(true);
-                    }
-                    if let Value::Integer(v) = value {
-                        let dest = world.units.destination[idx]
-                            .unwrap_or(crate::types::TileCoord { x: 0, y: 0 });
-                        world.units.destination[idx] = Some(crate::types::TileCoord {
-                            x: dest.x,
-                            y: v as u32,
-                        });
-                        return Ok(true);
-                    }
-                }
+                    _ => false,
+                },
                 _ => {
                     // Fallback to dynamic columns
                     let attr_val = match value {
@@ -160,10 +112,10 @@ pub fn register(lua: &Lua) -> LuaResult<()> {
                         Value::Boolean(v) => AttrValue::Bool(v),
                         _ => return Ok(false),
                     };
-                    return Ok(world.units.dynamic.set(&attr, idx, attr_val).is_ok());
+                    units.dynamic.set(&attr, idx, attr_val).is_ok()
                 }
-            }
-            Ok(false)
+            };
+            Ok(stored)
         })?,
     )?;
 

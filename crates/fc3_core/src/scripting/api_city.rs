@@ -1,7 +1,7 @@
 use mlua::{Lua, Result as LuaResult, Value};
 
 use crate::id::CityId;
-use crate::scripting::api_engine::shared_world;
+use crate::scripting::api_engine::{assign, shared_world};
 use crate::scripting::api_tile::coord_table;
 
 /// Encode a `CityId` as a single Lua integer: `(generation << 32) | index`.
@@ -82,28 +82,14 @@ pub fn register(lua: &Lua) -> LuaResult<()> {
                 None => return Ok(false),
             };
 
-            match attr.as_str() {
-                "population" => {
-                    if let Value::Integer(v) = value {
-                        world.cities.population[idx] = v as i32;
-                        return Ok(true);
-                    }
-                }
-                "food_stockpile" => {
-                    if let Value::Integer(v) = value {
-                        world.cities.food_stockpile[idx] = v as i32;
-                        return Ok(true);
-                    }
-                }
-                "shield_stockpile" => {
-                    if let Value::Integer(v) = value {
-                        world.cities.shield_stockpile[idx] = v as i32;
-                        return Ok(true);
-                    }
-                }
-                _ => {}
-            }
-            Ok(false)
+            let cities = &mut world.cities;
+            let slot = match attr.as_str() {
+                "population" => &mut cities.population[idx],
+                "food_stockpile" => &mut cities.food_stockpile[idx],
+                "shield_stockpile" => &mut cities.shield_stockpile[idx],
+                _ => return Ok(false),
+            };
+            Ok(assign(slot, value.as_integer().map(|v| v as i32)))
         })?,
     )?;
 

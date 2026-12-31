@@ -15,6 +15,12 @@ pub(super) fn shared_world(lua: &Lua) -> LuaResult<Rc<RefCell<World>>> {
     Ok(world.clone())
 }
 
+/// Stores a value a script set, if it had the right type. Returns whether it did, which
+/// is what the `set` functions report to the script.
+pub(super) fn assign<T>(slot: &mut T, value: Option<T>) -> bool {
+    value.map(|value| *slot = value).is_some()
+}
+
 /// Register the `Engine` Lua global table with utility functions.
 pub fn register(lua: &Lua) -> LuaResult<()> {
     let engine_table = lua.create_table()?;

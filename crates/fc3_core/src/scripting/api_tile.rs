@@ -1,9 +1,9 @@
 use mlua::{Lua, Result as LuaResult, Table, Value};
 
 use crate::engine::{terrain_to_str, vegetation_to_str};
-use crate::scripting::api_engine::shared_world;
+use crate::scripting::api_engine::{assign, shared_world};
 use crate::tile::{Terrain, Vegetation};
-use crate::types::{PlayerId, TileCoord};
+use crate::types::{ImprovementId, PlayerId, TileCoord};
 
 fn str_to_terrain(s: &str) -> Option<Terrain> {
     match s {
@@ -62,18 +62,14 @@ pub fn register(lua: &Lua) -> LuaResult<()> {
                 ),
                 "road_level" => Value::Integer(world.tiles.road_level[idx] as i64),
                 "river_edges" => Value::Integer(world.tiles.river_edges[idx] as i64),
-                "owner" => match world.tiles.owner[idx] {
-                    Some(pid) => Value::Integer(pid.0 as i64),
-                    None => Value::Nil,
-                },
-                "resource" => match world.tiles.resource[idx] {
-                    Some(rid) => Value::Integer(rid.0 as i64),
-                    None => Value::Nil,
-                },
-                "improvement" => match world.tiles.improvement[idx] {
-                    Some(iid) => Value::Integer(iid.0 as i64),
-                    None => Value::Nil,
-                },
+                "owner" => {
+                    world.tiles.owner[idx].map_or(Value::Nil, |id| Value::Integer(id.0.into()))
+                }
+                "resource" => {
+                    world.tiles.resource[idx].map_or(Value::Nil, |id| Value::Integer(id.0.into()))
+                }
+                "improvement" => world.tiles.improvement[idx]
+                    .map_or(Value::Nil, |id| Value::Integer(id.0.into())),
                 _ => Value::Nil,
             };
             Ok(val)
@@ -92,64 +88,37 @@ pub fn register(lua: &Lua) -> LuaResult<()> {
             }
             let idx = world.tiles.idx(x, y);
 
-            match attr.as_str() {
-                "terrain" => {
-                    if let Value::String(s) = value {
-                        if let Ok(s) = s.to_str() {
-                            if let Some(t) = str_to_terrain(&s) {
-                                world.tiles.terrain[idx] = t;
-                                return Ok(true);
-                            }
-                        }
-                    }
-                }
-                "vegetation" => {
-                    if let Value::String(s) = value {
-                        if let Ok(s) = s.to_str() {
-                            if let Some(v) = str_to_vegetation(&s) {
-                                world.tiles.vegetation[idx] = v;
-                                return Ok(true);
-                            }
-                        }
-                    }
-                }
-                "road_level" => {
-                    if let Value::Integer(v) = value {
-                        world.tiles.road_level[idx] = v as u8;
-                        return Ok(true);
-                    }
-                }
-                "river_edges" => {
-                    if let Value::Integer(v) = value {
-                        world.tiles.river_edges[idx] = v as u8;
-                        return Ok(true);
-                    }
-                }
-                "owner" => match value {
-                    Value::Integer(v) => {
-                        world.tiles.owner[idx] = Some(PlayerId(v as u8));
-                        return Ok(true);
-                    }
-                    Value::Nil => {
-                        world.tiles.owner[idx] = None;
-                        return Ok(true);
-                    }
-                    _ => {}
-                },
-                "improvement" => match value {
-                    Value::Integer(v) => {
-                        world.tiles.improvement[idx] = Some(crate::types::ImprovementId(v as u16));
-                        return Ok(true);
-                    }
-                    Value::Nil => {
-                        world.tiles.improvement[idx] = None;
-                        return Ok(true);
-                    }
-                    _ => {}
-                },
-                _ => {}
-            }
-            Ok(false)
+            let text = value.as_string().and_then(|s| s.to_str().ok());
+            let int = value.as_integer();
+            // For the attributes that nil clears
+            let int_or_nil = match value {
+                Value::Nil => Some(None),
+                _ => int.map(Some),
+            };
+
+            let tiles = &mut world.tiles;
+            let stored = match attr.as_str() {
+                "terrain" => assign(
+                    &mut tiles.terrain[idx],
+                    text.and_then(|s| str_to_terrain(&s)),
+                ),
+                "vegetation" => assign(
+                    &mut tiles.vegetation[idx],
+                    text.and_then(|s| str_to_vegetation(&s)),
+                ),
+                "road_level" => assign(&mut tiles.road_level[idx], int.map(|v| v as u8)),
+                "river_edges" => assign(&mut tiles.river_edges[idx], int.map(|v| v as u8)),
+                "owner" => assign(
+                    &mut tiles.owner[idx],
+                    int_or_nil.map(|id| id.map(|v| PlayerId(v as u8))),
+                ),
+                "improvement" => assign(
+                    &mut tiles.improvement[idx],
+                    int_or_nil.map(|id| id.map(|v| ImprovementId(v as u16))),
+                ),
+                _ => false,
+            };
+            Ok(stored)
         })?,
     )?;
 
