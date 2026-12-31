@@ -18,7 +18,7 @@
 use std::collections::HashMap;
 
 use fc3_core::protocol::PlayerView;
-use fc3_core::tile::{Terrain, Visibility};
+use fc3_core::tile::{Edge, Terrain, Visibility};
 
 use crate::colors::terrain_color;
 use crate::instances::JunctionInstance;
@@ -38,6 +38,8 @@ pub struct KnownTiles {
     width: u32,
     /// Row by row; None where the player knows nothing.
     tiles: Vec<Option<(Terrain, u32)>>,
+    /// The edges of each tile known to have a river, a bit for each (`Edge::bit`).
+    rivers: Vec<u8>,
 }
 
 impl KnownTiles {
@@ -45,7 +47,16 @@ impl KnownTiles {
         KnownTiles {
             width: shape.width,
             tiles: vec![None; (shape.width * shape.height) as usize],
+            rivers: vec![0; (shape.width * shape.height) as usize],
         }
+    }
+
+    pub fn set_rivers(&mut self, (x, y): (u32, u32), edges: u8) {
+        self.rivers[(y * self.width + x) as usize] = edges;
+    }
+
+    pub fn rivers(&self, (x, y): (u32, u32)) -> u8 {
+        self.rivers[(y * self.width + x) as usize]
     }
 
     pub fn insert(&mut self, (x, y): (u32, u32), tile: (Terrain, u32)) {
@@ -75,6 +86,7 @@ pub fn known_tiles(view: &PlayerView) -> KnownTiles {
     }
     for t in &view.visible_tiles {
         known.insert((t.coord.x, t.coord.y), (t.terrain, fog_level(t.visibility)));
+        known.set_rivers((t.coord.x, t.coord.y), t.river_edges);
     }
     known
 }
@@ -143,6 +155,29 @@ pub struct Junction {
     pub origin: (i32, i32),
     pub terrains: [Terrain; 4],
     pub fog_levels: [u32; 4],
+    /// The tile edges leading away from the junction that have a river on them, as
+    /// the river sheets count them: NW = 1, NE = 2, SW = 4, SE = 8. The river sprites
+    /// are junction sprites too, but lie over the hills: see `features.rs`.
+    pub rivers: u32,
+}
+
+/// The rivers that meet at the junction whose N corner is tile (i, j).
+///
+/// Each of the four edges there lies between two of the junction's tiles, and either
+/// of them may be the one the player knows it from.
+fn river_reaches(shape: MapShape, known: &KnownTiles, (i, j): (i32, i32)) -> u32 {
+    let has = |(x, y): (i32, i32), edge: Edge| {
+        // Past the edge of the map there is no tile to have a river
+        let on_map = (shape.wrap_x || (0..shape.width as i32).contains(&x))
+            && (shape.wrap_y || (0..shape.height as i32).contains(&y));
+        on_map && known.rivers(shape.resolve(x, y)) & edge.bit() != 0
+    };
+    let (n, w, e, s) = ((i, j), (i, j + 1), (i + 1, j), (i + 1, j + 1));
+    let reach = |a: ((i32, i32), Edge), b: ((i32, i32), Edge)| has(a.0, a.1) || has(b.0, b.1);
+    (reach((n, Edge::SouthWest), (w, Edge::NorthEast)) as u32)
+        | (reach((n, Edge::SouthEast), (e, Edge::NorthWest)) as u32) << 1
+        | (reach((w, Edge::SouthEast), (s, Edge::NorthWest)) as u32) << 2
+        | (reach((e, Edge::SouthWest), (s, Edge::NorthEast)) as u32) << 3
 }
 
 /// The terrain sheets have no hills, mountains or ice: those are sprites (see
@@ -193,6 +228,7 @@ pub fn junctions(shape: MapShape, known: &KnownTiles) -> Vec<Junction> {
             origin: (i, j),
             terrains: corners.map(|c| base_terrain(c.map_or(fallback, |(t, _)| t))),
             fog_levels: corners.map(|c| c.map_or(0, |(_, level)| level)),
+            rivers: river_reaches(shape, known, (i, j)),
         });
     }
     result
@@ -200,15 +236,14 @@ pub fn junctions(shape: MapShape, known: &KnownTiles) -> Vec<Junction> {
 
 /// Build the GPU instances for the base terrain and fog of war layers.
 pub fn build_junction_instances(
-    shape: MapShape,
-    known: &KnownTiles,
+    junctions: &[Junction],
     terrain_atlas: &TerrainAtlas,
 ) -> Vec<JunctionInstance> {
     // Few combinations of terrains occur on a map, and choosing the sprite for one takes
     // a search through the sheets
     let mut terrain_rects: HashMap<[Terrain; 4], [f32; 4]> = HashMap::new();
-    junctions(shape, known)
-        .into_iter()
+    junctions
+        .iter()
         .map(|junction| {
             // All four corners in sight: no fog sprite needed
             let fog_rect = if junction.fog_levels == [2; 4] {
@@ -375,6 +410,49 @@ mod tests {
         let known = lone_visible_tile(TORUS, (5, 5), Terrain::Ice);
         let junctions = junctions(TORUS, &known);
         assert_eq!(find(&junctions, (5, 5)).terrains[0], Terrain::Tundra);
+    }
+
+    #[test]
+    fn test_river_shows_at_the_junctions_at_both_ends_of_its_edge() {
+        // A river along the north-east edge of tile (5, 5), known from that tile only
+        let mut known = lone_visible_tile(TORUS, (5, 5), Terrain::Plains);
+        known.set_rivers((5, 5), Edge::NorthEast.bit());
+        let junctions = junctions(TORUS, &known);
+
+        // The edge runs from the tile's north corner to its east corner
+        assert_eq!(find(&junctions, (4, 4)).rivers, 8); // leaves to the south-east
+        assert_eq!(find(&junctions, (5, 4)).rivers, 1); // leaves to the north-west
+        assert_eq!(find(&junctions, (5, 5)).rivers, 0);
+        assert_eq!(find(&junctions, (4, 5)).rivers, 0);
+    }
+
+    #[test]
+    fn test_river_is_the_same_whichever_bank_it_is_known_from() {
+        let mut from_south = lone_visible_tile(TORUS, (5, 5), Terrain::Plains);
+        from_south.set_rivers((5, 5), Edge::NorthWest.bit());
+        let mut from_north = lone_visible_tile(TORUS, (5, 5), Terrain::Plains);
+        from_north.set_rivers((4, 5), Edge::SouthEast.bit());
+
+        let rivers = |known: &KnownTiles| -> Vec<((i32, i32), u32)> {
+            junctions(TORUS, known)
+                .iter()
+                .filter(|j| j.rivers != 0)
+                .map(|j| (j.origin, j.rivers))
+                .collect()
+        };
+        assert_eq!(rivers(&from_south), [((4, 4), 4), ((4, 5), 2)]);
+        assert_eq!(rivers(&from_north), rivers(&from_south));
+    }
+
+    #[test]
+    fn test_junctions_past_the_map_edge_have_no_rivers_of_their_own() {
+        // Off-map corners borrow the edge tile's terrain, but not its rivers
+        let mut known = lone_visible_tile(FLAT, (0, 0), Terrain::Plains);
+        known.set_rivers((0, 0), Edge::SouthEast.bit() | Edge::SouthWest.bit());
+        let junctions = junctions(FLAT, &known);
+
+        assert_eq!(find(&junctions, (-1, -1)).rivers, 0);
+        assert_eq!(find(&junctions, (0, 0)).rivers, 3);
     }
 
     #[test]

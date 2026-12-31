@@ -8,7 +8,8 @@ struct TileInstance {
     @location(0) position: vec2<f32>,
     @location(1) color: vec3<f32>,
     @location(2) border_color: vec3<f32>,
-    @location(3) border_mask: f32,     // 4-bit bitmask: N=1, E=2, S=4, W=8
+    @location(3) border_mask: f32,     // edges with a border: NE=1, SE=2, SW=4, NW=8;
+                                       // edges with a river, drawn as a line: the same times 16
     @location(4) base_alpha: f32,      // 1.0 = fill the diamond with color; 0.0 = grid and borders only
 };
 
@@ -97,9 +98,22 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
         }
     }
 
+    let mask = u32(in.border_mask);
+
+    // Rivers along specific diamond edges, where there are no sprites for them
+    let river_width = 0.07;
+    let river_color = vec3<f32>(0.08, 0.27, 0.75);
+    var on_river = false;
+    if (mask & 16u) != 0u && near_tr < river_width { on_river = true; }
+    if (mask & 32u) != 0u && near_br < river_width { on_river = true; }
+    if (mask & 64u) != 0u && near_bl < river_width { on_river = true; }
+    if (mask & 128u) != 0u && near_tl < river_width { on_river = true; }
+    if on_river {
+        color = vec4<f32>(river_color, 1.0);
+    }
+
     // Territory borders on specific diamond edges
     let border_width = 0.08;
-    let mask = u32(in.border_mask);
     var on_border = false;
     if (mask & 1u) != 0u && near_tr < border_width { on_border = true; }  // N
     if (mask & 2u) != 0u && near_br < border_width { on_border = true; }  // E

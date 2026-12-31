@@ -1,16 +1,21 @@
-//! Terrain features: hills, mountains, forests, jungle and ice.
+//! Terrain features: hills, mountains, rivers, forests, jungle and ice.
 //!
 //! Unlike the base terrain these sit on the game grid, one sprite per tile. The
 //! sprites are taller than a tile's 64 pixels: each stands on the bottom corner of its
 //! tile's diamond and rises over the tiles behind it. They are therefore drawn back
 //! to front, so that a tile nearer the viewer covers the feet of the ones behind.
+//!
+//! Rivers are junction sprites like the base terrain, centered on the corner where
+//! four tiles meet. They are drawn here all the same, because a hill covers its whole
+//! tile and would bury a river drawn before it: a river lies over the hills of the
+//! four tiles around its corner, and under the trees of the one in front.
 
 use fc3_core::protocol::PlayerView;
 use fc3_core::tile::{Terrain, Vegetation};
 use fc3_core::types::TileCoord;
 
 use crate::instances::SpriteInstance;
-use crate::junctions::{KnownTiles, MapShape};
+use crate::junctions::{Junction, KnownTiles, MapShape};
 use crate::terrain_atlas::{ForestKind, IcePart, Relief, Sprite, TerrainAtlas};
 
 /// Sprite pixels per iso unit: a tile is 2×1 iso units and 128×64 pixels.
@@ -223,12 +228,48 @@ pub fn sprite_on_tile(
     }
 }
 
+/// The sprite for the rivers that meet at a junction, placed on the tile in front of
+/// it: the junction is the top corner of that tile's diamond.
+fn river_at_junction(
+    shape: MapShape,
+    junction: &Junction,
+    terrain_atlas: &TerrainAtlas,
+) -> Option<SpriteInstance> {
+    // A river that ends at the water's edge fans out into a delta
+    let mouth = junction
+        .terrains
+        .iter()
+        .any(|t| matches!(t, Terrain::Coast | Terrain::Ocean));
+    let sprite = terrain_atlas.river_sprite(junction.rivers, mouth)?;
+    let front = |v: i32, size: u32, wrap: bool| match wrap {
+        true => (v + 1).rem_euclid(size as i32),
+        false => v + 1,
+    };
+    let (width, height) = (
+        sprite.width as f32 / PIXELS_PER_ISO_UNIT,
+        sprite.height as f32 / PIXELS_PER_ISO_UNIT,
+    );
+    Some(SpriteInstance {
+        position: [
+            front(junction.origin.0, shape.width, shape.wrap_x) as f32,
+            front(junction.origin.1, shape.height, shape.wrap_y) as f32,
+        ],
+        quad: [-width / 2.0, -0.5 - height / 2.0, width, height],
+        atlas_rect: sprite.atlas_rect,
+        tint: [1.0; 4],
+    })
+}
+
 /// Build the feature sprites for every tile of a view. The unseen fringe is
 /// included: its features show faintly where the fog fades out.
+///
+/// The order matters where sprites share a screen row, which the back-to-front sort
+/// keeps: what lies on the ground first, then the rivers, then what grows there.
 pub fn build_feature_instances(
     view: &PlayerView,
     shape: MapShape,
     known: &KnownTiles,
+    junctions: &[Junction],
     terrain_atlas: &TerrainAtlas,
 ) -> Vec<SpriteInstance> {
     let discovered = view
@@ -241,31 +282,37 @@ pub fn build_feature_instances(
         .map(|t| (t.coord, t.terrain, t.vegetation, true));
 
     let mut instances = Vec::new();
+    let mut forests = Vec::new();
     for (coord, terrain, vegetation, undiscovered) in discovered.chain(fringe) {
+        let place = |sprite| sprite_on_tile(coord, sprite, [1.0; 4], undiscovered);
         // Ice creeping in from a neighbor lies on the ground, under the tile's own
         // feature
         let edge = ice_edge(shape, known, coord, terrain)
             .and_then(|part| terrain_atlas.ice_sprite(part, tile_hash(coord.x, coord.y)));
-        let feature =
-            tile_feature(shape, known, coord, terrain, vegetation).and_then(
-                |feature| match feature {
-                    Feature::Relief {
-                        relief,
-                        cover,
-                        mask,
-                    } => terrain_atlas.relief_sprite(relief, cover, mask),
-                    Feature::Forest {
-                        base,
-                        kind,
-                        variant,
-                    } => terrain_atlas.forest_sprite(base, kind, variant),
-                    Feature::Ice { variant } => terrain_atlas.ice_sprite(IcePart::Solid, variant),
-                },
-            );
-        for sprite in edge.into_iter().chain(feature) {
-            instances.push(sprite_on_tile(coord, sprite, [1.0; 4], undiscovered));
+        instances.extend(edge.map(place));
+        match tile_feature(shape, known, coord, terrain, vegetation) {
+            Some(Feature::Relief {
+                relief,
+                cover,
+                mask,
+            }) => instances.extend(terrain_atlas.relief_sprite(relief, cover, mask).map(place)),
+            Some(Feature::Ice { variant }) => {
+                instances.extend(terrain_atlas.ice_sprite(IcePart::Solid, variant).map(place))
+            }
+            Some(Feature::Forest {
+                base,
+                kind,
+                variant,
+            }) => forests.extend(terrain_atlas.forest_sprite(base, kind, variant).map(place)),
+            None => {}
         }
     }
+    instances.extend(
+        junctions
+            .iter()
+            .filter_map(|junction| river_at_junction(shape, junction, terrain_atlas)),
+    );
+    instances.extend(forests);
     instances
 }
 

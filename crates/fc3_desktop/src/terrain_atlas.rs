@@ -43,8 +43,10 @@ const BASE_SHEETS: [(&str, [Terrain; 3]); 7] = [
 ];
 
 /// Every other sheet the map is drawn from.
-const OVERLAY_SHEETS: [(Sheet, &str); 13] = [
+const OVERLAY_SHEETS: [(Sheet, &str); 15] = [
     (Sheet::Fog, "FogOfWar.pcx"),
+    (Sheet::Rivers, "mtnRivers.pcx"),
+    (Sheet::RiverMouths, "deltaRivers.pcx"),
     (Sheet::Hills, "xhills.pcx"),
     (Sheet::HillForests, "hill forests.pcx"),
     (Sheet::HillJungle, "hill jungle.pcx"),
@@ -87,6 +89,8 @@ enum Sheet {
     /// Index into `BASE_SHEETS`.
     Base(usize),
     Fog,
+    Rivers,
+    RiverMouths,
     Hills,
     HillForests,
     HillJungle,
@@ -377,6 +381,19 @@ fn junction_sprite(terrains: [Terrain; 4], loaded: impl Fn(usize) -> bool) -> Op
     Some((sheet, n + w * 3 + e * 9 + s * 27))
 }
 
+/// The sprite for the rivers at a junction (see `TerrainAtlas::river_sprite`).
+fn river_sprite(layout: &AtlasLayout, reaches: u32, mouth: bool) -> Option<Sprite> {
+    if reaches == 0 {
+        return None;
+    }
+    let sheet = if mouth && layout.has(Sheet::RiverMouths) {
+        Sheet::RiverMouths
+    } else {
+        Sheet::Rivers
+    };
+    layout.grid_cell(sheet, RELIEF_GRID, reaches % (RELIEF_GRID * RELIEF_GRID))
+}
+
 /// Holds the GPU texture atlas of terrain art and finds sprites in it.
 pub struct TerrainAtlas {
     pub bind_group: wgpu::BindGroup,
@@ -529,6 +546,22 @@ impl TerrainAtlas {
         self.layout
             .grid_cell(Sheet::Fog, JUNCTION_GRID, index)
             .map_or([0.0; 4], |sprite| sprite.atlas_rect)
+    }
+
+    /// Whether rivers can be drawn as sprites.
+    pub fn has_rivers(&self) -> bool {
+        self.layout.has(Sheet::Rivers)
+    }
+
+    /// The junction sprite for the rivers that meet at a junction, or None when
+    /// there are none or the sheet is missing.
+    ///
+    /// `reaches` has a bit for each tile edge leading away from the junction that
+    /// has a river on it: NW = 1, NE = 2, SW = 4, SE = 8. At a `mouth`, a junction
+    /// that touches water, the river comes from the sheet where a lone reach fans
+    /// out into a delta instead of trailing off as a spring.
+    pub fn river_sprite(&self, reaches: u32, mouth: bool) -> Option<Sprite> {
+        river_sprite(&self.layout, reaches, mouth)
     }
 
     /// The sprite for a hill or mountain tile.
@@ -857,6 +890,31 @@ mod tests {
         assert_eq!(cell(1, 3).unwrap().atlas_rect, [0.5, 0.75, 0.5, 0.25]);
         assert!(cell(2, 0).is_none());
         assert!(cell(0, 4).is_none());
+    }
+
+    #[test]
+    fn test_river_sprite_is_chosen_by_the_reaches_at_the_junction() {
+        let layout = AtlasLayout::pack(
+            &[(Sheet::Rivers, 512, 256), (Sheet::RiverMouths, 512, 256)],
+            4096,
+        );
+        // Sheets are stacked: springs on top, mouths below
+        let rect = |reaches, mouth| river_sprite(&layout, reaches, mouth).map(|s| s.atlas_rect);
+        assert_eq!(rect(0, false), None);
+        assert_eq!(rect(1, false), Some([0.25, 0.0, 0.25, 0.125]));
+        assert_eq!(rect(4, false), Some([0.0, 0.125, 0.25, 0.125]));
+        assert_eq!(rect(15, false), Some([0.75, 0.375, 0.25, 0.125]));
+        assert_eq!(rect(1, true), Some([0.25, 0.5, 0.25, 0.125]));
+    }
+
+    #[test]
+    fn test_river_mouth_without_its_sheet_is_drawn_as_any_other_reach() {
+        let layout = AtlasLayout::pack(&[(Sheet::Rivers, 512, 256)], 4096);
+        assert_eq!(
+            river_sprite(&layout, 2, true),
+            river_sprite(&layout, 2, false)
+        );
+        assert!(river_sprite(&AtlasLayout::empty(), 2, false).is_none());
     }
 
     #[test]

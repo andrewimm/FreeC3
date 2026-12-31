@@ -16,7 +16,7 @@ use crate::features::{build_feature_instances, screen_row};
 use crate::instances::{
     CityInstance, JunctionInstance, PathLineInstance, SpriteInstance, TileInstance, UnitInstance,
 };
-use crate::junctions::{build_junction_instances, known_tiles, MapShape};
+use crate::junctions::{build_junction_instances, junctions, known_tiles, MapShape};
 use crate::renderer::UnitDrawBatch;
 use crate::{terrain_atlas, unit_atlas};
 
@@ -52,9 +52,10 @@ pub fn build_map_instances(
     let known = known_tiles(view);
 
     let (junctions, features) = if textured {
+        let junctions = junctions(shape, &known);
         (
-            build_junction_instances(shape, &known, terrain_atlas),
-            build_feature_instances(view, shape, &known, terrain_atlas),
+            build_junction_instances(&junctions, terrain_atlas),
+            build_feature_instances(view, shape, &known, &junctions, terrain_atlas),
         )
     } else {
         (Vec::new(), Vec::new())
@@ -68,6 +69,9 @@ pub fn build_map_instances(
         None
     };
     let owners = owners(view);
+    // Rivers are sprites of the terrain layer when the art is there, and otherwise
+    // lines drawn with the tiles
+    let river_lines = !(textured && terrain_atlas.has_rivers());
 
     let mut instances = Vec::with_capacity(view.visible_tiles.len() + view.fringe_tiles.len());
 
@@ -97,6 +101,11 @@ pub fn build_map_instances(
             }
             _ => 0,
         };
+        let river_mask = if river_lines {
+            river_line_mask(tile.river_edges)
+        } else {
+            0
+        };
         let border_color = tile
             .owner
             .map_or([0.0; 3], |owner| player_color(owner).to_linear());
@@ -105,7 +114,7 @@ pub fn build_map_instances(
             position: [tile.coord.x as f32, tile.coord.y as f32],
             color: color.to_linear(),
             border_color,
-            border_mask: border_mask as f32,
+            border_mask: (border_mask | river_mask) as f32,
             base_alpha: if textured { 0.0 } else { 1.0 },
         });
     }
@@ -395,6 +404,12 @@ pub fn build_city_instances(view: &PlayerView, city_sprite_rect: [f32; 4]) -> Ve
 fn solid_border_mask(edges: [bool; 4]) -> u32 {
     let [nw, ne, sw, se] = edges;
     (ne as u32) | (se as u32) << 1 | (sw as u32) << 2 | (nw as u32) << 3
+}
+
+/// A tile's river edges as the bits tile.wgsl draws river lines from: the bits of its
+/// border mask, sixteen times over. `Edge` counts its bits in the same order.
+fn river_line_mask(river_edges: u8) -> u32 {
+    (river_edges as u32 & 0xF) << 4
 }
 
 /// Duplicate tile instances at each wrap offset for seamless x-axis wrapping.
