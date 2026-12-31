@@ -173,14 +173,8 @@ impl Camera {
         let iso_half_w = self.viewport_width / (2.0 * self.zoom);
         let iso_half_h = self.viewport_height / (2.0 * self.zoom);
 
-        // The iso_y range depends on whether y-axis wrapping is active.
-        // With wrap_y, adjust_y_for_wrap collapses iso_y to [0, H/2].
-        // Without wrap_y, iso_y spans [0, (W+H)/2].
-        let iso_y_max = if self.wrap_y {
-            self.map_height / 2.0
-        } else {
-            (self.map_width + self.map_height) / 2.0
-        };
+        // The map spans iso_x from -H and iso_y from 0
+        let (iso_w, iso_y_max) = Self::iso_extent(self.map_width, self.map_height, self.wrap_y);
 
         // Constrain center_y so the viewport stays within the map's vertical extent
         let min_cy = iso_half_h;
@@ -193,11 +187,7 @@ impl Camera {
 
         if !self.wrap_x {
             let iso_x_min = -self.map_height;
-            let iso_x_max = if self.wrap_y {
-                2.0 * self.map_width
-            } else {
-                self.map_width
-            };
+            let iso_x_max = iso_x_min + iso_w;
             let min_cx = iso_x_min + iso_half_w;
             let max_cx = iso_x_max - iso_half_w;
             if min_cx >= max_cx {
@@ -233,45 +223,17 @@ impl Camera {
             (n_min..=n_max).map(|n| n as f32 * w).collect()
         } else {
             let iso_half_h = self.viewport_height / (2.0 * self.zoom);
-            let corners = [
-                iso_to_logical(self.center_x - iso_half_w, self.center_y - iso_half_h),
-                iso_to_logical(self.center_x + iso_half_w, self.center_y - iso_half_h),
-                iso_to_logical(self.center_x - iso_half_w, self.center_y + iso_half_h),
-                iso_to_logical(self.center_x + iso_half_w, self.center_y + iso_half_h),
-            ];
-            let mut min_lx = f32::MAX;
-            let mut max_lx = f32::MIN;
-            for &(lx, _) in &corners {
-                min_lx = min_lx.min(lx);
-                max_lx = max_lx.max(lx);
-            }
+            let (min_lx, _) =
+                iso_to_logical(self.center_x - iso_half_w, self.center_y - iso_half_h);
+            let (max_lx, _) =
+                iso_to_logical(self.center_x + iso_half_w, self.center_y + iso_half_h);
             // Add 1-tile margin to avoid popping at edges
-            min_lx -= 1.0;
-            max_lx += 1.0;
+            let (min_lx, max_lx) = (min_lx - 1.0, max_lx + 1.0);
 
             let min_n = (min_lx / w).floor() as i32;
             let max_n = (max_lx / w).floor() as i32;
             (min_n..=max_n).map(|n| n as f32 * w).collect()
         }
-    }
-
-    /// Returns the range of visible tiles as (min_x, min_y, max_x, max_y).
-    #[allow(dead_code)]
-    pub fn visible_tile_range(&self) -> (i32, i32, i32, i32) {
-        let iso_half_w = self.viewport_width / (2.0 * self.zoom);
-        let iso_half_h = self.viewport_height / (2.0 * self.zoom);
-        // Convert iso viewport corners to logical and take bounding box
-        let corners = [
-            iso_to_logical(self.center_x - iso_half_w, self.center_y - iso_half_h),
-            iso_to_logical(self.center_x + iso_half_w, self.center_y - iso_half_h),
-            iso_to_logical(self.center_x - iso_half_w, self.center_y + iso_half_h),
-            iso_to_logical(self.center_x + iso_half_w, self.center_y + iso_half_h),
-        ];
-        let min_x = corners.iter().map(|c| c.0).fold(f32::MAX, f32::min).floor() as i32 - 1;
-        let min_y = corners.iter().map(|c| c.1).fold(f32::MAX, f32::min).floor() as i32 - 1;
-        let max_x = corners.iter().map(|c| c.0).fold(f32::MIN, f32::max).ceil() as i32 + 1;
-        let max_y = corners.iter().map(|c| c.1).fold(f32::MIN, f32::max).ceil() as i32 + 1;
-        (min_x, min_y, max_x, max_y)
     }
 
     /// Convert screen pixel coordinates to iso world coordinates.
