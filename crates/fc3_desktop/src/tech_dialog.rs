@@ -109,11 +109,9 @@ impl Component for TechDialog {
                     }
                 }
                 KeyCode::Enter | KeyCode::NumpadEnter => {
-                    if state.selected_index < item_count {
-                        action = Some(TechDialogAction::SelectTech {
-                            tech_id: props.options[state.selected_index].id.clone(),
-                        });
-                    }
+                    action = Some(TechDialogAction::SelectTech {
+                        tech_id: props.options[state.selected_index].id.clone(),
+                    });
                 }
                 _ => {}
             }
@@ -168,12 +166,8 @@ impl Component for TechDialog {
         });
 
         // Items
-        for vi in 0..max_visible {
-            let idx = vi + state.scroll_offset;
-            if idx >= item_count {
-                break;
-            }
-            let item = &props.options[idx];
+        let shown = props.options.iter().enumerate().skip(state.scroll_offset);
+        for (vi, (idx, item)) in shown.take(max_visible).enumerate() {
             let item_y = PADDING + HEADER_HEIGHT + vi as f32 * ITEM_HEIGHT;
 
             // Absolute screen position for hit testing
@@ -225,26 +219,20 @@ impl Component for TechDialog {
         }
 
         // Scroll indicators
+        let ellipsis = |y| Element::Text {
+            text: "...".to_string(),
+            x: dialog_w / 2.0 - 10.0,
+            y,
+            font_size: 12.0,
+            max_width: 40.0,
+            color: TEXT_COLOR,
+        };
         if state.scroll_offset > 0 {
-            children.push(Element::Text {
-                text: "...".to_string(),
-                x: dialog_w / 2.0 - 10.0,
-                y: PADDING + HEADER_HEIGHT - 14.0,
-                font_size: 12.0,
-                max_width: 40.0,
-                color: TEXT_COLOR,
-            });
+            children.push(ellipsis(PADDING + HEADER_HEIGHT - 14.0));
         }
         if state.scroll_offset + max_visible < item_count {
             let bottom_y = PADDING + HEADER_HEIGHT + max_visible as f32 * ITEM_HEIGHT;
-            children.push(Element::Text {
-                text: "...".to_string(),
-                x: dialog_w / 2.0 - 10.0,
-                y: bottom_y,
-                font_size: 12.0,
-                max_width: 40.0,
-                color: TEXT_COLOR,
-            });
+            children.push(ellipsis(bottom_y));
         }
 
         // Background: 9-slice if available, otherwise solid color
