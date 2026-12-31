@@ -15,12 +15,13 @@ cargo fmt --check
 cargo clippy --workspace -- -D warnings
 cargo run -p fc3_headless -- --verbose    # AI-vs-AI in the terminal
 cargo run -p fc3_desktop -- --resource-dir <Civ3 install>
+cargo run -p fc3_headless -- --load game.json --save later.json   # play on from a saved game
 tools/replay_check.sh record              # then `check` after a refactor: fixed-seed games must not change
 ```
 
 CI runs the fmt, clippy and test commands; run all three before committing.
 
-The desktop client takes its sprites from a Civilization III install (the directory containing `Art/`), given with `--resource-dir` or `RESOURCE_DIR`. Without one it draws flat-colored tiles. `AUTOPLAY=1` runs AI-vs-AI spectator mode. In game, backquote opens a debug console; `reveal` toggles fog of war.
+The desktop client takes its sprites from a Civilization III install (the directory containing `Art/`), given with `--resource-dir` or `RESOURCE_DIR`. Without one it draws flat-colored tiles. `AUTOPLAY=1` runs AI-vs-AI spectator mode. `--load <file>` starts from a saved game. In game, backquote opens a debug console: `reveal` toggles fog of war, and `save [file]` writes the game out.
 
 ## Architecture invariants
 
@@ -33,6 +34,21 @@ If a task seems to require breaking one of these, stop and raise it.
 5. **Deterministic execution.** The same seed, config and command sequence give identical results: seeded RNG only (`ChaCha8Rng`), no system time, no `HashMap` iteration in game logic (use `Vec` or `BTreeMap`), integer math rather than floats, hooks fired in a defined order.
 6. **Generational handles.** Public APIs take `UnitId` / `CityId`, never raw indices.
 7. **Mods are sandboxed.** Lua gets no file system, network or process access. `require_mod_file` is the only loader, and it is path-restricted.
+
+## Saved games
+
+`Engine::save_game()` and `Engine::load_game()` turn a game into a `SavedGame` (`save.rs`) and back; the binaries read and write it as JSON. The one format serves whole games and scenarios written by hand. Nearly every field has a default, so a test states only what it is about:
+
+```rust
+let engine = Engine::load_json(r#"{
+    "map": {"width": 8, "height": 6},
+    "players": [{}, {}],
+    "units": [{"type": "warrior", "owner": 0, "at": [2, 2]}],
+    "cities": [{"name": "Athens", "owner": 1, "at": [5, 2], "population": 3}]
+}"#)?;
+```
+
+Things are named, not numbered: unit types, buildings, techs. What the engine derives from the world (yields, sight, unit support) is not saved but worked out on loading. New game state goes into `SavedGame` with a default, and the tests in `engine/tests/save_tests.rs` must still hold: a loaded game saves as the game it was loaded from and plays on like it. State that a mod keeps outside the world goes through the `on_game_save` and `on_game_load` hooks.
 
 ## Conventions
 
