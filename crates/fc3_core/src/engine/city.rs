@@ -134,6 +134,10 @@ impl Engine {
         // Clear old worked_by for this city, set new ones
         {
             let mut world = self.world.borrow_mut();
+            // The yield hooks ran in between and may have removed the city
+            let Some(city_idx) = world.cities.get(city_id) else {
+                return;
+            };
             // Clear all tiles previously worked by this city
             for worked_by in &mut world.tiles.worked_by {
                 if *worked_by == Some(city_id) {
@@ -152,7 +156,6 @@ impl Engine {
             }
 
             // Store worked tiles in city
-            let city_idx = world.cities.get(city_id).unwrap();
             let mut all_worked = vec![city_pos];
             all_worked.extend_from_slice(&selected);
             world.cities.worked_tiles[city_idx] = all_worked;
@@ -196,11 +199,13 @@ impl Engine {
 
         // Update cached yields
         {
+            // The yield hooks ran in between and may have removed the city
             let mut world = self.world.borrow_mut();
-            let city_idx = world.cities.get(city_id).unwrap();
-            world.cities.food_per_turn[city_idx] = total_food;
-            world.cities.shields_per_turn[city_idx] = total_shields;
-            world.cities.commerce_per_turn[city_idx] = total_commerce;
+            if let Some(city_idx) = world.cities.get(city_id) {
+                world.cities.food_per_turn[city_idx] = total_food;
+                world.cities.shields_per_turn[city_idx] = total_shields;
+                world.cities.commerce_per_turn[city_idx] = total_commerce;
+            }
         }
     }
 
@@ -451,8 +456,11 @@ impl Engine {
         let reset_shields = current_producing.as_ref() != Some(&item);
 
         {
+            // The can_produce rules ran in between and may have removed the city
             let mut world = self.world.borrow_mut();
-            let idx = world.cities.get(city_id).unwrap();
+            let Some(idx) = world.cities.get(city_id) else {
+                return CommandResult::err(GameError::InvalidUnit);
+            };
             world.cities.producing[idx] = Some(item);
             world.cities.production_cost[idx] = cost;
             if reset_shields {

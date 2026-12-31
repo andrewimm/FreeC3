@@ -75,8 +75,11 @@ impl Engine {
             defender_in_city,
         ) = {
             let world = self.world.borrow();
-            let a_idx = world.units.get(attacker_id).unwrap();
-            let d_idx = world.units.get(defender_id).unwrap();
+            let (Some(a_idx), Some(d_idx)) =
+                (world.units.get(attacker_id), world.units.get(defender_id))
+            else {
+                return CommandResult::err(GameError::InvalidUnit);
+            };
             let d_tile = world.tiles.idx(defender_pos.x, defender_pos.y);
             let in_city = world
                 .cities
