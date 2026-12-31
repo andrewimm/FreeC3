@@ -40,54 +40,71 @@ register_hook("on_choose_defender", function(ctx)
     return ctx
 end)
 
--- Strengths are whole numbers, and only their ratio decides a fight. A defense
--- bonus of num/den is therefore applied by multiplying the defender by num and
--- the attacker by den, which keeps every bonus exact without fractions.
-local function scale_defender(ctx, num, den)
-    ctx.defender_strength = ctx.defender_strength * num
-    ctx.attacker_strength = ctx.attacker_strength * den
+-- What a defender gains, in percent of its strength. The gains add up: a
+-- fortified unit on a hill behind a river defends with 100 + 50 + 25 + 25
+-- percent of its strength.
+
+-- From the land it stands on. Every tile gives a little; where trees stand on
+-- higher ground, the better of the two counts.
+FLAT_DEFENSE = 10
+TERRAIN_DEFENSE = { hill = 50, mountain = 100 }
+VEGETATION_DEFENSE = { forest = 25, jungle = 25 }
+-- From a river the attacker has to cross
+RIVER_DEFENSE = 25
+-- From being fortified
+FORTIFIED_DEFENSE = 25
+-- From the size of the city it stands in
+CITY_DEFENSE = { town = 0, city = 50, metropolis = 100 }
+
+-- The gains are gathered in `ctx.attack_bonus` and `ctx.defense_bonus` by
+-- handlers of on_calculate_combat_strength, and then made part of the strengths
+-- by the handler with this priority. A mod adds its own before it.
+COMBAT_BONUSES_APPLIED = 900
+
+function add_attack_bonus(ctx, percent)
+    ctx.attack_bonus = (ctx.attack_bonus or 0) + percent
 end
 
--- Terrain defense bonus (priority 40)
-register_hook("on_calculate_combat_strength", function(ctx)
-    local vegetation = ctx.defender_vegetation or "none"
+function add_defense_bonus(ctx, percent)
+    ctx.defense_bonus = (ctx.defense_bonus or 0) + percent
+end
 
-    -- In quarters: hills give 50%, forest and jungle 25%, a river the attacker
-    -- has to cross 25%, and they add up
-    local quarters = 0
+-- The land
+register_hook("on_calculate_combat_strength", function(ctx)
+    local terrain = TERRAIN_DEFENSE[ctx.defender_terrain] or FLAT_DEFENSE
+    local vegetation = VEGETATION_DEFENSE[ctx.defender_vegetation or "none"] or 0
+    add_defense_bonus(ctx, math.max(terrain, vegetation))
     if ctx.attacker_x and ctx.defender_x
         and river_between(ctx.attacker_x, ctx.attacker_y, ctx.defender_x, ctx.defender_y) then
-        quarters = quarters + 1
-    end
-    if ctx.defender_terrain == "hill" then
-        quarters = quarters + 2
-    end
-    if vegetation == "forest" or vegetation == "jungle" then
-        quarters = quarters + 1
-    end
-
-    if quarters > 0 then
-        scale_defender(ctx, 4 + quarters, 4)
-    end
-
-    return ctx
-end, 40)
-
--- City defense bonus of 50% (priority 42, after terrain but before fortification)
-register_hook("on_calculate_combat_strength", function(ctx)
-    if ctx.defender_in_city then
-        scale_defender(ctx, 3, 2)
+        add_defense_bonus(ctx, RIVER_DEFENSE)
     end
     return ctx
-end, 42)
+end)
 
--- Fortification defense bonus of 25% (priority 45)
+-- Fortification
 register_hook("on_calculate_combat_strength", function(ctx)
     if ctx.defender_fortified then
-        scale_defender(ctx, 5, 4)
+        add_defense_bonus(ctx, FORTIFIED_DEFENSE)
     end
     return ctx
-end, 45)
+end)
+
+-- The city
+register_hook("on_calculate_combat_strength", function(ctx)
+    if ctx.defender_in_city then
+        local size = city_size(ctx.defender_city_population or 1)
+        add_defense_bonus(ctx, CITY_DEFENSE[size])
+    end
+    return ctx
+end)
+
+-- Strengths are whole numbers, and only their ratio decides a fight, so the
+-- percentages are applied by multiplying and nothing is ever divided
+register_hook("on_calculate_combat_strength", function(ctx)
+    ctx.attacker_strength = ctx.attacker_strength * (100 + (ctx.attack_bonus or 0))
+    ctx.defender_strength = ctx.defender_strength * (100 + (ctx.defense_bonus or 0))
+    return ctx
+end, COMBAT_BONUSES_APPLIED)
 
 -- Combat resolution (priority 50)
 -- Civ3-style: each round, attacker has (atk / (atk + def)) chance to deal 1 HP.

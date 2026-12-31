@@ -899,32 +899,130 @@ fn test_attacker_advances_after_killing_last_unit_in_stack() {
 
 // ── City founding tests (Phase 6.3) ─────────────────────────────
 
-#[test]
-fn test_defense_bonuses_keep_strengths_whole_and_exact() {
+/// The strengths that the rules make of one against one, attacker's and
+/// defender's, where the fight is as `given` says: fields of the context of
+/// on_calculate_combat_strength, as Lua.
+fn strengths_given(given: &str) -> (i64, i64) {
     let engine = Engine::new_game(&test_config()).unwrap();
-    let (attacker, defender, kind): (i64, i64, String) = engine
+    let ask = format!(
+        r#"local ctx = {{ attacker_strength = 1, defender_strength = 1, {given} }}
+        ctx = fire_hook("on_calculate_combat_strength", ctx)
+        assert(math.type(ctx.defender_strength) == "integer")
+        return ctx.attacker_strength, ctx.defender_strength"#
+    );
+    engine.scripts.lua.load(ask).eval().unwrap()
+}
+
+#[test]
+fn test_every_tile_gives_its_defender_something_and_high_ground_more() {
+    let on = |land: &str| strengths_given(land).1 - 100;
+    assert_eq!(strengths_given("defender_terrain = 'grassland'").0, 100);
+    for flat in ["grassland", "plains", "desert", "tundra", "coast", "ocean"] {
+        assert_eq!(on(&format!("defender_terrain = '{flat}'")), 10, "{flat}");
+    }
+    assert_eq!(on("defender_terrain = 'hill'"), 50);
+    assert_eq!(on("defender_terrain = 'mountain'"), 100);
+    for trees in ["forest", "jungle"] {
+        let land = format!("defender_terrain = 'grassland', defender_vegetation = '{trees}'");
+        assert_eq!(on(&land), 25, "{trees}");
+    }
+    // Trees on a hill add nothing to the hill
+    assert_eq!(
+        on("defender_terrain = 'hill', defender_vegetation = 'forest'"),
+        50
+    );
+}
+
+#[test]
+fn test_a_city_defends_its_units_by_its_size() {
+    let in_city_of = |population: i32| {
+        let given = format!(
+            "defender_terrain = 'grassland', defender_in_city = true, \
+             defender_city_population = {population}"
+        );
+        strengths_given(&given).1 - 100
+    };
+    // A town gives nothing beyond the land it stands on
+    assert_eq!(in_city_of(1), 10);
+    assert_eq!(in_city_of(6), 10);
+    assert_eq!(in_city_of(7), 60);
+    assert_eq!(in_city_of(12), 60);
+    assert_eq!(in_city_of(13), 110);
+}
+
+#[test]
+fn test_defense_bonuses_add_up() {
+    // Hill 50, fortified 25, a city of seven 50: the defender fights with 225
+    // percent of its strength, the attacker with its own
+    let strengths = strengths_given(
+        "defender_terrain = 'hill', defender_vegetation = 'forest', defender_fortified = true, \
+         defender_in_city = true, defender_city_population = 7",
+    );
+    assert_eq!(strengths, (100, 225));
+}
+
+#[test]
+fn test_a_mod_adds_a_bonus_of_its_own_to_either_side() {
+    let engine = Engine::new_game(&test_config()).unwrap();
+    let strengths: (i64, i64) = engine
         .scripts
         .lua
         .load(
-            r#"
+            r#"register_hook("on_calculate_combat_strength", function(ctx)
+                add_attack_bonus(ctx, 50)
+                add_defense_bonus(ctx, 15)
+                return ctx
+            end)
             local ctx = fire_hook("on_calculate_combat_strength", {
-                attacker_strength = 1,
-                defender_strength = 1,
-                defender_terrain = "hill",
-                defender_vegetation = "forest",
-                defender_in_city = true,
-                defender_fortified = true,
+                attacker_strength = 2, defender_strength = 1, defender_terrain = "plains",
             })
-            return ctx.attacker_strength, ctx.defender_strength,
-                math.type(ctx.defender_strength)
-            "#,
+            return ctx.attacker_strength, ctx.defender_strength"#,
         )
         .eval()
         .unwrap();
+    assert_eq!(strengths, (300, 125));
+}
 
-    // Hill and forest 7/4, city 3/2, fortified 5/4: together 105/32
-    assert_eq!((attacker, defender), (32, 105));
-    assert_eq!(kind, "integer");
+#[test]
+fn test_a_unit_in_a_city_fights_with_what_the_citys_size_gives() {
+    let mut engine = Engine::load_json(
+        r#"{
+            "map": {"width": 8, "height": 6},
+            "players": [{}, {}],
+            "units": [
+                {"type": "warrior", "owner": 0, "at": [2, 2]},
+                {"type": "warrior", "owner": 1, "at": [3, 2]}
+            ],
+            "cities": [{"name": "Athens", "owner": 1, "at": [3, 2], "population": 7}]
+        }"#,
+    )
+    .unwrap();
+    engine
+        .scripts
+        .lua
+        .load(
+            r#"register_hook("on_pre_combat", function(ctx)
+                ATTACKER, DEFENDER = ctx.attacker_strength, ctx.defender_strength
+                return ctx
+            end)"#,
+        )
+        .exec()
+        .unwrap();
+    let attacker = engine.world.borrow().units.iter_alive().next().unwrap().0;
+    let attack = Command::Attack {
+        unit_id: attacker,
+        target: TileCoord { x: 3, y: 2 },
+    };
+    let result = engine.submit_command(PlayerId(0), attack);
+    assert!(result.is_ok(), "{:?}", result.errors);
+
+    let globals = engine.scripts.lua.globals();
+    let strengths: (i64, i64) = (
+        globals.get("ATTACKER").unwrap(),
+        globals.get("DEFENDER").unwrap(),
+    );
+    // Grassland 10 and the city 50
+    assert_eq!(strengths, (100, 160));
 }
 
 // ── Rivers ──────────────────────────────────────────────────────────────────────
@@ -970,15 +1068,16 @@ fn same_odds(a: (i64, i64), b: (i64, i64)) -> bool {
 
 #[test]
 fn test_defender_across_a_river_is_a_quarter_stronger() {
+    // Grassland gives a tenth
     let plain = strengths_in_a_fight((5, 5), (6, 5), "");
-    assert!(same_odds(plain, (1, 1)), "{plain:?}");
+    assert!(same_odds(plain, (100, 110)), "{plain:?}");
 
     let river = "Tile.setRiver(5, 5, 'south_east', true)";
     let across = strengths_in_a_fight((5, 5), (6, 5), river);
-    assert!(same_odds(across, (4, 5)), "{across:?}");
+    assert!(same_odds(across, (100, 135)), "{across:?}");
     // From either bank
     let back = strengths_in_a_fight((6, 5), (5, 5), river);
-    assert!(same_odds(back, (4, 5)), "{back:?}");
+    assert!(same_odds(back, (100, 135)), "{back:?}");
 }
 
 #[test]
@@ -986,10 +1085,10 @@ fn test_river_that_is_not_between_the_two_gives_the_defender_nothing() {
     let river = "Tile.setRiver(5, 5, 'south_east', true)";
     // Along the river, on the attacker's bank
     let along = strengths_in_a_fight((5, 5), (5, 6), river);
-    assert!(same_odds(along, (1, 1)), "{along:?}");
+    assert!(same_odds(along, (100, 110)), "{along:?}");
     // Past the end of it, to a tile that touches the attacker's only at a corner
     let corner = strengths_in_a_fight((5, 5), (6, 6), river);
-    assert!(same_odds(corner, (1, 1)), "{corner:?}");
+    assert!(same_odds(corner, (100, 110)), "{corner:?}");
 }
 
 #[test]

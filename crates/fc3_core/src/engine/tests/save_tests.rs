@@ -201,8 +201,18 @@ fn state_of(engine: &Engine) -> String {
 fn test_the_world_of_a_loaded_game_is_the_world_that_was_saved() {
     // All of it, so that a field which loading leaves behind shows here without
     // this test knowing of it
-    let engine = played_game(60);
-    let saved = engine.save_game().unwrap();
+    // Played until units have come and gone and left slots free, which a game
+    // has at some turns and not at others
+    let mut engine = Engine::new_game(&game_config()).unwrap();
+    let mut players = agents(3);
+    let mut saved = engine.save_game().unwrap();
+    for turn in 60..160 {
+        play(&mut engine, &mut players, turn);
+        saved = engine.save_game().unwrap();
+        if !saved.free_unit_slots.is_empty() {
+            break;
+        }
+    }
     assert!(
         !saved.free_unit_slots.is_empty(),
         "units have come and gone"

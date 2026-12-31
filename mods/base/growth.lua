@@ -3,6 +3,20 @@
 -- Food consumption: 2 food per population per turn (Civ3 standard)
 FOOD_PER_POP = 2
 
+-- A city is a town up to this many citizens, a city up to the second number,
+-- and a metropolis beyond
+TOWN_MAX_POPULATION = 6
+CITY_MAX_POPULATION = 12
+
+function city_size(population)
+    if population <= TOWN_MAX_POPULATION then
+        return "town"
+    elseif population <= CITY_MAX_POPULATION then
+        return "city"
+    end
+    return "metropolis"
+end
+
 -- Growth threshold: food_needed = 10 + 2 * population, as the city's owner pays
 -- it at the game's level of difficulty
 function food_needed_for_growth(population, player)
