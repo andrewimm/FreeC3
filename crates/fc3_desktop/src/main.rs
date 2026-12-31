@@ -4,11 +4,8 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Instant;
 
-use glyphon::{
-    Attrs, Buffer as TextBuffer, Cache as GlyphonCache, Color as TextColor, Family, FontSystem,
-    Metrics, Resolution, Shaping, SwashCache, TextArea, TextAtlas, TextBounds, TextRenderer,
-    Viewport,
-};
+use glyphon::cosmic_text::Align;
+use glyphon::FontSystem;
 use rand::SeedableRng;
 use rand_chacha::ChaCha8Rng;
 use winit::application::ApplicationHandler;
@@ -44,6 +41,7 @@ mod renderer;
 mod screen;
 mod tech_dialog;
 mod terrain_atlas;
+mod text;
 mod ui_atlas;
 mod ui_box;
 mod ui_component;
@@ -67,6 +65,7 @@ use junctions::{apply_wrap_junction, build_junction_instances, known_tiles, MapS
 use renderer::{Renderer, UnitDrawBatch};
 use screen::UIScreen;
 use tech_dialog::{TechDialog, TechDialogAction, TechDialogProps, TechItem};
+use text::{Label, TextState};
 use ui_box::{BoxImage, BoxState, UIBox};
 use ui_component::{flatten, BuildCtx, FlattenedUI, StateStore};
 use ui_layer::{build_layer_visuals, LayerEvent, PopupMenu, PopupMenuItem, RectElement, UILayer};
@@ -81,15 +80,6 @@ const AI_STEP_INTERVAL: f32 = 0.1; // seconds between AI actions
 const MINIMAP_W: f32 = 200.0;
 const MINIMAP_H: f32 = 125.0;
 const MINIMAP_MARGIN: f32 = 10.0;
-
-struct TextState {
-    font_system: FontSystem,
-    swash_cache: SwashCache,
-    atlas: TextAtlas,
-    viewport: Viewport,
-    text_renderer: TextRenderer,
-    ui_font_family: Option<String>,
-}
 
 struct RenderState {
     text_state: TextState, // dropped before renderer so GPU resources release while device is alive
@@ -194,6 +184,27 @@ impl RenderState {
 
         let y = self.renderer.config.height as f32 - MINIMAP_H - MINIMAP_MARGIN;
         [x, y, MINIMAP_W, MINIMAP_H]
+    }
+
+    /// Draw a frame from the uploaded buffers and the prepared text.
+    fn render(&mut self, minimap_rect: [f32; 4]) {
+        let text_info = Some(self.text_state.render_info());
+        match self
+            .renderer
+            .render_with_minimap(text_info, Some(minimap_rect))
+        {
+            Ok(()) => {}
+            Err(wgpu::SurfaceError::Lost) => {
+                let size = self.renderer.window.inner_size();
+                self.renderer.resize(size);
+            }
+            Err(wgpu::SurfaceError::OutOfMemory) => {
+                log::error!("Out of GPU memory");
+            }
+            Err(e) => {
+                log::warn!("Surface error: {:?}", e);
+            }
+        }
     }
 }
 
@@ -487,6 +498,90 @@ const BANNER_TEXT_PAD: f32 = 8.0;
 const BANNER_FONT_SIZE: f32 = 11.0;
 const BANNER_LINE_H: f32 = 13.0;
 const BANNER_POP_FONT: f32 = 14.0;
+
+impl CityBannerInfo {
+    fn total_w(&self) -> f32 {
+        BANNER_POP_W + self.text_w + BANNER_RIGHT_W + BANNER_BORDER * 2.0
+    }
+
+    /// Top-left corner on screen.
+    fn origin(&self) -> (f32, f32) {
+        (
+            self.screen_x - self.total_w() / 2.0,
+            self.screen_y + BANNER_Y_OFFSET,
+        )
+    }
+
+    /// The banner's background rects.
+    fn push_rects(&self, viewport: [f32; 2], rects: &mut Vec<UIRectInstance>) {
+        let (x, y) = self.origin();
+        let inner_x = x + BANNER_BORDER;
+        let inner_y = y + BANNER_BORDER;
+        let total_w = self.total_w();
+        let total_h = BANNER_INNER_H + BANNER_BORDER * 2.0;
+        let [r, g, b] = self.color;
+        let darker = [r * 0.6, g * 0.6, b * 0.6, 1.0];
+        for (rect, color) in [
+            // Outer border (player color)
+            ([x, y, total_w, total_h], [r, g, b, 1.0]),
+            // Left pop square
+            ([inner_x, inner_y, BANNER_POP_W, BANNER_INNER_H], darker),
+            // Middle text background (semi-transparent black)
+            (
+                [inner_x + BANNER_POP_W, inner_y, self.text_w, BANNER_INNER_H],
+                [0.0, 0.0, 0.0, 0.7],
+            ),
+            // Right square
+            (
+                [
+                    inner_x + BANNER_POP_W + self.text_w,
+                    inner_y,
+                    BANNER_RIGHT_W,
+                    BANNER_INNER_H,
+                ],
+                darker,
+            ),
+        ] {
+            rects.push(UIRectInstance {
+                rect,
+                color,
+                viewport,
+            });
+        }
+    }
+
+    /// The banner's text: population, name and growth, production.
+    fn push_labels(&self, labels: &mut Vec<Label>) {
+        let white = [255, 255, 255];
+        let (x, y) = self.origin();
+        labels.push(
+            Label::new(
+                self.pop.to_string(),
+                (BANNER_POP_FONT, BANNER_INNER_H),
+                [BANNER_POP_W, BANNER_INNER_H],
+                [x + BANNER_BORDER, y + BANNER_BORDER],
+                white,
+            )
+            .align(Align::Center),
+        );
+
+        let text_x = x + BANNER_BORDER + BANNER_POP_W + 4.0;
+        let line1_y = y + BANNER_BORDER + 1.0;
+        let line_label = |line: &String, top: f32| {
+            Label::new(
+                line,
+                (BANNER_FONT_SIZE, BANNER_LINE_H),
+                [self.text_w - 8.0, BANNER_LINE_H + 2.0],
+                [text_x, top],
+                white,
+            )
+        };
+        labels.push(line_label(&self.line1, line1_y));
+        if !self.line2.is_empty() {
+            labels.push(line_label(&self.line2, line1_y + BANNER_LINE_H));
+        }
+    }
+}
 
 /// The map surface as GPU instances, before wrapping: one list per render pass.
 struct MapInstances {
@@ -963,32 +1058,11 @@ impl ApplicationHandler for DesktopApp {
                 }
             }
         }
-        let swash_cache = SwashCache::new();
-        let glyphon_cache = GlyphonCache::new(&gpu_renderer.device);
-        let mut atlas = TextAtlas::new(
-            &gpu_renderer.device,
-            &gpu_renderer.queue,
-            &glyphon_cache,
-            gpu_renderer.config.format,
-        );
-        let viewport = Viewport::new(&gpu_renderer.device, &glyphon_cache);
-        let text_renderer = TextRenderer::new(
-            &mut atlas,
-            &gpu_renderer.device,
-            wgpu::MultisampleState::default(),
-            None,
-        );
+        let text_state = TextState::new(&gpu_renderer, font_system, ui_font_family);
 
         self.render_state = Some(RenderState {
             renderer: gpu_renderer,
-            text_state: TextState {
-                font_system,
-                swash_cache,
-                atlas,
-                viewport,
-                text_renderer,
-                ui_font_family,
-            },
+            text_state,
             uploaded_map: None,
             uploaded_minimap: None,
         });
@@ -1042,13 +1116,6 @@ impl ApplicationHandler for DesktopApp {
             WindowEvent::Resized(new_size) => {
                 if let Some(rs) = &mut self.render_state {
                     rs.renderer.resize(new_size);
-                    rs.text_state.viewport.update(
-                        &rs.renderer.queue,
-                        Resolution {
-                            width: new_size.width,
-                            height: new_size.height,
-                        },
-                    );
                 }
                 if let Some(game) = &mut self.game_state {
                     game.camera
@@ -2794,7 +2861,7 @@ impl DesktopApp {
             (Some(name), _) => name.clone(),
             (None, _) => String::new(),
         };
-        let right_box_bottom_lines = vec![
+        let mut right_box_bottom_lines = vec![
             format!("{} - Despotism", civ_name),
             format!("{} Gold ({} per turn)", view.gold, gold_delta_str),
             research_line,
@@ -2983,10 +3050,6 @@ impl DesktopApp {
 
         rs.renderer.update_camera(&camera_uniform);
 
-        rs.text_state
-            .viewport
-            .update(&rs.renderer.queue, Resolution { width, height });
-
         rs.renderer.upload_path_lines(&path_line_instances);
         rs.renderer
             .upload_selection_circles(&selection_circle_instances);
@@ -2996,58 +3059,11 @@ impl DesktopApp {
         rs.renderer.upload_dialog_nine_slices(&dialog_nine_slices);
         rs.renderer.upload_advisor_rects(&advisor_rects);
 
-        // Build city banner background rects
-        let mut city_banner_rects: Vec<UIRectInstance> = Vec::new();
-        for b in &city_banners {
-            let total_w = BANNER_POP_W + b.text_w + BANNER_RIGHT_W + BANNER_BORDER * 2.0;
-            let total_h = BANNER_INNER_H + BANNER_BORDER * 2.0;
-            let bx = b.screen_x - total_w / 2.0;
-            let by = b.screen_y + BANNER_Y_OFFSET;
-
-            // Outer border (player color)
-            city_banner_rects.push(UIRectInstance {
-                rect: [bx, by, total_w, total_h],
-                color: [b.color[0], b.color[1], b.color[2], 1.0],
-                viewport: [vw, vh],
-            });
-            // Left pop square (darker shade)
-            city_banner_rects.push(UIRectInstance {
-                rect: [
-                    bx + BANNER_BORDER,
-                    by + BANNER_BORDER,
-                    BANNER_POP_W,
-                    BANNER_INNER_H,
-                ],
-                color: [b.color[0] * 0.6, b.color[1] * 0.6, b.color[2] * 0.6, 1.0],
-                viewport: [vw, vh],
-            });
-            // Middle text bg (semi-transparent black)
-            city_banner_rects.push(UIRectInstance {
-                rect: [
-                    bx + BANNER_BORDER + BANNER_POP_W,
-                    by + BANNER_BORDER,
-                    b.text_w,
-                    BANNER_INNER_H,
-                ],
-                color: [0.0, 0.0, 0.0, 0.7],
-                viewport: [vw, vh],
-            });
-            // Right square (darker shade)
-            city_banner_rects.push(UIRectInstance {
-                rect: [
-                    bx + BANNER_BORDER + BANNER_POP_W + b.text_w,
-                    by + BANNER_BORDER,
-                    BANNER_RIGHT_W,
-                    BANNER_INNER_H,
-                ],
-                color: [b.color[0] * 0.6, b.color[1] * 0.6, b.color[2] * 0.6, 1.0],
-                viewport: [vw, vh],
-            });
-        }
-
         // Upload UI layer rects + city banner rects
         let mut ui_rect_instances = rects_to_instances(&layer_rects, vw, vh);
-        ui_rect_instances.extend(city_banner_rects);
+        for banner in &city_banners {
+            banner.push_rects([vw, vh], &mut ui_rect_instances);
+        }
         rs.renderer.upload_ui_rects(&ui_rect_instances);
 
         // Upload UI chrome (box left/right)
@@ -3093,8 +3109,6 @@ impl DesktopApp {
         let minimap_rect =
             rs.upload_minimap(&view, game.state_version, &game.camera, MINIMAP_MARGIN);
 
-        let width_f = width as f32;
-        let height_f = height as f32;
         let hud_text = if game_over {
             let w = winner.map(|p| p.0).unwrap_or(0);
             format!("GAME OVER — Player {} wins!", w)
@@ -3104,363 +3118,61 @@ impl DesktopApp {
             format!("Turn {}", turn)
         };
 
-        {
-            let ts = &mut rs.text_state;
-            let ui_family = match &ts.ui_font_family {
-                Some(name) => Family::Name(name),
-                None => Family::Monospace,
-            };
+        let mut labels = vec![Label::new(
+            hud_text,
+            (18.0, 22.0),
+            [vw, 30.0],
+            [10.0, 5.0],
+            [240, 240, 240],
+        )];
 
-            let mut hud_buffer = TextBuffer::new(&mut ts.font_system, Metrics::new(18.0, 22.0));
-            hud_buffer.set_size(&mut ts.font_system, Some(width_f), Some(30.0));
-            hud_buffer.set_text(
-                &mut ts.font_system,
-                &hud_text,
-                &Attrs::new().family(ui_family),
-                Shaping::Basic,
-                None,
-            );
-            hud_buffer.shape_until_scroll(&mut ts.font_system, false);
-
-            // Right box text buffers
-            let box_right_w = rs.renderer.box_right_size[0];
-            let box_right_h = rs.renderer.box_right_size[1];
-            let box_right_x = width_f - box_right_w;
-            let box_right_y = height_f - box_right_h;
-            let box_text_w = box_right_w - 60.0; // padding
-            let box_font_size = 12.0;
-            let box_line_height = 14.0;
-
-            // Top-right: unit info (right-aligned)
-            let mut rb_top_bufs: Vec<TextBuffer> = Vec::new();
-            for line in &right_box_unit_lines {
-                let mut buf = TextBuffer::new(
-                    &mut ts.font_system,
-                    Metrics::new(box_font_size, box_line_height),
-                );
-                buf.set_size(
-                    &mut ts.font_system,
-                    Some(box_text_w),
-                    Some(box_line_height + 2.0),
-                );
-                buf.set_text(
-                    &mut ts.font_system,
-                    line,
-                    &Attrs::new().family(ui_family),
-                    Shaping::Basic,
-                    Some(glyphon::cosmic_text::Align::Right),
-                );
-                buf.shape_until_scroll(&mut ts.font_system, false);
-                rb_top_bufs.push(buf);
-            }
-
-            // Bottom-center: civ/gold/research (center-aligned)
-            let mut rb_bot_bufs: Vec<TextBuffer> = Vec::new();
-            for line in &right_box_bottom_lines {
-                if line.is_empty() {
-                    continue;
-                }
-                let mut buf = TextBuffer::new(
-                    &mut ts.font_system,
-                    Metrics::new(box_font_size, box_line_height),
-                );
-                buf.set_size(
-                    &mut ts.font_system,
-                    Some(box_text_w),
-                    Some(box_line_height + 2.0),
-                );
-                buf.set_text(
-                    &mut ts.font_system,
-                    line,
-                    &Attrs::new().family(ui_family),
-                    Shaping::Basic,
-                    Some(glyphon::cosmic_text::Align::Center),
-                );
-                buf.shape_until_scroll(&mut ts.font_system, false);
-                rb_bot_bufs.push(buf);
-            }
-
-            let mut all_text_areas = vec![TextArea {
-                buffer: &hud_buffer,
-                left: 10.0,
-                top: 5.0,
-                scale: 1.0,
-                bounds: TextBounds {
-                    left: 0,
-                    top: 0,
-                    right: width_f as i32,
-                    bottom: height_f as i32,
-                },
-                default_color: TextColor::rgb(240, 240, 240),
-                custom_glyphs: &[],
-            }];
-
-            // Right box: top text (unit info, right-aligned, top-right of box)
-            for (i, buf) in rb_top_bufs.iter().enumerate() {
-                all_text_areas.push(TextArea {
-                    buffer: buf,
-                    left: box_right_x + 30.0,
-                    top: box_right_y + 20.0 + i as f32 * box_line_height,
-                    scale: 1.0,
-                    bounds: TextBounds {
-                        left: 0,
-                        top: 0,
-                        right: width_f as i32,
-                        bottom: height_f as i32,
-                    },
-                    default_color: TextColor::rgb(0, 0, 0),
-                    custom_glyphs: &[],
-                });
-            }
-
-            // Right box: bottom text (civ/gold/research, center-aligned, bottom of box)
-            let bot_count = rb_bot_bufs.len();
-            let bot_block_h = bot_count as f32 * box_line_height;
-            let bot_start_y = box_right_y + box_right_h - bot_block_h - 14.0;
-            for (i, buf) in rb_bot_bufs.iter().enumerate() {
-                all_text_areas.push(TextArea {
-                    buffer: buf,
-                    left: box_right_x + 30.0,
-                    top: bot_start_y + i as f32 * box_line_height,
-                    scale: 1.0,
-                    bounds: TextBounds {
-                        left: 0,
-                        top: 0,
-                        right: width_f as i32,
-                        bottom: height_f as i32,
-                    },
-                    default_color: TextColor::rgb(0, 0, 0),
-                    custom_glyphs: &[],
-                });
-            }
-
-            // City banner text: pop number, line1 (name:growth), line2 (production:turns)
-            let mut city_pop_bufs: Vec<(TextBuffer, f32, f32)> = Vec::new();
-            let mut city_line1_bufs: Vec<(TextBuffer, f32, f32)> = Vec::new();
-            let mut city_line2_bufs: Vec<(TextBuffer, f32, f32)> = Vec::new();
-
-            for b in &city_banners {
-                let total_w = BANNER_POP_W + b.text_w + BANNER_RIGHT_W + BANNER_BORDER * 2.0;
-                let bx = b.screen_x - total_w / 2.0;
-                let by = b.screen_y + BANNER_Y_OFFSET;
-
-                // Population number (centered in left square)
-                let pop_str = b.pop.to_string();
-                let mut pop_buf = TextBuffer::new(
-                    &mut ts.font_system,
-                    Metrics::new(BANNER_POP_FONT, BANNER_INNER_H),
-                );
-                pop_buf.set_size(
-                    &mut ts.font_system,
-                    Some(BANNER_POP_W),
-                    Some(BANNER_INNER_H),
-                );
-                pop_buf.set_text(
-                    &mut ts.font_system,
-                    &pop_str,
-                    &Attrs::new().family(ui_family),
-                    Shaping::Basic,
-                    Some(glyphon::cosmic_text::Align::Center),
-                );
-                pop_buf.shape_until_scroll(&mut ts.font_system, false);
-                city_pop_bufs.push((pop_buf, bx + BANNER_BORDER, by + BANNER_BORDER));
-
-                // Line 1: city name : growth turns
-                let text_x = bx + BANNER_BORDER + BANNER_POP_W + 4.0;
-                let text_area_w = b.text_w - 8.0;
-                let mut buf1 = TextBuffer::new(
-                    &mut ts.font_system,
-                    Metrics::new(BANNER_FONT_SIZE, BANNER_LINE_H),
-                );
-                buf1.set_size(
-                    &mut ts.font_system,
-                    Some(text_area_w),
-                    Some(BANNER_LINE_H + 2.0),
-                );
-                buf1.set_text(
-                    &mut ts.font_system,
-                    &b.line1,
-                    &Attrs::new().family(ui_family),
-                    Shaping::Basic,
-                    None,
-                );
-                buf1.shape_until_scroll(&mut ts.font_system, false);
-                city_line1_bufs.push((buf1, text_x, by + BANNER_BORDER + 1.0));
-
-                // Line 2: production : turns
-                if !b.line2.is_empty() {
-                    let mut buf2 = TextBuffer::new(
-                        &mut ts.font_system,
-                        Metrics::new(BANNER_FONT_SIZE, BANNER_LINE_H),
-                    );
-                    buf2.set_size(
-                        &mut ts.font_system,
-                        Some(text_area_w),
-                        Some(BANNER_LINE_H + 2.0),
-                    );
-                    buf2.set_text(
-                        &mut ts.font_system,
-                        &b.line2,
-                        &Attrs::new().family(ui_family),
-                        Shaping::Basic,
-                        None,
-                    );
-                    buf2.shape_until_scroll(&mut ts.font_system, false);
-                    city_line2_bufs.push((buf2, text_x, by + BANNER_BORDER + 1.0 + BANNER_LINE_H));
-                }
-            }
-
-            let text_bounds = TextBounds {
-                left: 0,
-                top: 0,
-                right: width_f as i32,
-                bottom: height_f as i32,
-            };
-            for (buf, x, y) in &city_pop_bufs {
-                all_text_areas.push(TextArea {
-                    buffer: buf,
-                    left: *x,
-                    top: *y,
-                    scale: 1.0,
-                    bounds: text_bounds,
-                    default_color: TextColor::rgb(255, 255, 255),
-                    custom_glyphs: &[],
-                });
-            }
-            for (buf, x, y) in &city_line1_bufs {
-                all_text_areas.push(TextArea {
-                    buffer: buf,
-                    left: *x,
-                    top: *y,
-                    scale: 1.0,
-                    bounds: text_bounds,
-                    default_color: TextColor::rgb(255, 255, 255),
-                    custom_glyphs: &[],
-                });
-            }
-            for (buf, x, y) in &city_line2_bufs {
-                all_text_areas.push(TextArea {
-                    buffer: buf,
-                    left: *x,
-                    top: *y,
-                    scale: 1.0,
-                    bounds: text_bounds,
-                    default_color: TextColor::rgb(255, 255, 255),
-                    custom_glyphs: &[],
-                });
-            }
-
-            // Path turns label on hovered destination tile
-            let mut turns_buffer: Option<TextBuffer> = None;
-            let mut turns_screen = (0.0f32, 0.0f32, 0.0f32);
-            if let Some((ix, iy, ref label)) = path_turns_screen {
-                let sx = (ix - camera_center_x) * camera_zoom + width_f / 2.0;
-                let sy = (iy - camera_center_y) * camera_zoom + height_f / 2.0;
-                let label_width = label.len() as f32 * 10.0 + 8.0;
-                let mut buf = TextBuffer::new(&mut ts.font_system, Metrics::new(16.0, 18.0));
-                buf.set_size(&mut ts.font_system, Some(label_width), Some(20.0));
-                buf.set_text(
-                    &mut ts.font_system,
-                    label,
-                    &Attrs::new().family(ui_family),
-                    Shaping::Basic,
-                    None,
-                );
-                buf.shape_until_scroll(&mut ts.font_system, false);
-                turns_screen = (sx, sy, label_width);
-                turns_buffer = Some(buf);
-            }
-            if let Some(ref buf) = turns_buffer {
-                let (sx, sy, lw) = turns_screen;
-                all_text_areas.push(TextArea {
-                    buffer: buf,
-                    left: sx - lw / 2.0,
-                    top: sy - 9.0,
-                    scale: 1.0,
-                    bounds: TextBounds {
-                        left: 0,
-                        top: 0,
-                        right: width_f as i32,
-                        bottom: height_f as i32,
-                    },
-                    default_color: TextColor::rgb(255, 255, 255),
-                    custom_glyphs: &[],
-                });
-            }
-
-            // Layer text elements
-            let mut layer_buffers: Vec<TextBuffer> = Vec::new();
-            for te in &layer_texts {
-                let mut buf = TextBuffer::new(
-                    &mut ts.font_system,
-                    Metrics::new(te.font_size, te.line_height),
-                );
-                buf.set_size(
-                    &mut ts.font_system,
-                    Some(te.max_width),
-                    Some(te.line_height + 4.0),
-                );
-                buf.set_text(
-                    &mut ts.font_system,
-                    &te.text,
-                    &Attrs::new().family(ui_family),
-                    Shaping::Basic,
-                    None,
-                );
-                buf.shape_until_scroll(&mut ts.font_system, false);
-                layer_buffers.push(buf);
-            }
-
-            for (i, buf) in layer_buffers.iter().enumerate() {
-                let te = &layer_texts[i];
-                all_text_areas.push(TextArea {
-                    buffer: buf,
-                    left: te.x,
-                    top: te.y,
-                    scale: 1.0,
-                    bounds: TextBounds {
-                        left: 0,
-                        top: 0,
-                        right: width_f as i32,
-                        bottom: height_f as i32,
-                    },
-                    default_color: TextColor::rgb(te.color[0], te.color[1], te.color[2]),
-                    custom_glyphs: &[],
-                });
-            }
-
-            let _ = ts.text_renderer.prepare(
-                &rs.renderer.device,
-                &rs.renderer.queue,
-                &mut ts.font_system,
-                &mut ts.atlas,
-                &ts.viewport,
-                all_text_areas,
-                &mut ts.swash_cache,
-            );
+        // Right box: unit info at the top right, civ/gold/research centered at the bottom
+        let [box_w, box_h] = rs.renderer.box_right_size;
+        let (box_x, box_y) = (vw - box_w, vh - box_h);
+        let line_height = 14.0;
+        let box_label = |text: String, top: f32, align: Align| {
+            Label::new(
+                text,
+                (12.0, line_height),
+                [box_w - 60.0, line_height + 2.0],
+                [box_x + 30.0, top],
+                [0, 0, 0],
+            )
+            .align(align)
+        };
+        for (i, line) in right_box_unit_lines.into_iter().enumerate() {
+            let top = box_y + 20.0 + i as f32 * line_height;
+            labels.push(box_label(line, top, Align::Right));
+        }
+        right_box_bottom_lines.retain(|line| !line.is_empty());
+        let bottom_block_h = right_box_bottom_lines.len() as f32 * line_height;
+        let bottom_start_y = box_y + box_h - bottom_block_h - 14.0;
+        for (i, line) in right_box_bottom_lines.into_iter().enumerate() {
+            let top = bottom_start_y + i as f32 * line_height;
+            labels.push(box_label(line, top, Align::Center));
         }
 
-        let text_info = Some((
-            &rs.text_state.text_renderer,
-            &rs.text_state.atlas,
-            &rs.text_state.viewport,
-        ));
-        match rs
-            .renderer
-            .render_with_minimap(text_info, Some(minimap_rect))
-        {
-            Ok(()) => {}
-            Err(wgpu::SurfaceError::Lost) => {
-                let size = rs.renderer.window.inner_size();
-                rs.renderer.resize(size);
-            }
-            Err(wgpu::SurfaceError::OutOfMemory) => {
-                log::error!("Out of GPU memory");
-            }
-            Err(e) => {
-                log::warn!("Surface error: {:?}", e);
-            }
+        for banner in &city_banners {
+            banner.push_labels(&mut labels);
         }
+
+        // Path turns label on hovered destination tile
+        if let Some((ix, iy, turns)) = path_turns_screen {
+            let sx = (ix - camera_center_x) * camera_zoom + vw / 2.0;
+            let sy = (iy - camera_center_y) * camera_zoom + vh / 2.0;
+            let label_width = turns.len() as f32 * 10.0 + 8.0;
+            labels.push(Label::new(
+                turns,
+                (16.0, 18.0),
+                [label_width, 20.0],
+                [sx - label_width / 2.0, sy - 9.0],
+                [255, 255, 255],
+            ));
+        }
+
+        labels.extend(layer_texts.into_iter().map(Label::from));
+        rs.text_state.prepare(&rs.renderer, &labels);
+        rs.render(minimap_rect);
 
         // Process deferred component dialog actions (after view borrow is released)
         if let Some(tech_id) = deferred_tech_select {
@@ -3518,9 +3230,6 @@ impl DesktopApp {
 
         let width = rs.renderer.config.width;
         let height = rs.renderer.config.height;
-        rs.text_state
-            .viewport
-            .update(&rs.renderer.queue, Resolution { width, height });
 
         rs.renderer.upload_path_lines(&[]);
         rs.renderer.upload_selection_circles(&[]);
@@ -3540,169 +3249,40 @@ impl DesktopApp {
         let width_f = width as f32;
         let height_f = height as f32;
 
-        // Build menu text overlay
-        {
-            let ts = &mut rs.text_state;
-            let ui_family = match &ts.ui_font_family {
-                Some(name) => Family::Name(name),
-                None => Family::Monospace,
+        let mut labels = vec![Label::new(
+            "MENU",
+            (28.0, 34.0),
+            [300.0, 40.0],
+            [width_f / 2.0 - 40.0, height_f / 2.0 - 80.0],
+            [255, 255, 255],
+        )];
+        for (i, item) in menu::MENU_ITEMS.iter().enumerate() {
+            let (prefix, color) = if i == selected_index {
+                ("> ", [255, 255, 100])
+            } else {
+                ("  ", [200, 200, 200])
             };
-            let mut all_text_areas = Vec::new();
-
-            // Title
-            let title = "MENU";
-            let mut title_buf = TextBuffer::new(&mut ts.font_system, Metrics::new(28.0, 34.0));
-            title_buf.set_size(&mut ts.font_system, Some(300.0), Some(40.0));
-            title_buf.set_text(
-                &mut ts.font_system,
-                title,
-                &Attrs::new().family(ui_family),
-                Shaping::Basic,
-                None,
-            );
-            title_buf.shape_until_scroll(&mut ts.font_system, false);
-
-            all_text_areas.push(TextArea {
-                buffer: &title_buf,
-                left: width_f / 2.0 - 40.0,
-                top: height_f / 2.0 - 80.0,
-                scale: 1.0,
-                bounds: TextBounds {
-                    left: 0,
-                    top: 0,
-                    right: width_f as i32,
-                    bottom: height_f as i32,
-                },
-                default_color: TextColor::rgb(255, 255, 255),
-                custom_glyphs: &[],
-            });
-
-            // Menu items
-            let mut item_buffers: Vec<TextBuffer> = Vec::new();
-            for (i, item) in menu::MENU_ITEMS.iter().enumerate() {
-                let prefix = if i == selected_index { "> " } else { "  " };
-                let text = format!("{}{}", prefix, item);
-                let mut buf = TextBuffer::new(&mut ts.font_system, Metrics::new(22.0, 28.0));
-                buf.set_size(&mut ts.font_system, Some(300.0), Some(30.0));
-                buf.set_text(
-                    &mut ts.font_system,
-                    &text,
-                    &Attrs::new().family(ui_family),
-                    Shaping::Basic,
-                    None,
-                );
-                buf.shape_until_scroll(&mut ts.font_system, false);
-                item_buffers.push(buf);
-            }
-
-            for (i, buf) in item_buffers.iter().enumerate() {
-                let color = if i == selected_index {
-                    TextColor::rgb(255, 255, 100)
-                } else {
-                    TextColor::rgb(200, 200, 200)
-                };
-                all_text_areas.push(TextArea {
-                    buffer: buf,
-                    left: width_f / 2.0 - 80.0,
-                    top: height_f / 2.0 - 40.0 + i as f32 * 30.0,
-                    scale: 1.0,
-                    bounds: TextBounds {
-                        left: 0,
-                        top: 0,
-                        right: width_f as i32,
-                        bottom: height_f as i32,
-                    },
-                    default_color: color,
-                    custom_glyphs: &[],
-                });
-            }
-
-            // Close button "X" in top-right
-            let mut close_buf = TextBuffer::new(&mut ts.font_system, Metrics::new(20.0, 24.0));
-            close_buf.set_size(&mut ts.font_system, Some(40.0), Some(28.0));
-            close_buf.set_text(
-                &mut ts.font_system,
-                "[X]",
-                &Attrs::new().family(ui_family),
-                Shaping::Basic,
-                None,
-            );
-            close_buf.shape_until_scroll(&mut ts.font_system, false);
-
-            all_text_areas.push(TextArea {
-                buffer: &close_buf,
-                left: width_f - 50.0,
-                top: 5.0,
-                scale: 1.0,
-                bounds: TextBounds {
-                    left: 0,
-                    top: 0,
-                    right: width_f as i32,
-                    bottom: height_f as i32,
-                },
-                default_color: TextColor::rgb(255, 100, 100),
-                custom_glyphs: &[],
-            });
-
-            // Hint at bottom
-            let mut hint_buf = TextBuffer::new(&mut ts.font_system, Metrics::new(14.0, 18.0));
-            hint_buf.set_size(&mut ts.font_system, Some(400.0), Some(24.0));
-            hint_buf.set_text(
-                &mut ts.font_system,
-                "Arrow keys to navigate, Enter to select, Escape to close",
-                &Attrs::new().family(ui_family),
-                Shaping::Basic,
-                None,
-            );
-            hint_buf.shape_until_scroll(&mut ts.font_system, false);
-
-            all_text_areas.push(TextArea {
-                buffer: &hint_buf,
-                left: width_f / 2.0 - 200.0,
-                top: height_f / 2.0 + 40.0,
-                scale: 1.0,
-                bounds: TextBounds {
-                    left: 0,
-                    top: 0,
-                    right: width_f as i32,
-                    bottom: height_f as i32,
-                },
-                default_color: TextColor::rgb(150, 150, 150),
-                custom_glyphs: &[],
-            });
-
-            let _ = ts.text_renderer.prepare(
-                &rs.renderer.device,
-                &rs.renderer.queue,
-                &mut ts.font_system,
-                &mut ts.atlas,
-                &ts.viewport,
-                all_text_areas,
-                &mut ts.swash_cache,
-            );
+            labels.push(Label::new(
+                format!("{}{}", prefix, item),
+                (22.0, 28.0),
+                [300.0, 30.0],
+                [
+                    width_f / 2.0 - 80.0,
+                    height_f / 2.0 - 40.0 + i as f32 * 30.0,
+                ],
+                color,
+            ));
         }
-
-        let text_info = Some((
-            &rs.text_state.text_renderer,
-            &rs.text_state.atlas,
-            &rs.text_state.viewport,
+        labels.push(close_label(width_f));
+        labels.push(Label::new(
+            "Arrow keys to navigate, Enter to select, Escape to close",
+            (14.0, 18.0),
+            [400.0, 24.0],
+            [width_f / 2.0 - 200.0, height_f / 2.0 + 40.0],
+            [150, 150, 150],
         ));
-        match rs
-            .renderer
-            .render_with_minimap(text_info, Some(minimap_rect))
-        {
-            Ok(()) => {}
-            Err(wgpu::SurfaceError::Lost) => {
-                let size = rs.renderer.window.inner_size();
-                rs.renderer.resize(size);
-            }
-            Err(wgpu::SurfaceError::OutOfMemory) => {
-                log::error!("Out of GPU memory");
-            }
-            Err(e) => {
-                log::warn!("Surface error: {:?}", e);
-            }
-        }
+        rs.text_state.prepare(&rs.renderer, &labels);
+        rs.render(minimap_rect);
 
         rs.renderer.window.set_title(&format!(
             "FreeC3 — Menu — Turn {} — Player {} — {:.0} FPS",
@@ -3832,10 +3412,6 @@ impl DesktopApp {
         rs.renderer.ui_chrome_count = 0;
         rs.renderer.ui_chrome_batches.clear();
 
-        rs.text_state
-            .viewport
-            .update(&rs.renderer.queue, Resolution { width, height });
-
         // Build text overlays
         let pop = city.population;
         let food_stockpile = city.food_stockpile.unwrap_or(0);
@@ -3882,206 +3458,56 @@ impl DesktopApp {
             "[Escape] Close".to_string(),
         ];
 
-        {
-            let ts = &mut rs.text_state;
-            let ui_family = match &ts.ui_font_family {
-                Some(name) => Family::Name(name),
-                None => Family::Monospace,
-            };
-            let mut all_text_areas = Vec::new();
+        let mut labels = Vec::new();
 
-            // Yield annotations on tiles (top half)
-            let mut yield_buffers: Vec<(TextBuffer, f32, f32)> = Vec::new();
-            for &(coord, f, s, c) in &cvd.tile_yields {
-                let (tile_ix, tile_iy) = logical_to_iso(coord.x as f32 + 0.5, coord.y as f32 + 0.5);
-                let screen_x = (tile_ix - city_iso_x) * city_zoom + width_f / 2.0;
-                let screen_y = (tile_iy - city_iso_y) * city_zoom + half_h / 2.0;
+        // Yield annotations on tiles (top half)
+        for &(coord, f, s, c) in &cvd.tile_yields {
+            let (tile_ix, tile_iy) = logical_to_iso(coord.x as f32 + 0.5, coord.y as f32 + 0.5);
+            let screen_x = (tile_ix - city_iso_x) * city_zoom + width_f / 2.0;
+            let screen_y = (tile_iy - city_iso_y) * city_zoom + half_h / 2.0;
 
-                if screen_x < -50.0
-                    || screen_x > width_f + 50.0
-                    || screen_y < -50.0
-                    || screen_y > half_h + 50.0
-                {
-                    continue;
-                }
-
-                let yield_text = format!("{}/{}/{}", f, s, c);
-                let mut buf = TextBuffer::new(&mut ts.font_system, Metrics::new(12.0, 14.0));
-                buf.set_size(&mut ts.font_system, Some(80.0), Some(16.0));
-                buf.set_text(
-                    &mut ts.font_system,
-                    &yield_text,
-                    &Attrs::new().family(ui_family),
-                    Shaping::Basic,
-                    None,
-                );
-                buf.shape_until_scroll(&mut ts.font_system, false);
-                yield_buffers.push((buf, screen_x, screen_y));
+            if screen_x < -50.0
+                || screen_x > width_f + 50.0
+                || screen_y < -50.0
+                || screen_y > half_h + 50.0
+            {
+                continue;
             }
 
-            for (buf, sx, sy) in &yield_buffers {
-                all_text_areas.push(TextArea {
-                    buffer: buf,
-                    left: sx - 20.0,
-                    top: sy - 7.0,
-                    scale: 1.0,
-                    bounds: TextBounds {
-                        left: 0,
-                        top: 0,
-                        right: width_f as i32,
-                        bottom: half_h as i32,
-                    },
-                    default_color: TextColor::rgb(255, 255, 200),
-                    custom_glyphs: &[],
-                });
-            }
-
-            // Info panel (bottom half)
-            let mut info_buffers: Vec<TextBuffer> = Vec::new();
-            let panel_x = 30.0;
-            let panel_start_y = half_h + 20.0;
-            let line_height = 24.0;
-
-            for line in &info_lines {
-                let mut buf = TextBuffer::new(&mut ts.font_system, Metrics::new(18.0, 22.0));
-                buf.set_size(&mut ts.font_system, Some(width_f - 60.0), Some(26.0));
-                buf.set_text(
-                    &mut ts.font_system,
-                    line,
-                    &Attrs::new().family(ui_family),
-                    Shaping::Basic,
-                    None,
-                );
-                buf.shape_until_scroll(&mut ts.font_system, false);
-                info_buffers.push(buf);
-            }
-
-            for (i, buf) in info_buffers.iter().enumerate() {
-                let color = if i == 0 {
-                    TextColor::rgb(255, 255, 100) // City name in yellow
-                } else if i == 6 {
-                    TextColor::rgb(100, 200, 255) // Producing line in cyan (clickable)
-                } else {
-                    TextColor::rgb(220, 220, 220)
-                };
-                all_text_areas.push(TextArea {
-                    buffer: buf,
-                    left: panel_x,
-                    top: panel_start_y + i as f32 * line_height,
-                    scale: 1.0,
-                    bounds: TextBounds {
-                        left: 0,
-                        top: 0,
-                        right: width_f as i32,
-                        bottom: height_f as i32,
-                    },
-                    default_color: color,
-                    custom_glyphs: &[],
-                });
-            }
-
-            // Close button [X] in top-right
-            let mut close_buf = TextBuffer::new(&mut ts.font_system, Metrics::new(20.0, 24.0));
-            close_buf.set_size(&mut ts.font_system, Some(40.0), Some(28.0));
-            close_buf.set_text(
-                &mut ts.font_system,
-                "[X]",
-                &Attrs::new().family(ui_family),
-                Shaping::Basic,
-                None,
-            );
-            close_buf.shape_until_scroll(&mut ts.font_system, false);
-
-            all_text_areas.push(TextArea {
-                buffer: &close_buf,
-                left: width_f - 50.0,
-                top: 5.0,
-                scale: 1.0,
-                bounds: TextBounds {
-                    left: 0,
-                    top: 0,
-                    right: width_f as i32,
-                    bottom: height_f as i32,
-                },
-                default_color: TextColor::rgb(255, 100, 100),
-                custom_glyphs: &[],
-            });
-
-            // Layer text elements
-            let mut layer_buffers: Vec<TextBuffer> = Vec::new();
-            for te in &layer_texts {
-                let mut buf = TextBuffer::new(
-                    &mut ts.font_system,
-                    Metrics::new(te.font_size, te.line_height),
-                );
-                buf.set_size(
-                    &mut ts.font_system,
-                    Some(te.max_width),
-                    Some(te.line_height + 4.0),
-                );
-                buf.set_text(
-                    &mut ts.font_system,
-                    &te.text,
-                    &Attrs::new().family(ui_family),
-                    Shaping::Basic,
-                    None,
-                );
-                buf.shape_until_scroll(&mut ts.font_system, false);
-                layer_buffers.push(buf);
-            }
-
-            for (i, buf) in layer_buffers.iter().enumerate() {
-                let te = &layer_texts[i];
-                all_text_areas.push(TextArea {
-                    buffer: buf,
-                    left: te.x,
-                    top: te.y,
-                    scale: 1.0,
-                    bounds: TextBounds {
-                        left: 0,
-                        top: 0,
-                        right: width_f as i32,
-                        bottom: height_f as i32,
-                    },
-                    default_color: TextColor::rgb(te.color[0], te.color[1], te.color[2]),
-                    custom_glyphs: &[],
-                });
-            }
-
-            let _ = ts.text_renderer.prepare(
-                &rs.renderer.device,
-                &rs.renderer.queue,
-                &mut ts.font_system,
-                &mut ts.atlas,
-                &ts.viewport,
-                all_text_areas,
-                &mut ts.swash_cache,
+            labels.push(
+                Label::new(
+                    format!("{}/{}/{}", f, s, c),
+                    (12.0, 14.0),
+                    [80.0, 16.0],
+                    [screen_x - 20.0, screen_y - 7.0],
+                    [255, 255, 200],
+                )
+                .clip_bottom(half_h),
             );
         }
+
+        // Info panel (bottom half)
+        for (i, line) in info_lines.into_iter().enumerate() {
+            let color = match i {
+                0 => [255, 255, 100], // City name in yellow
+                6 => [100, 200, 255], // Producing line in cyan (clickable)
+                _ => [220, 220, 220],
+            };
+            labels.push(Label::new(
+                line,
+                (18.0, 22.0),
+                [width_f - 60.0, 26.0],
+                [30.0, half_h + 20.0 + i as f32 * 24.0],
+                color,
+            ));
+        }
+
+        labels.push(close_label(width_f));
+        labels.extend(layer_texts.into_iter().map(Label::from));
+        rs.text_state.prepare(&rs.renderer, &labels);
 
         // Render: city tiles in top half using minimap viewport, text everywhere
-        let minimap_rect = [0.0, 0.0, width_f, half_h];
-        let text_info = Some((
-            &rs.text_state.text_renderer,
-            &rs.text_state.atlas,
-            &rs.text_state.viewport,
-        ));
-        match rs
-            .renderer
-            .render_with_minimap(text_info, Some(minimap_rect))
-        {
-            Ok(()) => {}
-            Err(wgpu::SurfaceError::Lost) => {
-                let size = rs.renderer.window.inner_size();
-                rs.renderer.resize(size);
-            }
-            Err(wgpu::SurfaceError::OutOfMemory) => {
-                log::error!("Out of GPU memory");
-            }
-            Err(e) => {
-                log::warn!("Surface error: {:?}", e);
-            }
-        }
+        rs.render([0.0, 0.0, width_f, half_h]);
 
         let _ = city_id; // used for type clarity
         rs.renderer.window.set_title(&format!(
@@ -4089,6 +3515,17 @@ impl DesktopApp {
             cvd.city.name, turn, fps
         ));
     }
+}
+
+/// Close button "[X]" in the top-right corner of the menu and the city screen.
+fn close_label(width: f32) -> Label {
+    Label::new(
+        "[X]",
+        (20.0, 24.0),
+        [40.0, 28.0],
+        [width - 50.0, 5.0],
+        [255, 100, 100],
+    )
 }
 
 /// Convert layer RectElements to GPU instances.
