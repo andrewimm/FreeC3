@@ -269,11 +269,23 @@ pub fn build_feature_instances(
     instances
 }
 
-/// Copy sprites to each x-wrap offset and order them back to front.
+/// How far down the screen a position on the map is drawn. What is further down is nearer
+/// the viewer, so drawing in order of this row is drawing back to front.
 ///
-/// Tiles on one diagonal (equal x + y) share a screen row, and rows further down the
-/// screen are nearer the viewer. On a y-wrapped map the diagonals wrap around the
-/// band the same way the shader unrolls them.
+/// Tiles on one diagonal (equal x + y) share a row. On a y-wrapped map the diagonals wrap
+/// around the band the same way the shader unrolls them (`map_band` in camera.wgsl), also
+/// for units on their way between two tiles.
+pub fn screen_row([x, y]: [f32; 2], map_height: u32, wrap_y: bool) -> f32 {
+    let diagonal = x + y;
+    if wrap_y {
+        let height = map_height as f32;
+        diagonal - height * ((diagonal + 0.5) / height).floor()
+    } else {
+        diagonal
+    }
+}
+
+/// Copy sprites to each x-wrap offset and order them back to front.
 pub fn wrap_back_to_front(
     instances: &[SpriteInstance],
     offsets: &[f32],
@@ -288,15 +300,8 @@ pub fn wrap_back_to_front(
             out.push(copy);
         }
     }
-    let screen_row = |inst: &SpriteInstance| -> i64 {
-        let diagonal = (inst.position[0] + inst.position[1]).round() as i64;
-        if wrap_y {
-            diagonal.rem_euclid(map_height as i64)
-        } else {
-            diagonal
-        }
-    };
-    out.sort_by_key(screen_row);
+    let row = |inst: &SpriteInstance| screen_row(inst.position, map_height, wrap_y);
+    out.sort_by(|a, b| row(a).total_cmp(&row(b)));
     out
 }
 

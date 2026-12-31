@@ -12,7 +12,7 @@ use crate::borders::{border_edges, build_border_instances, owners};
 use crate::colors::{
     improvement_tint, ownership_tint, player_color, road_tint, terrain_color, vegetation_tint, Srgb,
 };
-use crate::features::build_feature_instances;
+use crate::features::{build_feature_instances, screen_row};
 use crate::instances::{
     CityInstance, JunctionInstance, PathLineInstance, SpriteInstance, TileInstance, UnitInstance,
 };
@@ -212,8 +212,14 @@ pub fn build_unit_instances(
         chosen_units.push((indices[0], stack_count));
     }
 
-    // Group units by (type_name, anim_name), preserving order within each group
-    let mut groups: Vec<((&str, &str), Vec<UnitInstance>)> = Vec::new();
+    // The map above has no order of its own: go by unit id, which decides between units at
+    // the same place on screen
+    chosen_units.sort_by_key(|&(i, _)| {
+        let id = view.known_units[i].id;
+        (id.index, id.generation)
+    });
+
+    let mut sprites: Vec<UnitSprite> = Vec::with_capacity(chosen_units.len());
 
     for &(unit_idx, stack_count) in &chosen_units {
         let unit = &view.known_units[unit_idx];
@@ -309,36 +315,65 @@ pub fn build_unit_instances(
             sprite_size: sprite.sprite_size,
         };
 
-        let batch_key = (unit.unit_type_name.as_str(), anim_name);
-        match groups.iter_mut().find(|(key, _)| *key == batch_key) {
-            Some((_, instances)) => instances.push(instance),
-            None => groups.push((batch_key, vec![instance])),
-        }
-    }
-
-    // Flatten groups into a contiguous instance array with batch descriptors, with
-    // every unit duplicated at each wrap offset
-    let mut all_instances = Vec::with_capacity(chosen_units.len() * wrap_offsets.len());
-    let mut batches = Vec::with_capacity(groups.len());
-
-    for ((unit_type, anim_name), instances) in groups {
-        let start = all_instances.len() as u32;
-        for offset in wrap_offsets {
-            for inst in &instances {
-                let mut copy = *inst;
-                copy.position[0] += offset;
-                all_instances.push(copy);
-            }
-        }
-        batches.push(UnitDrawBatch {
-            unit_type: unit_type.to_string(),
-            anim_name: anim_name.to_string(),
-            start,
-            count: all_instances.len() as u32 - start,
+        sprites.push(UnitSprite {
+            unit_type: &unit.unit_type_name,
+            anim_name,
+            instance,
         });
     }
 
-    (all_instances, batches)
+    batch_back_to_front(&sprites, wrap_offsets, view.map_height, view.wrap_y)
+}
+
+/// A unit to draw, with the names of the sprite sheet it is on.
+#[derive(Clone, Copy)]
+struct UnitSprite<'a> {
+    unit_type: &'a str,
+    anim_name: &'a str,
+    instance: UnitInstance,
+}
+
+/// Copy units to each x-wrap offset and order them back to front, like the terrain
+/// features; those in one row go from left to right. Neighbors in that order that are on
+/// the same sprite sheet share a batch.
+fn batch_back_to_front(
+    sprites: &[UnitSprite],
+    wrap_offsets: &[f32],
+    map_height: u32,
+    wrap_y: bool,
+) -> (Vec<UnitInstance>, Vec<UnitDrawBatch>) {
+    let mut copies = Vec::with_capacity(sprites.len() * wrap_offsets.len());
+    for offset in wrap_offsets {
+        for sprite in sprites {
+            let mut copy = *sprite;
+            copy.instance.position[0] += offset;
+            copies.push(copy);
+        }
+    }
+    let row = |sprite: &UnitSprite| screen_row(sprite.instance.position, map_height, wrap_y);
+    copies.sort_by(|a, b| {
+        let [ax, bx] = [a, b].map(|sprite| sprite.instance.position[0]);
+        row(a).total_cmp(&row(b)).then(ax.total_cmp(&bx))
+    });
+
+    let mut batches: Vec<UnitDrawBatch> = Vec::new();
+    for (i, sprite) in copies.iter().enumerate() {
+        match batches.last_mut() {
+            Some(batch)
+                if batch.unit_type == sprite.unit_type && batch.anim_name == sprite.anim_name =>
+            {
+                batch.count += 1;
+            }
+            _ => batches.push(UnitDrawBatch {
+                unit_type: sprite.unit_type.to_string(),
+                anim_name: sprite.anim_name.to_string(),
+                start: i as u32,
+                count: 1,
+            }),
+        }
+    }
+    let instances = copies.into_iter().map(|sprite| sprite.instance).collect();
+    (instances, batches)
 }
 
 pub fn build_city_instances(view: &PlayerView, city_sprite_rect: [f32; 4]) -> Vec<CityInstance> {
@@ -408,6 +443,69 @@ pub fn apply_wrap_city(instances: &[CityInstance], offsets: &[f32]) -> Vec<CityI
 mod tests {
     use super::*;
     use crate::game::GameState;
+
+    fn sprite(unit_type: &str, x: f32, y: f32) -> UnitSprite<'_> {
+        UnitSprite {
+            unit_type,
+            anim_name: "DEFAULT",
+            instance: UnitInstance {
+                position: [x, y],
+                color: [0.0; 3],
+                shape: 0.0,
+                hp_frac: 1.0,
+                stack_count: 1.0,
+                offset: [0.0; 2],
+                atlas_rect: [0.0; 4],
+                sprite_size: [0.0; 2],
+            },
+        }
+    }
+
+    fn positions(instances: &[UnitInstance]) -> Vec<[f32; 2]> {
+        instances.iter().map(|i| i.position).collect()
+    }
+
+    #[test]
+    fn test_units_are_drawn_back_to_front_whatever_order_they_come_in() {
+        let mut units = [
+            sprite("warrior", 5.0, 5.0),
+            sprite("settler", 4.0, 5.0),
+            sprite("warrior", 5.0, 4.0),
+            sprite("warrior", 4.5, 5.0), // walking from one row to the next
+        ];
+        let expected = [[4.0, 5.0], [5.0, 4.0], [4.5, 5.0], [5.0, 5.0]];
+        for _ in 0..units.len() {
+            units.rotate_left(1);
+            let (instances, batches) = batch_back_to_front(&units, &[0.0], 20, false);
+            assert_eq!(positions(&instances), expected);
+
+            let batches: Vec<_> = batches
+                .iter()
+                .map(|b| (b.unit_type.as_str(), b.start, b.count))
+                .collect();
+            assert_eq!(batches, [("settler", 0, 1), ("warrior", 1, 3)]);
+        }
+    }
+
+    #[test]
+    fn test_unit_rows_wrap_like_the_map_does() {
+        // On a map 20 tiles high the diagonal 20 is the top row again
+        let units = [sprite("warrior", 10.0, 9.0), sprite("warrior", 10.0, 10.0)];
+        let (wrapped, _) = batch_back_to_front(&units, &[0.0], 20, true);
+        assert_eq!(positions(&wrapped), [[10.0, 10.0], [10.0, 9.0]]);
+        let (flat, _) = batch_back_to_front(&units, &[0.0], 20, false);
+        assert_eq!(positions(&flat), [[10.0, 9.0], [10.0, 10.0]]);
+    }
+
+    #[test]
+    fn test_wrapped_copies_are_ordered_together() {
+        let units = [sprite("warrior", 1.0, 1.0), sprite("settler", 1.0, 2.0)];
+        let (instances, _) = batch_back_to_front(&units, &[0.0, 20.0], 20, true);
+        assert_eq!(
+            positions(&instances),
+            [[1.0, 1.0], [21.0, 1.0], [1.0, 2.0], [21.0, 2.0]]
+        );
+    }
 
     #[test]
     fn test_highlights_tint_known_tiles_only() {
