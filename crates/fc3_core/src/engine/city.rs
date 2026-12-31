@@ -4,6 +4,7 @@ use crate::city::ProductionItem;
 use crate::id::CityId;
 use crate::protocol::{CommandResult, Event, GameError, ProductionOption};
 use crate::scripting::api_city::city_id_to_lua;
+use crate::scripting::api_unit::unit_id_to_lua;
 use crate::tile::TileStore;
 use crate::types::{PlayerId, TileCoord, UnitTypeId};
 
@@ -688,18 +689,24 @@ impl Engine {
         });
 
         let is_unit = matches!(item, ProductionItem::Unit { .. });
-        let mut is_settler = false;
         match item {
             ProductionItem::Unit { unit_type_id } => {
-                let mut world = self.world.borrow_mut();
-                let world = &mut *world;
-                let Some(city_idx) = world.cities.get(city_id) else {
-                    return;
-                };
-                if let Some(template) = world.unit_types.get(unit_type_id) {
-                    is_settler = template.actions.iter().any(|a| a == "build_city");
+                let produced = {
+                    let mut world = self.world.borrow_mut();
+                    let world = &mut *world;
+                    let Some(city_idx) = world.cities.get(city_id) else {
+                        return;
+                    };
                     let at = world.cities.position[city_idx];
-                    let unit_id = world.units.spawn(unit_type_id, player, at, template);
+                    let template = world.unit_types.get(unit_type_id);
+                    template.map(|template| {
+                        let unit_id = world.units.spawn(unit_type_id, player, at, template);
+                        (unit_id, at)
+                    })
+                };
+                if let Some((unit_id, at)) = produced {
+                    // What the unit costs the city besides shields is the rules' to say
+                    self.unit_on_produced(city_id, unit_id, &item_name, player, at);
                     events.push(Event::UnitProduced {
                         city_id,
                         unit_id,
@@ -737,18 +744,46 @@ impl Engine {
                 return;
             };
             world.cities.shield_stockpile[idx] = overflow;
-            if is_settler {
-                // A settler costs the city 2 population
-                world.cities.population[idx] = (world.cities.population[idx] - 2).max(1);
-            }
         }
-        if is_settler {
-            self.reassign_city_tiles(city_id);
-        }
+        // The rules may have changed the city: a settler takes citizens along
+        self.settle_changes();
         if is_unit {
             self.update_visibility(player);
         }
         self.auto_set_cheapest_production(city_id);
+    }
+
+    /// Tells the rules that a city has produced a unit: first the `on_produced`
+    /// callback of the unit's type, then the `on_unit_produced` hook. Errors in
+    /// either are ignored, as for other hooks.
+    fn unit_on_produced(
+        &self,
+        city_id: CityId,
+        unit_id: crate::id::UnitId,
+        unit_type: &str,
+        player: PlayerId,
+        at: TileCoord,
+    ) {
+        let context = || -> mlua::Result<Table> {
+            let ctx = self.scripts.lua.create_table()?;
+            ctx.set("city_id", city_id_to_lua(city_id))?;
+            ctx.set("unit_id", unit_id_to_lua(unit_id))?;
+            ctx.set("unit_type", unit_type)?;
+            ctx.set("player_id", player.0)?;
+            ctx.set("x", at.x)?;
+            ctx.set("y", at.y)?;
+            Ok(ctx)
+        };
+        let Ok(ctx) = context() else {
+            return;
+        };
+        let scripts = &self.scripts;
+        if let Ok(Some(on_produced)) =
+            scripts.callback("__unit_type_handlers", unit_type, "on_produced")
+        {
+            let _ = on_produced.call::<()>(ctx.clone());
+        }
+        let _ = scripts.fire_hook("on_unit_produced", ctx);
     }
 
     /// Calls the `on_complete` callback of a building that a city just finished.

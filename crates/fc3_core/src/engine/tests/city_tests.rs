@@ -2360,6 +2360,88 @@ fn test_settler_production_reduces_population_by_2() {
     assert!(settler_count >= 1, "a settler should have been produced");
 }
 
+/// Has the city of player 0 finish a unit of the named type at the start of its
+/// owner's next turn.
+fn produce_unit(engine: &mut Engine, city_id: crate::id::CityId, unit_type: &str) {
+    let (unit_type_id, cost) = {
+        let world = engine.world.borrow();
+        let unit_type = world.unit_types.get_by_name(unit_type).unwrap();
+        (unit_type.id, unit_type.cost)
+    };
+    let item = crate::city::ProductionItem::Unit { unit_type_id };
+    let command = Command::SetProduction { city_id, item };
+    assert!(engine.submit_command(PlayerId(0), command).is_ok());
+    {
+        let mut world = engine.world.borrow_mut();
+        let idx = world.cities.get(city_id).unwrap();
+        world.cities.shield_stockpile[idx] = cost;
+    }
+    assert!(engine.submit_command(PlayerId(0), Command::EndTurn).is_ok());
+    // Player 1 has nothing on the map: whether there is a turn of theirs to end or
+    // not, it is player 0's again after this
+    engine.submit_command(PlayerId(1), Command::EndTurn);
+}
+
+#[test]
+fn test_what_a_settler_costs_in_citizens_is_the_rules_to_say() {
+    let mut engine = wrapping_grassland_engine();
+    let city_id = found_city(&mut engine, PlayerId(0), TileCoord { x: 5, y: 5 }, "");
+    let cid = crate::scripting::api_city::city_id_to_lua(city_id);
+    let set_up = format!(r#"SETTLER_POPULATION_COST = 1 City.set({cid}, "population", 4)"#);
+    engine.scripts.lua.load(set_up).exec().unwrap();
+
+    produce_unit(&mut engine, city_id, "settler");
+
+    let view = engine.player_view(PlayerId(0));
+    let city = view.own_cities.iter().find(|city| city.id == city_id);
+    let city = city.unwrap();
+    // One citizen went with the settler, and the three that stayed work three tiles
+    assert_eq!(city.population, 3);
+    assert_eq!(city.worked_tiles.as_ref().map(|tiles| tiles.len()), Some(4));
+    assert_eq!(city.food_growth_threshold, Some(16));
+}
+
+#[test]
+fn test_rules_are_told_when_a_city_produces_a_unit() {
+    let mut engine = wrapping_grassland_engine();
+    let city_id = found_city(&mut engine, PlayerId(0), TileCoord { x: 5, y: 5 }, "");
+    let rules = r#"TOLD = {}
+        UnitType.define({
+            name = "militia",
+            cost = 1,
+            category = "melee",
+            on_produced = function(ctx)
+                table.insert(TOLD, "type")
+                Unit.set(ctx.unit_id, "hp", 7)
+            end,
+        })
+        register_hook("on_unit_produced", function(ctx)
+            table.insert(TOLD, "hook")
+            TOLD.unit_type = ctx.unit_type
+            TOLD.city_id = ctx.city_id
+            TOLD.at = ctx.x * 100 + ctx.y
+            TOLD.hp = Unit.get(ctx.unit_id, "hp")
+            return ctx
+        end)"#;
+    engine.scripts.lua.load(rules).exec().unwrap();
+
+    produce_unit(&mut engine, city_id, "militia");
+
+    let told = |field: &str| -> String {
+        let code = format!("return tostring(TOLD{field})");
+        engine.scripts.lua.load(code).eval().unwrap()
+    };
+    // The unit's type first, then the hook, which finds the unit as the type left it
+    assert_eq!(told("[1]"), "type");
+    assert_eq!(told("[2]"), "hook");
+    assert_eq!(told("[3]"), "nil");
+    assert_eq!(told(".unit_type"), "militia");
+    let cid = crate::scripting::api_city::city_id_to_lua(city_id);
+    assert_eq!(told(".city_id"), cid.to_string());
+    assert_eq!(told(".at"), "505");
+    assert_eq!(told(".hp"), "7");
+}
+
 #[test]
 fn test_settler_production_pop_min_1() {
     let mut engine = Engine::new_game(&test_config()).unwrap();

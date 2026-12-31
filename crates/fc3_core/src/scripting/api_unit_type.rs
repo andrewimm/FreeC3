@@ -50,12 +50,15 @@ pub fn register(lua: &Lua) -> LuaResult<()> {
             let requires_civ: Option<String> = table.get("requires_civ").unwrap_or(None);
             let art_ini: Option<String> = table.get("art_ini").unwrap_or(None);
 
-            // Store can_produce callback in __unit_type_handlers[name]
+            // Store the callbacks in __unit_type_handlers[name]: can_produce, asked
+            // before a city may build the unit, and on_produced, called when it has
             {
                 let handlers: Table = lua.globals().get("__unit_type_handlers")?;
                 let handler_entry = lua.create_table()?;
-                if let Ok(can_produce) = table.get::<mlua::Function>("can_produce") {
-                    handler_entry.set("can_produce", can_produce)?;
+                for callback in ["can_produce", "on_produced"] {
+                    if let Ok(function) = table.get::<mlua::Function>(callback) {
+                        handler_entry.set(callback, function)?;
+                    }
                 }
                 handlers.set(name.as_str(), handler_entry)?;
             }

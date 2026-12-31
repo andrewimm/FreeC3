@@ -9,6 +9,10 @@ register_hook("on_can_produce", function(ctx)
     return ctx
 end, 50)
 
+-- on_unit_produced: fires when a city has produced a unit, after the on_produced
+-- callback of the unit's type.
+-- Context: city_id, unit_id, unit_type, player_id, x, y
+
 -- on_city_process_production: handles shield accumulation and completion
 register_hook("on_city_process_production", function(ctx)
     if not ctx.producing then

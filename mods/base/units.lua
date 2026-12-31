@@ -71,6 +71,10 @@ UnitType.define({
     end,
 })
 
+-- A settler takes citizens along to found the new city with. The city that builds
+-- one must be left with a citizen of its own
+SETTLER_POPULATION_COST = 2
+
 UnitType.define({
     name = "settler",
     attack = 0,
@@ -82,11 +86,19 @@ UnitType.define({
     actions = {"build_city"},
     art_ini = "Art/Units/Settler/settler.INI",
     can_produce = function(ctx)
-        if ctx.population < 3 then
+        local needed = SETTLER_POPULATION_COST + 1
+        if ctx.population < needed then
             ctx.blocked = true
-            ctx.reason = "city needs population 3 or more to build a settler"
+            ctx.reason = string.format(
+                "city needs population %d or more to build a settler", needed)
         end
         return ctx
+    end,
+    -- The city may have shrunk since it started on the settler
+    on_produced = function(ctx)
+        local population = City.get(ctx.city_id, "population")
+        City.set(ctx.city_id, "population",
+            math.max(1, population - SETTLER_POPULATION_COST))
     end,
 })
 
