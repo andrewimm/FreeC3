@@ -60,6 +60,14 @@ const PADDING: f32 = 8.0;
 const POPUP_WIDTH: f32 = 320.0;
 const MAX_VISIBLE_DEFAULT: usize = 12;
 
+fn header_height(has_title: bool) -> f32 {
+    if has_title {
+        HEADER_HEIGHT
+    } else {
+        0.0
+    }
+}
+
 /// A generic reusable popup menu.
 pub struct PopupMenu {
     pub title: Option<String>,
@@ -112,7 +120,7 @@ impl PopupMenu {
         screen_h: f32,
     ) -> Rect {
         let visible = max_visible.min(item_count);
-        let header = if has_title { HEADER_HEIGHT } else { 0.0 };
+        let header = header_height(has_title);
         let h = header + visible as f32 * ITEM_HEIGHT + 2.0 * PADDING;
         let w = POPUP_WIDTH;
 
@@ -134,11 +142,7 @@ impl PopupMenu {
         if !self.bounds.contains(screen_x, screen_y) {
             return None;
         }
-        let header = if self.title.is_some() {
-            HEADER_HEIGHT
-        } else {
-            0.0
-        };
+        let header = header_height(self.title.is_some());
         let rel_y = screen_y - self.bounds.y - PADDING - header;
         if rel_y < 0.0 {
             return None;
@@ -212,11 +216,7 @@ impl PopupMenu {
             color: POPUP_BG,
         });
 
-        let header = if self.title.is_some() {
-            HEADER_HEIGHT
-        } else {
-            0.0
-        };
+        let header = header_height(self.title.is_some());
 
         // Title
         if let Some(ref title) = self.title {
@@ -233,36 +233,25 @@ impl PopupMenu {
 
         // Items
         let visible = self.max_visible.min(self.items.len());
-        for vi in 0..visible {
-            let idx = vi + self.scroll_offset;
-            if idx >= self.items.len() {
-                break;
-            }
-            let item = &self.items[idx];
-            let item_y = self.bounds.y + PADDING + header + vi as f32 * ITEM_HEIGHT;
+        let shown = self.items.iter().enumerate().skip(self.scroll_offset);
+        for (row, (idx, item)) in shown.take(visible).enumerate() {
+            let item_y = self.bounds.y + PADDING + header + row as f32 * ITEM_HEIGHT;
 
             // Highlight rect for hovered/selected
+            let highlight = |color| RectElement {
+                rect: Rect {
+                    x: self.bounds.x + 2.0,
+                    y: item_y,
+                    w: self.bounds.w - 4.0,
+                    h: ITEM_HEIGHT,
+                },
+                color,
+            };
             if self.hovered_index == Some(idx) {
-                rects.push(RectElement {
-                    rect: Rect {
-                        x: self.bounds.x + 2.0,
-                        y: item_y,
-                        w: self.bounds.w - 4.0,
-                        h: ITEM_HEIGHT,
-                    },
-                    color: POPUP_HOVER,
-                });
+                rects.push(highlight(POPUP_HOVER));
             }
             if self.selected_index == idx {
-                rects.push(RectElement {
-                    rect: Rect {
-                        x: self.bounds.x + 2.0,
-                        y: item_y,
-                        w: self.bounds.w - 4.0,
-                        h: ITEM_HEIGHT,
-                    },
-                    color: POPUP_SELECTED,
-                });
+                rects.push(highlight(POPUP_SELECTED));
             }
 
             // Label
@@ -296,28 +285,21 @@ impl PopupMenu {
         }
 
         // Scroll indicators
+        let ellipsis = |y| TextElement {
+            text: "...".to_string(),
+            x: self.bounds.x + self.bounds.w / 2.0 - 10.0,
+            y,
+            font_size: 12.0,
+            line_height: 14.0,
+            max_width: 40.0,
+            color: [180, 180, 180],
+        };
         if self.scroll_offset > 0 {
-            texts.push(TextElement {
-                text: "...".to_string(),
-                x: self.bounds.x + self.bounds.w / 2.0 - 10.0,
-                y: self.bounds.y + PADDING + header - 14.0,
-                font_size: 12.0,
-                line_height: 14.0,
-                max_width: 40.0,
-                color: [180, 180, 180],
-            });
+            texts.push(ellipsis(self.bounds.y + PADDING + header - 14.0));
         }
         if self.scroll_offset + visible < self.items.len() {
             let bottom_y = self.bounds.y + PADDING + header + visible as f32 * ITEM_HEIGHT;
-            texts.push(TextElement {
-                text: "...".to_string(),
-                x: self.bounds.x + self.bounds.w / 2.0 - 10.0,
-                y: bottom_y,
-                font_size: 12.0,
-                line_height: 14.0,
-                max_width: 40.0,
-                color: [180, 180, 180],
-            });
+            texts.push(ellipsis(bottom_y));
         }
 
         LayerVisuals { rects, texts }
@@ -337,6 +319,22 @@ pub enum LayerEvent {
     },
     /// A debug command was entered.
     DebugCommand { command: String },
+}
+
+/// The event for choosing row `idx` of the production popup, if it can be chosen.
+fn select_production(
+    city_id: CityId,
+    menu: &PopupMenu,
+    options: &[ProductionOption],
+    idx: usize,
+) -> Option<LayerEvent> {
+    let option = options.get(idx)?;
+    menu.items[idx]
+        .enabled
+        .then(|| LayerEvent::ProductionSelected {
+            city_id,
+            item: option.item.clone(),
+        })
 }
 
 /// A UI layer that sits on top of the game screen.
@@ -380,13 +378,8 @@ impl UILayer {
                 options,
             } => {
                 if let Some(idx) = menu.hit_test(screen_x, screen_y) {
-                    if idx < options.len() && menu.items[idx].enabled {
-                        return Some(LayerEvent::ProductionSelected {
-                            city_id: *city_id,
-                            item: options[idx].item.clone(),
-                        });
-                    }
-                    return Some(LayerEvent::Consumed);
+                    let selected = select_production(*city_id, menu, options, idx);
+                    return Some(selected.unwrap_or(LayerEvent::Consumed));
                 }
                 if menu.bounds.contains(screen_x, screen_y) {
                     return Some(LayerEvent::Consumed);
@@ -430,15 +423,8 @@ impl UILayer {
                     Some(LayerEvent::Consumed)
                 }
                 KeyCode::Enter | KeyCode::NumpadEnter => {
-                    let idx = menu.selected_index;
-                    if idx < options.len() && menu.items[idx].enabled {
-                        Some(LayerEvent::ProductionSelected {
-                            city_id: *city_id,
-                            item: options[idx].item.clone(),
-                        })
-                    } else {
-                        Some(LayerEvent::Consumed)
-                    }
+                    let selected = select_production(*city_id, menu, options, menu.selected_index);
+                    Some(selected.unwrap_or(LayerEvent::Consumed))
                 }
                 _ => Some(LayerEvent::Consumed),
             },
@@ -447,8 +433,7 @@ impl UILayer {
                 output_lines,
                 ..
             } => match key {
-                KeyCode::Backquote => Some(LayerEvent::Close),
-                KeyCode::Escape => Some(LayerEvent::Close),
+                KeyCode::Backquote | KeyCode::Escape => Some(LayerEvent::Close),
                 KeyCode::Backspace => {
                     input_buffer.pop();
                     Some(LayerEvent::Consumed)
