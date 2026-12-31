@@ -16,6 +16,15 @@ pub fn terrain_color(terrain: Terrain) -> [f32; 3] {
     }
 }
 
+/// Blend `t` of `tint` into `base`.
+fn mix(base: [f32; 3], tint: [f32; 3], t: f32) -> [f32; 3] {
+    [
+        base[0] * (1.0 - t) + tint[0] * t,
+        base[1] * (1.0 - t) + tint[1] * t,
+        base[2] * (1.0 - t) + tint[2] * t,
+    ]
+}
+
 /// Apply a vegetation tint over a base terrain color.
 /// Uses 75% vegetation color + 25% base terrain for strong visual distinction.
 pub fn vegetation_tint(base: [f32; 3], vegetation: Vegetation) -> [f32; 3] {
@@ -24,11 +33,7 @@ pub fn vegetation_tint(base: [f32; 3], vegetation: Vegetation) -> [f32; 3] {
         Vegetation::Forest => ([0.15, 0.45, 0.15], 0.75),
         Vegetation::Jungle => ([0.10, 0.40, 0.10], 0.75),
     };
-    [
-        base[0] * (1.0 - t) + tint[0] * t,
-        base[1] * (1.0 - t) + tint[1] * t,
-        base[2] * (1.0 - t) + tint[2] * t,
-    ]
+    mix(base, tint, t)
 }
 
 /// Map player IDs to distinct, high-contrast colors.
@@ -48,13 +53,7 @@ pub fn player_color(player: PlayerId) -> [f32; 3] {
 
 /// Brown road tint: blend terrain color with brown.
 pub fn road_tint(base: [f32; 3]) -> [f32; 3] {
-    let road = [0.55, 0.40, 0.25];
-    let t = 0.3;
-    [
-        base[0] * (1.0 - t) + road[0] * t,
-        base[1] * (1.0 - t) + road[1] * t,
-        base[2] * (1.0 - t) + road[2] * t,
-    ]
+    mix(base, [0.55, 0.40, 0.25], 0.3)
 }
 
 /// Subtle improvement tint: mine=brown/amber, irrigation=blue-green.
@@ -64,20 +63,10 @@ pub fn improvement_tint(base: [f32; 3], improvement: ImprovementId) -> [f32; 3] 
         2 => ([0.20, 0.55, 0.50], 0.25), // Irrigation: blue-green
         _ => return base,
     };
-    [
-        base[0] * (1.0 - t) + tint[0] * t,
-        base[1] * (1.0 - t) + tint[1] * t,
-        base[2] * (1.0 - t) + tint[2] * t,
-    ]
+    mix(base, tint, t)
 }
 
 /// Blend player ownership color into tile at 15%.
 pub fn ownership_tint(base: [f32; 3], player: PlayerId) -> [f32; 3] {
-    let pc = player_color(player);
-    let t = 0.15;
-    [
-        base[0] * (1.0 - t) + pc[0] * t,
-        base[1] * (1.0 - t) + pc[1] * t,
-        base[2] * (1.0 - t) + pc[2] * t,
-    ]
+    mix(base, player_color(player), 0.15)
 }
