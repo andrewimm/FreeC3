@@ -60,6 +60,21 @@ pub enum Command {
     SetResearch {
         tech_id: String,
     },
+    /// Put an idle citizen of a city to work on a tile of the city's radius.
+    WorkTile {
+        city_id: CityId,
+        tile: TileCoord,
+    },
+    /// Take the citizen off a tile the city works. The citizen is idle until it is
+    /// given another tile.
+    LeaveTile {
+        city_id: CityId,
+        tile: TileCoord,
+    },
+    /// Leave it to the rules where the citizens of a city work, all of them.
+    ArrangeCitizens {
+        city_id: CityId,
+    },
     EndTurn,
 }
 
@@ -127,6 +142,10 @@ pub enum Event {
         city_id: CityId,
         item_name: String,
         cost: i32,
+    },
+    /// The citizens of a city work other tiles than before, at its owner's word.
+    CitizensArranged {
+        city_id: CityId,
     },
     ProductionComplete {
         city_id: CityId,
@@ -376,7 +395,10 @@ pub struct CitySnapshot {
     pub shields_per_turn: Option<i32>,
     pub commerce_per_turn: Option<i32>,
     pub producing: Option<String>,
+    /// The city's center, then the tile of each citizen that works one
     pub worked_tiles: Option<Vec<TileCoord>>,
+    /// Citizens that work no tile
+    pub idle_citizens: Option<i32>,
     pub production_cost: Option<i32>,
     pub food_growth_threshold: Option<i32>,
     pub buildings: Option<Vec<String>>,

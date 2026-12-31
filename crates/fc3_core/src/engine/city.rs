@@ -13,6 +13,16 @@ use super::{blocked_reason, Engine};
 /// A tile and the food, shields and commerce it yields.
 type TileYield = (TileCoord, i32, i32, i32);
 
+/// What the owner of a city wants of its citizens.
+pub(super) enum CitizenOrder {
+    /// An idle one is to work this tile
+    Work(TileCoord),
+    /// The one on this tile is to leave it
+    Leave(TileCoord),
+    /// The rules are to say where all of them work
+    Arrange,
+}
+
 /// Which citizens of a city the rules are asked to put to work.
 #[derive(Clone, Copy, PartialEq)]
 enum Arrange {
@@ -105,9 +115,15 @@ impl Engine {
     }
 
     /// The tiles a city could put a citizen on, with what each yields: those of its
-    /// radius, but for its center and the tiles another city works.
-    fn workable_tiles(&self, city_id: CityId, center: TileCoord) -> Vec<TileYield> {
-        let free: Vec<TileCoord> = {
+    /// radius, but for its center, the tiles another city works and those the rules
+    /// keep it from.
+    fn workable_tiles(
+        &self,
+        city_id: CityId,
+        player: PlayerId,
+        center: TileCoord,
+    ) -> Vec<TileYield> {
+        let mut free: Vec<TileCoord> = {
             let world = self.world.borrow();
             let radius = Self::city_radius_static(&world.tiles, center);
             let free = |tile: &TileCoord| {
@@ -116,11 +132,119 @@ impl Engine {
             };
             radius.into_iter().filter(free).collect()
         };
+        free.retain(|&tile| self.check_can_work_tile(city_id, player, tile).is_none());
         let tile_yield = |tile: TileCoord| {
             let (food, shields, commerce) = self.calculate_tile_yield(tile.x, tile.y);
             (tile, food, shields, commerce)
         };
         free.into_iter().map(tile_yield).collect()
+    }
+
+    /// Asks the rules whether a city may work a tile of its radius, through the
+    /// `on_can_work_tile` hook. Returns the reason when it may not.
+    fn check_can_work_tile(
+        &self,
+        city_id: CityId,
+        player: PlayerId,
+        tile: TileCoord,
+    ) -> Option<String> {
+        let owner = {
+            let world = self.world.borrow();
+            world.tiles.owner[world.tiles.idx(tile.x, tile.y)]
+        };
+        let check = || -> mlua::Result<Table> {
+            let ctx = self.scripts.lua.create_table()?;
+            ctx.set("city_id", city_id_to_lua(city_id))?;
+            ctx.set("player_id", player.0)?;
+            ctx.set("x", tile.x)?;
+            ctx.set("y", tile.y)?;
+            ctx.set("owner", owner.map(|owner| owner.0))?;
+            ctx.set("blocked", false)?;
+            ctx.set("reason", "")?;
+            self.scripts.fire_hook("on_can_work_tile", ctx)
+        };
+        blocked_reason(check(), "the city cannot work this tile")
+    }
+
+    /// Carries out what the owner of a city wants of its citizens.
+    pub(super) fn handle_citizen_command(
+        &mut self,
+        player: PlayerId,
+        city_id: CityId,
+        order: CitizenOrder,
+    ) -> CommandResult {
+        let refuse = |reason: &str| CommandResult::err(GameError::Custom(reason.to_string()));
+        let (worked, idle) = {
+            let world = self.world.borrow();
+            let Some(idx) = world.cities.get(city_id) else {
+                return CommandResult::err(GameError::InvalidTarget);
+            };
+            if world.cities.owner[idx] != player {
+                return CommandResult::err(GameError::InvalidTarget);
+            }
+            let center = world.cities.position[idx];
+            let radius = Self::city_radius_static(&world.tiles, center);
+            if let CitizenOrder::Work(tile) | CitizenOrder::Leave(tile) = order {
+                if tile == center {
+                    return refuse("the center of a city is worked without a citizen");
+                }
+                if !radius.contains(&tile) {
+                    return refuse("the tile is out of the city's reach");
+                }
+            }
+            let worked = world.cities.worked_tiles[idx].clone();
+            if let CitizenOrder::Work(tile) = order {
+                if worked.contains(&tile) {
+                    return refuse("a citizen works this tile already");
+                }
+                if world.tiles.worked_by[world.tiles.idx(tile.x, tile.y)].is_some() {
+                    return refuse("another city works this tile");
+                }
+                if world.cities.idle_citizens[idx] <= 0 {
+                    return refuse("no citizen is free");
+                }
+            }
+            (worked, world.cities.idle_citizens[idx])
+        };
+
+        let (worked, idle) = match order {
+            CitizenOrder::Arrange => {
+                self.arrange_citizens(city_id);
+                return CommandResult::ok(Event::CitizensArranged { city_id });
+            }
+            CitizenOrder::Work(tile) => {
+                if let Some(reason) = self.check_can_work_tile(city_id, player, tile) {
+                    return CommandResult::err(GameError::Custom(reason));
+                }
+                let mut worked = worked;
+                worked.push(tile);
+                (worked, idle - 1)
+            }
+            CitizenOrder::Leave(tile) => {
+                let mut worked = worked;
+                let Some(at) = worked.iter().skip(1).position(|&worked| worked == tile) else {
+                    return refuse("no citizen works this tile");
+                };
+                worked.remove(at + 1);
+                (worked, idle + 1)
+            }
+        };
+        {
+            let mut world = self.world.borrow_mut();
+            // The rule ran in between and may have removed the city
+            let Some(idx) = world.cities.get(city_id) else {
+                return CommandResult::err(GameError::InvalidTarget);
+            };
+            if let CitizenOrder::Work(tile) | CitizenOrder::Leave(tile) = order {
+                let tile_idx = world.tiles.idx(tile.x, tile.y);
+                let works = matches!(order, CitizenOrder::Work(_));
+                world.tiles.worked_by[tile_idx] = works.then_some(city_id);
+            }
+            world.cities.worked_tiles[idx] = worked;
+            world.cities.idle_citizens[idx] = idle;
+        }
+        self.update_city(city_id);
+        CommandResult::ok(Event::CitizensArranged { city_id })
     }
 
     /// Asks the rules which of the tiles a city could work it does work, through the
@@ -205,14 +329,17 @@ impl Engine {
                 };
                 let worked = world.cities.worked_tiles[idx].iter().copied();
                 let worked: Vec<TileCoord> = worked.filter(held).collect();
+                let player = world.cities.owner[idx];
                 let population = world.cities.population[idx].max(0) as usize;
                 let idle = world.cities.idle_citizens[idx].max(0) as usize;
-                (center, population, worked, idle)
+                (center, population, worked, idle, player)
             })
         };
-        let Some((city_pos, population, mut worked, mut idle)) = state else {
+        let Some((city_pos, population, mut worked, mut idle, player)) = state else {
             return;
         };
+        // And that the rules still let it work
+        worked.retain(|&tile| self.check_can_work_tile(city_id, player, tile).is_none());
         if arrange == Arrange::Everyone {
             idle = 0;
         }
@@ -223,7 +350,7 @@ impl Engine {
         idle -= idle.min(surplus);
         let working = population - idle;
         if worked.len() != working || arrange == Arrange::Everyone {
-            let candidates = self.workable_tiles(city_id, city_pos);
+            let candidates = self.workable_tiles(city_id, player, city_pos);
             let keep: &[TileCoord] = match arrange {
                 Arrange::Unplaced => &worked,
                 Arrange::Everyone => &[],

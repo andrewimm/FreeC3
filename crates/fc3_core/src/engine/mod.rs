@@ -24,6 +24,7 @@ use crate::tile::{Terrain, Vegetation, Visibility};
 use crate::turn::TurnStateMachine;
 use crate::types::{PlayerId, TileCoord, UnitTypeId};
 use crate::world::{World, WorldConfig};
+use city::CitizenOrder;
 
 /// Configuration for starting a new game.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -480,6 +481,15 @@ impl Engine {
                 self.handle_perform_action(player, unit_id, action_id)
             }
             Command::SetResearch { tech_id } => self.handle_set_research(player, tech_id),
+            Command::WorkTile { city_id, tile } => {
+                self.handle_citizen_command(player, city_id, CitizenOrder::Work(tile))
+            }
+            Command::LeaveTile { city_id, tile } => {
+                self.handle_citizen_command(player, city_id, CitizenOrder::Leave(tile))
+            }
+            Command::ArrangeCitizens { city_id } => {
+                self.handle_citizen_command(player, city_id, CitizenOrder::Arrange)
+            }
         };
         // Whatever the rules changed on the way, the next command and every view
         // find cities and movement costs that agree with it

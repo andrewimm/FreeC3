@@ -2870,3 +2870,162 @@ fn test_city_gives_up_a_tile_that_another_city_works() {
     engine.update_city(city_id);
     assert_eq!(citizen_tiles(&engine, city_id), [(5, 3)]);
 }
+
+// ── The owner's say in where citizens work ─────────────────────
+
+fn order(engine: &mut Engine, command: Command) -> Result<(), String> {
+    let result = engine.submit_command(PlayerId(0), command);
+    match result.errors.first() {
+        None => Ok(()),
+        Some(error) => Err(error.to_string()),
+    }
+}
+
+fn work(engine: &mut Engine, city_id: crate::id::CityId, x: u32, y: u32) -> Result<(), String> {
+    let tile = TileCoord { x, y };
+    order(engine, Command::WorkTile { city_id, tile })
+}
+
+fn leave(engine: &mut Engine, city_id: crate::id::CityId, x: u32, y: u32) -> Result<(), String> {
+    let tile = TileCoord { x, y };
+    order(engine, Command::LeaveTile { city_id, tile })
+}
+
+fn refused(result: Result<(), String>) -> String {
+    result.expect_err("the command should have been refused")
+}
+
+#[test]
+fn test_owner_moves_a_citizen_to_another_tile() {
+    let (mut engine, city_id) = grassland_city();
+    lua(&engine, "Tile.set(6, 6, 'improvement', 2)");
+
+    // Off the tile it was put on: the citizen is idle, and the tile free
+    leave(&mut engine, city_id, 4, 3).unwrap();
+    assert_eq!(citizen_tiles(&engine, city_id), []);
+    let city = engine.player_view(PlayerId(0)).own_cities.remove(0);
+    assert_eq!(city.idle_citizens, Some(1));
+    assert_eq!(city.food_per_turn, Some(2));
+    {
+        let world = engine.world.borrow();
+        assert_eq!(world.tiles.worked_by[world.tiles.idx(4, 3)], None);
+    }
+
+    // And on to the irrigated one
+    work(&mut engine, city_id, 6, 6).unwrap();
+    assert_eq!(citizen_tiles(&engine, city_id), [(6, 6)]);
+    let city = engine.player_view(PlayerId(0)).own_cities.remove(0);
+    assert_eq!(city.idle_citizens, Some(0));
+    assert_eq!(city.food_per_turn, Some(2 + 3));
+    let world = engine.world.borrow();
+    assert_eq!(world.tiles.worked_by[world.tiles.idx(6, 6)], Some(city_id));
+}
+
+#[test]
+fn test_owners_choice_of_tiles_outlasts_turns_and_growth() {
+    let (mut engine, city_id) = grassland_city();
+    leave(&mut engine, city_id, 4, 3).unwrap();
+    work(&mut engine, city_id, 7, 5).unwrap();
+
+    engine.submit_command(PlayerId(0), Command::EndTurn);
+    engine.submit_command(PlayerId(1), Command::EndTurn);
+    assert_eq!(citizen_tiles(&engine, city_id), [(7, 5)]);
+
+    // A new citizen is put to work by the rules; the other stays
+    set_population(&engine, city_id, 2);
+    assert_eq!(citizen_tiles(&engine, city_id), [(4, 3), (7, 5)]);
+
+    // Until the owner leaves the city to the rules again
+    let arrange = Command::ArrangeCitizens { city_id };
+    order(&mut engine, arrange).unwrap();
+    assert_eq!(citizen_tiles(&engine, city_id), [(4, 3), (5, 3)]);
+}
+
+#[test]
+fn test_idle_citizen_stays_idle_until_the_owner_says_otherwise() {
+    let (mut engine, city_id) = grassland_city();
+    leave(&mut engine, city_id, 4, 3).unwrap();
+
+    engine.submit_command(PlayerId(0), Command::EndTurn);
+    engine.submit_command(PlayerId(1), Command::EndTurn);
+    set_population(&engine, city_id, 2);
+
+    // The newborn works, the idle one does not
+    assert_eq!(citizen_tiles(&engine, city_id), [(4, 3)]);
+    assert_eq!(idle_citizens(&engine, city_id), 1);
+}
+
+#[test]
+fn test_citizen_orders_that_cannot_be_carried_out_are_refused() {
+    let (mut engine, city_id) = grassland_city();
+    let second = found_city(&mut engine, PlayerId(0), TileCoord { x: 8, y: 5 }, "");
+    // The second city works a tile that the first can reach too
+    leave(&mut engine, second, 7, 3).unwrap();
+    work(&mut engine, second, 7, 4).unwrap();
+    assert_eq!(citizen_tiles_of(&engine, second), [(7, 4)]);
+
+    let no_citizen = refused(work(&mut engine, city_id, 5, 3));
+    assert_eq!(no_citizen, "no citizen is free");
+    assert!(refused(leave(&mut engine, city_id, 5, 3)).contains("no citizen works"));
+    assert!(refused(leave(&mut engine, city_id, 5, 5)).contains("center"));
+    assert!(refused(leave(&mut engine, city_id, 9, 9)).contains("reach"));
+    assert!(refused(work(&mut engine, city_id, 4_000_000, 7)).contains("reach"));
+
+    leave(&mut engine, city_id, 4, 3).unwrap();
+    assert!(refused(work(&mut engine, city_id, 5, 5)).contains("center"));
+    assert!(refused(work(&mut engine, city_id, 7, 4)).contains("another city"));
+    work(&mut engine, city_id, 4, 3).unwrap();
+    leave(&mut engine, city_id, 4, 3).unwrap();
+    work(&mut engine, city_id, 5, 3).unwrap();
+    assert!(refused(leave(&mut engine, city_id, 4, 3)).contains("no citizen works"));
+
+    // Somebody else's city takes no orders
+    let tile = TileCoord { x: 5, y: 3 };
+    let theirs = Command::LeaveTile { city_id, tile };
+    let result = engine.submit_command(PlayerId(1), theirs);
+    assert!(!result.is_ok());
+    assert_eq!(citizen_tiles(&engine, city_id), [(5, 3)]);
+}
+
+/// As `citizen_tiles`, for a city that stands anywhere.
+fn citizen_tiles_of(engine: &Engine, city_id: crate::id::CityId) -> Vec<(u32, u32)> {
+    let world = engine.world.borrow();
+    let tiles = &world.cities.worked_tiles[world.cities.get(city_id).unwrap()];
+    tiles[1..].iter().map(|tile| (tile.x, tile.y)).collect()
+}
+
+#[test]
+fn test_city_cannot_work_the_land_of_another_civilization() {
+    let (mut engine, city_id) = grassland_city();
+    leave(&mut engine, city_id, 4, 3).unwrap();
+
+    // The best tile of all, but player 1's
+    lua(
+        &engine,
+        "Tile.set(6, 6, 'improvement', 2) Tile.set(6, 6, 'owner', 1)",
+    );
+    engine.settle_changes();
+    let reason = refused(work(&mut engine, city_id, 6, 6));
+    assert_eq!(reason, "the tile belongs to another civilization");
+    // The rules do not put a citizen there either
+    let arrange = Command::ArrangeCitizens { city_id };
+    order(&mut engine, arrange).unwrap();
+    assert_eq!(citizen_tiles(&engine, city_id), [(4, 3)]);
+
+    // And a tile that becomes theirs is given up
+    lua(&engine, "Tile.set(4, 3, 'owner', 1)");
+    engine.settle_changes();
+    assert_eq!(citizen_tiles(&engine, city_id), [(5, 3)]);
+
+    // What may be worked is the rules' to say
+    lua(
+        &engine,
+        r#"register_hook("on_can_work_tile", function(ctx)
+            ctx.blocked = false
+            return ctx
+        end, 900)"#,
+    );
+    leave(&mut engine, city_id, 5, 3).unwrap();
+    work(&mut engine, city_id, 6, 6).unwrap();
+    assert_eq!(citizen_tiles(&engine, city_id), [(6, 6)]);
+}

@@ -266,6 +266,7 @@ pub fn format_event(event: &Event) -> String {
         } => {
             format!("Production set to {item_name} (cost: {cost})")
         }
+        Event::CitizensArranged { city_id: _ } => "Citizens arranged".to_string(),
         Event::ProductionComplete {
             city_id: _,
             item_name,
@@ -526,6 +527,7 @@ mod tests {
             commerce_per_turn: Some(1),
             producing: Some("Warrior".to_string()),
             worked_tiles: None,
+            idle_citizens: None,
             production_cost: None,
             food_growth_threshold: None,
             buildings: None,
@@ -558,6 +560,7 @@ mod tests {
             commerce_per_turn: Some(0),
             producing: None,
             worked_tiles: None,
+            idle_citizens: None,
             production_cost: None,
             food_growth_threshold: None,
             buildings: None,

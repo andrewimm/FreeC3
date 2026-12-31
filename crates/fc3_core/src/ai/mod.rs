@@ -546,6 +546,10 @@ mod tests {
                 Command::SetResearch { .. } => available
                     .iter()
                     .any(|c| matches!(c, AvailableCommand::SetResearch { .. })),
+                // The AI leaves its citizens to the rules
+                Command::WorkTile { .. }
+                | Command::LeaveTile { .. }
+                | Command::ArrangeCitizens { .. } => false,
             };
             assert!(
                 is_valid,

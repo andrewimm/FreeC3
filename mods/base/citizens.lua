@@ -32,3 +32,14 @@ register_hook("on_assign_citizens", function(ctx)
     end
     return ctx
 end, 50)
+
+-- on_can_work_tile: whether a city may put a citizen on a tile of its radius.
+-- Context: city_id, player_id, x, y, owner (the player whose land the tile is, if
+--          anyone's), blocked, reason
+register_hook("on_can_work_tile", function(ctx)
+    if ctx.owner and ctx.owner ~= ctx.player_id then
+        ctx.blocked = true
+        ctx.reason = "the tile belongs to another civilization"
+    end
+    return ctx
+end, 50)

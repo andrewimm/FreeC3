@@ -72,8 +72,7 @@ pub struct World {
     /// Pending city IDs that need post-processing (reassign tiles, hooks).
     #[serde(skip, default)]
     pub pending_city_ids: Vec<CityId>,
-    /// Tiles whose terrain, vegetation, road, rivers or improvement the rules have
-    /// changed, and cities they have changed, since the engine last brought what it
+    /// Tiles of which the rules have changed anything, and cities they have changed, since the engine last brought what it
     /// derives from them up to date (`Engine::settle_changes`).
     #[serde(skip, default)]
     pub changed_tiles: Vec<TileCoord>,
@@ -166,6 +165,7 @@ impl World {
             commerce_per_turn: Some(self.cities.commerce_per_turn[idx]),
             producing: producing.map(|item| self.production_item_name(item)),
             worked_tiles: Some(self.cities.worked_tiles[idx].clone()),
+            idle_citizens: Some(self.cities.idle_citizens[idx]),
             production_cost: producing.map(|_| self.cities.production_cost[idx]),
             food_growth_threshold: Some(self.cities.growth_threshold[idx]),
             buildings: Some(self.cities.buildings[idx].clone()),
@@ -188,6 +188,7 @@ impl World {
             commerce_per_turn: None,
             producing: None,
             worked_tiles: None,
+            idle_citizens: None,
             production_cost: None,
             food_growth_threshold: None,
             buildings: None,
