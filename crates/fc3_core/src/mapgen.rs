@@ -86,7 +86,143 @@ pub fn generate_map(
         }
     }
 
+    settle_terrain_borders(&mut tiles);
+
     tiles
+}
+
+/// How a tile's ground takes part in the blend at its corners. Hills and mountains
+/// stand on grassland, and ice lies on the same ground as tundra.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Ground {
+    Grassland,
+    Plains,
+    Desert,
+    Cold,
+    Coast,
+    Ocean,
+}
+
+fn ground_of(terrain: Terrain) -> Ground {
+    match terrain {
+        Terrain::Grassland | Terrain::Hill | Terrain::Mountain => Ground::Grassland,
+        Terrain::Plains => Ground::Plains,
+        Terrain::Desert => Ground::Desert,
+        Terrain::Tundra | Terrain::Ice => Ground::Cold,
+        Terrain::Coast => Ground::Coast,
+        Terrain::Ocean => Ground::Ocean,
+    }
+}
+
+/// The tiles around every corner of the map, as indices into the tile store: each
+/// tile with its neighbors at +x, +y and +x+y. Corners on the edge of an axis that
+/// does not wrap have fewer than four tiles and are left out.
+fn corners(tiles: &TileStore) -> Vec<[usize; 4]> {
+    let next = |v: u32, size: u32, wrap: bool| -> Option<u32> {
+        if v + 1 < size {
+            Some(v + 1)
+        } else if wrap {
+            Some(0)
+        } else {
+            None
+        }
+    };
+    let mut corners = Vec::with_capacity(tiles.terrain.len());
+    for y in 0..tiles.height {
+        for x in 0..tiles.width {
+            let (Some(x1), Some(y1)) = (
+                next(x, tiles.width, tiles.wrap_x),
+                next(y, tiles.height, tiles.wrap_y),
+            ) else {
+                continue;
+            };
+            corners.push([
+                tiles.idx(x, y),
+                tiles.idx(x1, y),
+                tiles.idx(x, y1),
+                tiles.idx(x1, y1),
+            ]);
+        }
+    }
+    corners
+}
+
+/// Whether the four tiles around a corner are a combination that Civ3's terrain
+/// allows. The four blend into each other there, and the terrain set has a blend
+/// only for these:
+/// - ocean meets only water, so coast always lies between it and land;
+/// - tundra and ice meet only grassland and coast;
+/// - grassland, plains, desert and coast can meet three at a time, not all four.
+fn corner_is_valid(grounds: [Ground; 4]) -> bool {
+    let has = |ground: Ground| grounds.contains(&ground);
+    let all_water = grounds
+        .iter()
+        .all(|g| matches!(g, Ground::Coast | Ground::Ocean));
+    if has(Ground::Ocean) && !all_water {
+        return false;
+    }
+    if has(Ground::Cold) && (has(Ground::Plains) || has(Ground::Desert)) {
+        return false;
+    }
+    !(has(Ground::Grassland) && has(Ground::Plains) && has(Ground::Desert) && has(Ground::Coast))
+}
+
+/// Changes tiles until every corner of the map is a valid combination (see
+/// `corner_is_valid`): ocean beside land becomes coast, and plains and desert give
+/// way to grassland where they would meet terrain they cannot blend with.
+fn settle_terrain_borders(tiles: &mut TileStore) {
+    let corners = corners(tiles);
+    let grounds =
+        |tiles: &TileStore, corner: &[usize; 4]| corner.map(|i| ground_of(tiles.terrain[i]));
+
+    // No change below turns land into water or back, so one pass settles the coast
+    for corner in &corners {
+        let grounds = grounds(tiles, corner);
+        if grounds
+            .iter()
+            .all(|g| matches!(g, Ground::Coast | Ground::Ocean))
+        {
+            continue;
+        }
+        for &i in corner {
+            if tiles.terrain[i] == Terrain::Ocean {
+                tiles.terrain[i] = Terrain::Coast;
+            }
+        }
+    }
+
+    // Grassland blends with tundra and ice, so one pass settles those too
+    for corner in &corners {
+        if !grounds(tiles, corner).contains(&Ground::Cold) {
+            continue;
+        }
+        for &i in corner {
+            if matches!(tiles.terrain[i], Terrain::Plains | Terrain::Desert) {
+                tiles.terrain[i] = Terrain::Grassland;
+            }
+        }
+    }
+
+    // Turning plains into grassland can leave a neighboring corner with four
+    // terrains in turn, so repeat until nothing changes. Every change removes a
+    // plains tile, so this ends.
+    loop {
+        let mut changed = false;
+        for corner in &corners {
+            if corner_is_valid(grounds(tiles, corner)) {
+                continue;
+            }
+            for &i in corner {
+                if tiles.terrain[i] == Terrain::Plains {
+                    tiles.terrain[i] = Terrain::Grassland;
+                    changed = true;
+                }
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
 }
 
 /// Assigns terrain and vegetation based on elevation, moisture, vegetation noise, and latitude.
@@ -348,6 +484,127 @@ mod tests {
             tiles1.terrain, tiles2.terrain,
             "different seeds should make different maps"
         );
+    }
+
+    // ── Terrain border tests ────────────────────────────────────────
+
+    /// A flat 4×4 map of `fill` with the given tiles changed.
+    fn small_map(fill: Terrain, changes: &[((u32, u32), Terrain)]) -> TileStore {
+        let mut tiles = TileStore::new(4, 4, false, false, fill, 2);
+        for &((x, y), terrain) in changes {
+            let idx = tiles.idx(x, y);
+            tiles.terrain[idx] = terrain;
+        }
+        tiles
+    }
+
+    fn terrain_at(tiles: &TileStore, x: u32, y: u32) -> Terrain {
+        tiles.terrain[tiles.idx(x, y)]
+    }
+
+    fn invalid_corners(tiles: &TileStore) -> usize {
+        corners(tiles)
+            .iter()
+            .filter(|corner| !corner_is_valid(corner.map(|i| ground_of(tiles.terrain[i]))))
+            .count()
+    }
+
+    #[test]
+    fn test_ocean_touching_land_becomes_coast() {
+        let mut tiles = small_map(Terrain::Ocean, &[((0, 0), Terrain::Grassland)]);
+        settle_terrain_borders(&mut tiles);
+        // Edge and diagonal neighbors of the land tile
+        assert_eq!(terrain_at(&tiles, 1, 0), Terrain::Coast);
+        assert_eq!(terrain_at(&tiles, 0, 1), Terrain::Coast);
+        assert_eq!(terrain_at(&tiles, 1, 1), Terrain::Coast);
+        // Further out the ocean stays
+        assert_eq!(terrain_at(&tiles, 2, 0), Terrain::Ocean);
+        assert_eq!(terrain_at(&tiles, 2, 2), Terrain::Ocean);
+        assert_eq!(terrain_at(&tiles, 0, 0), Terrain::Grassland);
+    }
+
+    #[test]
+    fn test_plains_and_desert_touching_tundra_or_ice_become_grassland() {
+        let mut tiles = small_map(
+            Terrain::Plains,
+            &[
+                ((0, 0), Terrain::Tundra),
+                ((3, 3), Terrain::Ice),
+                ((2, 2), Terrain::Desert),
+                ((1, 3), Terrain::Desert),
+            ],
+        );
+        settle_terrain_borders(&mut tiles);
+        assert_eq!(terrain_at(&tiles, 1, 0), Terrain::Grassland);
+        assert_eq!(terrain_at(&tiles, 1, 1), Terrain::Grassland);
+        assert_eq!(terrain_at(&tiles, 2, 2), Terrain::Grassland);
+        assert_eq!(terrain_at(&tiles, 3, 2), Terrain::Grassland);
+        // Out of reach of both
+        assert_eq!(terrain_at(&tiles, 3, 0), Terrain::Plains);
+        assert_eq!(terrain_at(&tiles, 1, 3), Terrain::Desert);
+        assert_eq!(terrain_at(&tiles, 0, 0), Terrain::Tundra);
+        assert_eq!(terrain_at(&tiles, 3, 3), Terrain::Ice);
+    }
+
+    #[test]
+    fn test_corner_of_four_terrains_loses_its_plains() {
+        // A hill counts as grassland
+        let mut tiles = small_map(
+            Terrain::Desert,
+            &[
+                ((0, 0), Terrain::Hill),
+                ((1, 0), Terrain::Plains),
+                ((1, 1), Terrain::Coast),
+            ],
+        );
+        assert_eq!(invalid_corners(&tiles), 1);
+        settle_terrain_borders(&mut tiles);
+        assert_eq!(terrain_at(&tiles, 1, 0), Terrain::Grassland);
+        assert_eq!(terrain_at(&tiles, 0, 0), Terrain::Hill);
+        assert_eq!(terrain_at(&tiles, 0, 1), Terrain::Desert);
+        assert_eq!(invalid_corners(&tiles), 0);
+    }
+
+    #[test]
+    fn test_valid_terrain_is_left_alone() {
+        let mut tiles = small_map(
+            Terrain::Grassland,
+            &[
+                ((0, 0), Terrain::Tundra),
+                ((3, 0), Terrain::Desert),
+                ((3, 1), Terrain::Plains),
+                ((0, 3), Terrain::Coast),
+                ((3, 3), Terrain::Mountain),
+            ],
+        );
+        let before = tiles.terrain.clone();
+        settle_terrain_borders(&mut tiles);
+        assert_eq!(tiles.terrain, before);
+    }
+
+    #[test]
+    fn test_generated_maps_have_only_valid_corners() {
+        for seed in 0..25 {
+            for (wrap_x, wrap_y) in [(true, true), (true, false), (false, false)] {
+                let tiles = generate_map(60, 60, wrap_x, wrap_y, 2, seed);
+                assert_eq!(
+                    invalid_corners(&tiles),
+                    0,
+                    "seed {seed}, wrap_x {wrap_x}, wrap_y {wrap_y}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn test_corners_wrap_only_on_wrapping_axes() {
+        let flat = TileStore::new(4, 3, false, false, Terrain::Grassland, 2);
+        let tube = TileStore::new(4, 3, true, false, Terrain::Grassland, 2);
+        let torus = TileStore::new(4, 3, true, true, Terrain::Grassland, 2);
+        assert_eq!(corners(&flat).len(), 3 * 2);
+        assert_eq!(corners(&tube).len(), 4 * 2);
+        assert_eq!(corners(&torus).len(), 4 * 3);
+        assert!(corners(&tube).contains(&[3, 0, 7, 4]));
     }
 
     // ── Starting position tests ─────────────────────────────────────
