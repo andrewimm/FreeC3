@@ -388,6 +388,7 @@ mod tests {
                     vegetation: vegetations[idx],
                     improvement: None,
                     road_level: 0,
+                    river_edges: 0,
                     owner: None,
                     visibility: if y == 2 && x >= 3 {
                         Visibility::Revealed

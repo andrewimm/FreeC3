@@ -343,6 +343,8 @@ pub struct TileSnapshot {
     pub vegetation: Vegetation,
     pub improvement: Option<ImprovementId>,
     pub road_level: u8,
+    /// The edges of the tile that a river runs along: a bit for each (`Edge::bit`).
+    pub river_edges: u8,
     pub owner: Option<PlayerId>,
     pub visibility: Visibility,
 }

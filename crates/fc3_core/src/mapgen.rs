@@ -1,10 +1,21 @@
+use std::cmp::Reverse;
+use std::collections::BinaryHeap;
+
 use noise::{NoiseFn, Perlin};
+use rand::seq::SliceRandom;
 use rand::{Rng, SeedableRng};
 use rand_chacha::ChaCha8Rng;
 
 use crate::pathfinding::chebyshev_heuristic as chebyshev_distance;
-use crate::tile::{Terrain, TileStore, Vegetation};
+use crate::tile::{Edge, Terrain, TileStore, Vegetation};
 use crate::types::TileCoord;
+
+/// One river rises for every this many land tiles, as far as the land has room.
+const LAND_PER_RIVER: usize = 70;
+
+/// The fewest tile edges a river runs along before it reaches the sea or another
+/// river. Shorter ones are left out.
+const MIN_RIVER_LENGTH: usize = 3;
 
 /// Generates a map with noise-based terrain.
 ///
@@ -12,6 +23,8 @@ use crate::types::TileCoord;
 /// - Elevation (continent shapes + local variation)
 /// - Moisture (for biome variation)
 /// - Vegetation (forest/jungle placement)
+///
+/// Rivers then run down from the high ground to the sea (see `add_rivers`).
 pub fn generate_map(
     width: u32,
     height: u32,
@@ -41,6 +54,7 @@ pub fn generate_map(
 
     let w = width as f64;
     let h = height as f64;
+    let mut elevations = vec![0.0; tiles.terrain.len()];
 
     for y in 0..height {
         for x in 0..width {
@@ -75,6 +89,7 @@ pub fn generate_map(
             let (terrain, veg) = assign_terrain(elevation, moisture, vegetation, latitude);
             tiles.terrain[idx] = terrain;
             tiles.vegetation[idx] = veg;
+            elevations[idx] = elevation;
         }
     }
 
@@ -93,8 +108,162 @@ pub fn generate_map(
     }
 
     settle_terrain_borders(&mut tiles);
+    add_rivers(&mut tiles, &elevations, &mut layer_seeds);
 
     tiles
+}
+
+/// Whether a river can run along the edge of a tile of this terrain.
+fn takes_rivers(terrain: Terrain) -> bool {
+    !matches!(terrain, Terrain::Coast | Terrain::Ocean | Terrain::Ice)
+}
+
+/// The four tiles that meet at a corner of the map, as indices into the tile store.
+///
+/// Rivers run from corner to corner. Corners are numbered like tiles: corner (x, y)
+/// is the north corner of tile (x, y), where it meets the tiles at (x-1, y),
+/// (x, y-1) and (x-1, y-1). A corner on the rim of the map, with fewer than four
+/// tiles, gives None.
+fn corner_tiles(tiles: &TileStore, corner: usize) -> Option<[usize; 4]> {
+    let TileCoord { x, y } = tiles.coords(corner);
+    let at = |dx, dy| tiles.offset(x, y, dx, dy).map(|c| tiles.idx(c.x, c.y));
+    Some([corner, at(-1, 0)?, at(0, -1)?, at(-1, -1)?])
+}
+
+/// One step of a river: the corner it leads to, and the tile and edge it runs along.
+type Reach = (usize, TileCoord, Edge);
+
+/// The tile edges that lead away from a corner, each with the corner at its far end.
+///
+/// The north-east edge of tile (x, y) runs from corner (x, y) to corner (x+1, y),
+/// and its north-west edge to corner (x, y+1), so a corner has those two edges of
+/// its own tile and one each of the tiles they come from.
+fn corner_edges(tiles: &TileStore, corner: usize) -> impl Iterator<Item = Reach> + '_ {
+    let here = tiles.coords(corner);
+    let step = move |dx, dy| tiles.offset(here.x, here.y, dx, dy);
+    let own = [(Edge::NorthEast, step(1, 0)), (Edge::NorthWest, step(0, 1))]
+        .into_iter()
+        .filter_map(move |(edge, to)| Some((tiles.idx(to?.x, to?.y), here, edge)));
+    let others = [
+        (Edge::NorthEast, step(-1, 0)),
+        (Edge::NorthWest, step(0, -1)),
+    ]
+    .into_iter()
+    .filter_map(move |(edge, from)| Some((tiles.idx(from?.x, from?.y), from?, edge)));
+    own.chain(others)
+}
+
+/// Runs rivers down from the high ground to the sea, along the edges between tiles.
+///
+/// Water finds its way by flooding the land from the coast upwards: the lowest
+/// corner reached so far is taken next, and every corner next to it that is still
+/// dry drains into it. That gives every corner a way down that never has to climb
+/// out of a hollow. Rivers then rise at corners picked at random, in the hills and
+/// mountains before anywhere else, and follow that way down until they reach the
+/// sea or a river already there.
+///
+/// `elevation` has the height of each tile. A river keeps land on both of its banks
+/// and stays clear of the ice.
+fn add_rivers(tiles: &mut TileStore, elevation: &[f64], rng: &mut impl Rng) {
+    let count = tiles.terrain.len();
+    let around: Vec<Option<[usize; 4]>> = (0..count).map(|c| corner_tiles(tiles, c)).collect();
+    // A corner is as high as the tiles around it, in whole steps so that heights
+    // have an order
+    let height = |around: &[usize; 4]| -> i64 {
+        (around.iter().map(|&tile| elevation[tile]).sum::<f64>() * 1_000_000.0) as i64
+    };
+    let banks_take_rivers = |tiles: &TileStore, tile: TileCoord, edge: Edge| {
+        let (dx, dy) = edge.step();
+        tiles.offset(tile.x, tile.y, dx, dy).is_some_and(|across| {
+            takes_rivers(tiles.terrain[tiles.idx(tile.x, tile.y)])
+                && takes_rivers(tiles.terrain[tiles.idx(across.x, across.y)])
+        })
+    };
+
+    // The way down from each corner, and how many edges it is to the sea
+    let mut downstream: Vec<Option<Reach>> = vec![None; count];
+    let mut to_sea = vec![0usize; count];
+    let mut reached = vec![false; count];
+    let mut shore = BinaryHeap::new();
+    for (corner, around) in around.iter().enumerate() {
+        let Some(around) = around else { continue };
+        let by_water = around
+            .iter()
+            .any(|&tile| matches!(tiles.terrain[tile], Terrain::Coast | Terrain::Ocean));
+        if by_water {
+            reached[corner] = true;
+            shore.push(Reverse((height(around), corner)));
+        }
+    }
+    while let Some(Reverse((level, corner))) = shore.pop() {
+        for (uphill, tile, edge) in corner_edges(tiles, corner) {
+            let Some(around) = &around[uphill] else {
+                continue;
+            };
+            if reached[uphill] || !banks_take_rivers(tiles, tile, edge) {
+                continue;
+            }
+            reached[uphill] = true;
+            downstream[uphill] = Some((corner, tile, edge));
+            to_sea[uphill] = to_sea[corner] + 1;
+            shore.push(Reverse((level.max(height(around)), uphill)));
+        }
+    }
+
+    // Where rivers may rise: the high ground first
+    let (mut springs, mut lowland_springs): (Vec<usize>, Vec<usize>) = (0..count)
+        .filter(|&corner| to_sea[corner] >= MIN_RIVER_LENGTH)
+        .partition(|&corner| {
+            around[corner].is_some_and(|around| {
+                around
+                    .iter()
+                    .any(|&tile| matches!(tiles.terrain[tile], Terrain::Hill | Terrain::Mountain))
+            })
+        });
+    springs.shuffle(rng);
+    lowland_springs.shuffle(rng);
+    springs.extend(lowland_springs);
+
+    let land = tiles.terrain.iter().filter(|t| takes_rivers(**t)).count();
+    let mut wanted = land / LAND_PER_RIVER;
+    // The corners a river runs through
+    let mut wet = vec![false; count];
+    for spring in springs {
+        if wanted == 0 {
+            break;
+        }
+        if wet[spring] {
+            continue;
+        }
+        let mut course = Vec::new();
+        let mut corner = spring;
+        while let Some(reach) = downstream[corner] {
+            course.push(reach);
+            corner = reach.0;
+            if wet[corner] {
+                break;
+            }
+        }
+        if course.len() < MIN_RIVER_LENGTH {
+            continue;
+        }
+        // Rivers keep apart until they meet: no corner on the way is next to another
+        // river, but for the one that this river runs into
+        let end = corner;
+        let crowded = |corner: usize| {
+            corner_edges(tiles, corner).any(|(beside, _, _)| wet[beside] && beside != end)
+        };
+        let on_the_way = course.iter().map(|reach| reach.0).filter(|&c| c != end);
+        if std::iter::once(spring).chain(on_the_way).any(crowded) {
+            continue;
+        }
+        wet[spring] = true;
+        for (corner, tile, edge) in course {
+            wet[corner] = true;
+            tiles.set_river(tile.x, tile.y, edge, true);
+        }
+        wanted -= 1;
+    }
 }
 
 /// How a tile's ground takes part in the blend at its corners. Hills and mountains
@@ -403,6 +572,128 @@ mod tests {
         let tiles2 = generate_map(40, 25, true, false, 2, 42);
         assert_eq!(tiles1.terrain, tiles2.terrain);
         assert_eq!(tiles1.vegetation, tiles2.vegetation);
+        assert_eq!(tiles1.river_edges, tiles2.river_edges);
+    }
+
+    /// The river edges at every corner of a map, as (corner, corner at the far end).
+    fn river_reaches(tiles: &TileStore) -> Vec<(usize, usize)> {
+        (0..tiles.terrain.len())
+            .flat_map(|corner| {
+                corner_edges(tiles, corner)
+                    .filter(|(_, tile, edge)| tiles.has_river(tile.x, tile.y, *edge))
+                    .map(move |(to, _, _)| (corner, to))
+            })
+            .collect()
+    }
+
+    fn is_water(terrain: Terrain) -> bool {
+        matches!(terrain, Terrain::Coast | Terrain::Ocean)
+    }
+
+    #[test]
+    fn test_generated_maps_have_rivers() {
+        for seed in [1, 42, 56, 544] {
+            let tiles = generate_map(60, 60, true, true, 2, seed);
+            let edges = river_reaches(&tiles).len() / 2;
+            assert!(edges >= 20, "seed {seed} has {edges} river edges");
+        }
+    }
+
+    #[test]
+    fn test_rivers_have_land_on_both_banks_and_are_marked_on_both() {
+        for seed in [1, 42, 56] {
+            let tiles = generate_map(60, 60, true, false, 2, seed);
+            for idx in 0..tiles.terrain.len() {
+                let TileCoord { x, y } = tiles.coords(idx);
+                for edge in Edge::ALL {
+                    if !tiles.has_river(x, y, edge) {
+                        continue;
+                    }
+                    let (dx, dy) = edge.step();
+                    let across = tiles.offset(x, y, dx, dy).expect("a river on the rim");
+                    assert!(tiles.has_river(across.x, across.y, edge.opposite()));
+                    assert!(takes_rivers(tiles.terrain[idx]), "river beside {x},{y}");
+                    assert!(takes_rivers(tiles.terrain[tiles.idx(across.x, across.y)]));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn test_every_river_reaches_the_sea() {
+        for seed in [1, 42, 56] {
+            let tiles = generate_map(60, 60, true, true, 2, seed);
+            let reaches = river_reaches(&tiles);
+            // Walk up every river from the corners where one meets the water
+            let mut drained = vec![false; tiles.terrain.len()];
+            let mut open: Vec<usize> = reaches
+                .iter()
+                .map(|&(corner, _)| corner)
+                .filter(|&corner| {
+                    corner_tiles(&tiles, corner)
+                        .is_some_and(|around| around.iter().any(|&t| is_water(tiles.terrain[t])))
+                })
+                .collect();
+            while let Some(corner) = open.pop() {
+                if std::mem::replace(&mut drained[corner], true) {
+                    continue;
+                }
+                open.extend(reaches.iter().filter(|r| r.0 == corner).map(|r| r.1));
+            }
+            for (corner, _) in reaches {
+                assert!(
+                    drained[corner],
+                    "seed {seed}: a river is cut off from the sea"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn test_river_rises_in_the_hills_and_runs_to_the_coast() {
+        // An island of 9 by 9 tiles with one hill in the middle
+        let mut tiles = TileStore::new(13, 13, false, false, Terrain::Ocean, 2);
+        for y in 2..11 {
+            for x in 2..11 {
+                let idx = tiles.idx(x, y);
+                tiles.terrain[idx] = Terrain::Grassland;
+            }
+        }
+        let hill = tiles.idx(6, 6);
+        tiles.terrain[hill] = Terrain::Hill;
+        let flat = vec![0.0; tiles.terrain.len()];
+        add_rivers(&mut tiles, &flat, &mut ChaCha8Rng::seed_from_u64(7));
+
+        let reaches = river_reaches(&tiles);
+        let ends = |wanted: &dyn Fn(Terrain) -> bool| {
+            reaches
+                .iter()
+                .filter(|(corner, _)| reaches.iter().filter(|r| r.0 == *corner).count() == 1)
+                .filter(|(corner, _)| {
+                    let around = corner_tiles(&tiles, *corner).expect("a river on the rim");
+                    around.iter().any(|&tile| wanted(tiles.terrain[tile]))
+                })
+                .count()
+        };
+        // One river for an island this small: it has two ends
+        assert_eq!(ends(&|terrain| terrain == Terrain::Hill), 1);
+        assert_eq!(ends(&is_water), 1);
+        assert!(reaches.len() / 2 >= MIN_RIVER_LENGTH);
+    }
+
+    #[test]
+    fn test_no_river_without_high_enough_ground_to_run_from() {
+        // Every corner of a strip of land two tiles wide is at the water's edge
+        let mut tiles = TileStore::new(12, 12, false, false, Terrain::Ocean, 2);
+        for y in 0..12 {
+            for x in 5..7 {
+                let idx = tiles.idx(x, y);
+                tiles.terrain[idx] = Terrain::Hill;
+            }
+        }
+        let flat = vec![0.0; tiles.terrain.len()];
+        add_rivers(&mut tiles, &flat, &mut ChaCha8Rng::seed_from_u64(7));
+        assert!(river_reaches(&tiles).is_empty());
     }
 
     #[test]

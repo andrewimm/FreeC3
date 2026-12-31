@@ -103,6 +103,7 @@ impl World {
             vegetation: self.tiles.vegetation[idx],
             improvement: self.tiles.improvement[idx],
             road_level: self.tiles.road_level[idx],
+            river_edges: self.tiles.river_edges[idx],
             owner: self.tiles.owner[idx],
             visibility,
         }
