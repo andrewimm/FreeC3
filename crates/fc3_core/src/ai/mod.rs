@@ -8,6 +8,22 @@ use crate::protocol::{AvailableCommand, Command, PlayerView, TileSnapshot, UnitS
 use crate::tile::{Terrain, Vegetation, Visibility};
 use crate::types::TileCoord;
 
+/// The sizes of the map along the axes it wraps around, for measuring distances.
+#[derive(Clone, Copy)]
+struct Wrap {
+    width: Option<u32>,
+    height: Option<u32>,
+}
+
+impl Wrap {
+    fn of(view: &PlayerView) -> Self {
+        Wrap {
+            width: view.wrap_x.then_some(view.map_width),
+            height: view.wrap_y.then_some(view.map_height),
+        }
+    }
+}
+
 /// Trait for AI agents that can decide on commands.
 pub trait Agent {
     fn decide(&mut self, view: &PlayerView, available: &[AvailableCommand]) -> Command;
@@ -28,27 +44,20 @@ impl SimpleAgent {
         view.known_units.iter().find(|u| u.id == uid)
     }
 
-    /// Chebyshev distance between two positions, optionally accounting for x wrapping.
-    fn distance(a: TileCoord, b: TileCoord, wrap_width: Option<u32>) -> i32 {
-        let width = wrap_width.unwrap_or(0);
-        chebyshev_heuristic(a, b, width, wrap_width.is_some(), 0, false)
-    }
-
-    /// Get the wrap_width parameter from a view (Some(width) if wrapping, None otherwise).
-    fn wrap_width(view: &PlayerView) -> Option<u32> {
-        if view.wrap_x {
-            Some(view.map_width)
-        } else {
-            None
-        }
+    /// Chebyshev distance between two positions, around the map's edges where it wraps.
+    fn distance(a: TileCoord, b: TileCoord, wrap: Wrap) -> i32 {
+        chebyshev_heuristic(
+            a,
+            b,
+            wrap.width.unwrap_or(0),
+            wrap.width.is_some(),
+            wrap.height.unwrap_or(0),
+            wrap.height.is_some(),
+        )
     }
 
     /// Pick the destination closest to a target.
-    fn move_toward(
-        destinations: &[TileCoord],
-        target: TileCoord,
-        wrap: Option<u32>,
-    ) -> Option<TileCoord> {
+    fn move_toward(destinations: &[TileCoord], target: TileCoord, wrap: Wrap) -> Option<TileCoord> {
         destinations
             .iter()
             .min_by_key(|d| Self::distance(**d, target, wrap))
@@ -56,11 +65,7 @@ impl SimpleAgent {
     }
 
     /// Pick the best move destination away from a threat.
-    fn move_away(
-        destinations: &[TileCoord],
-        threat: TileCoord,
-        wrap: Option<u32>,
-    ) -> Option<TileCoord> {
+    fn move_away(destinations: &[TileCoord], threat: TileCoord, wrap: Wrap) -> Option<TileCoord> {
         destinations
             .iter()
             .max_by_key(|d| Self::distance(**d, threat, wrap))
@@ -76,12 +81,15 @@ impl SimpleAgent {
 
     /// Whether a land unit can stand on this terrain.
     fn is_passable_land(terrain: Terrain) -> bool {
-        !matches!(terrain, Terrain::Ocean | Terrain::Mountain | Terrain::Coast)
+        !matches!(
+            terrain,
+            Terrain::Ocean | Terrain::Coast | Terrain::Mountain | Terrain::Ice
+        )
     }
 
     /// Picks where a unit with nothing better to do should head.
     fn pick_exploration_goal(&mut self, view: &PlayerView, unit_pos: TileCoord) -> TileCoord {
-        let wrap = Self::wrap_width(view);
+        let wrap = Wrap::of(view);
         let passable = view
             .visible_tiles
             .iter()
@@ -111,7 +119,7 @@ impl SimpleAgent {
 
     /// Find the best city founding location for a settler.
     fn pick_city_site(view: &PlayerView, settler_pos: TileCoord) -> Option<TileCoord> {
-        let wrap = Self::wrap_width(view);
+        let wrap = Wrap::of(view);
         let width = view.map_width;
 
         // Food value of each tile by position, so that a site is scored from its
@@ -160,33 +168,28 @@ impl SimpleAgent {
             Terrain::Coast => 1,
             _ => 0,
         };
-        // Forest yields less food than the ground under it
-        let forest = i32::from(tile.vegetation == Vegetation::Forest);
-        terrain - forest
+        // Forest and jungle yield less food than the ground under them
+        let wooded = i32::from(tile.vegetation != Vegetation::None);
+        terrain - wooded
     }
 
     /// Rough food score for a potential city site: the food within 2 tiles of it.
-    fn estimate_food_score(
-        food: &[i32],
-        view: &PlayerView,
-        center: TileCoord,
-        wrap: Option<u32>,
-    ) -> i32 {
+    fn estimate_food_score(food: &[i32], view: &PlayerView, center: TileCoord, wrap: Wrap) -> i32 {
         let width = view.map_width;
-        let rows = center.y.saturating_sub(2)..view.map_height.min(center.y + 3);
-        // Which columns are in reach depends on x wrapping
-        let columns = (0..width).filter(|&x| {
-            let same_row = TileCoord { x, y: center.y };
-            Self::distance(center, same_row, wrap) <= 2
-        });
+        // Which columns and rows are in reach depends on how the map wraps
+        let in_reach = |pos: TileCoord| Self::distance(center, pos, wrap) <= 2;
+        let columns = (0..width).filter(|&x| in_reach(TileCoord { x, y: center.y }));
+        let rows: Vec<u32> = (0..view.map_height)
+            .filter(|&y| in_reach(TileCoord { x: center.x, y }))
+            .collect();
         columns
-            .flat_map(|x| rows.clone().map(move |y| food[(y * width + x) as usize]))
+            .flat_map(|x| rows.iter().map(move |y| food[(y * width + x) as usize]))
             .sum()
     }
 
     /// Check if there's a friendly city within a given distance of a position.
     fn has_nearby_city(view: &PlayerView, pos: TileCoord, max_dist: i32) -> bool {
-        let wrap = Self::wrap_width(view);
+        let wrap = Wrap::of(view);
         view.own_cities
             .iter()
             .any(|c| Self::distance(pos, c.position, wrap) <= max_dist)
@@ -336,7 +339,7 @@ impl SimpleAgent {
         unit: &UnitSnapshot,
         targets: &[UnitId],
     ) -> Option<TileCoord> {
-        let wrap = Self::wrap_width(view);
+        let wrap = Wrap::of(view);
         let destinations = available.iter().find_map(|cmd| match cmd {
             AvailableCommand::Move {
                 unit_id,
@@ -401,7 +404,7 @@ impl SimpleAgent {
         destinations: &[TileCoord],
     ) -> Option<TileCoord> {
         let goal = self.pick_exploration_goal(view, unit.position);
-        Self::move_toward(destinations, goal, Self::wrap_width(view))
+        Self::move_toward(destinations, goal, Wrap::of(view))
     }
 
     /// Head for the best city site, or explore if there is none.
@@ -411,7 +414,7 @@ impl SimpleAgent {
         unit: &UnitSnapshot,
         destinations: &[TileCoord],
     ) -> Option<TileCoord> {
-        let wrap = Self::wrap_width(view);
+        let wrap = Wrap::of(view);
         let toward_site = Self::pick_city_site(view, unit.position)
             .and_then(|site| Self::move_toward(destinations, site, wrap));
         // Exploring can draw from the RNG, so only do it if the unit can move at all
@@ -427,7 +430,7 @@ impl SimpleAgent {
         unit: &UnitSnapshot,
         destinations: &[TileCoord],
     ) -> Option<TileCoord> {
-        let wrap = Self::wrap_width(view);
+        let wrap = Wrap::of(view);
         let enemy = view
             .known_units
             .iter()
@@ -899,14 +902,33 @@ mod tests {
         let a = TileCoord { x: 1, y: 5 };
         let b = TileCoord { x: 9, y: 5 };
 
+        let wrap_x = |width| Wrap {
+            width,
+            height: None,
+        };
+
         // Without wrapping: distance is 8
-        assert_eq!(SimpleAgent::distance(a, b, None), 8);
+        assert_eq!(SimpleAgent::distance(a, b, wrap_x(None)), 8);
 
         // With wrapping on map width 10: distance is 2
-        assert_eq!(SimpleAgent::distance(a, b, Some(10)), 2);
+        assert_eq!(SimpleAgent::distance(a, b, wrap_x(Some(10))), 2);
 
         // With wrapping on map width 20: distance is still 8 (non-wrapped is shorter)
-        assert_eq!(SimpleAgent::distance(a, b, Some(20)), 8);
+        assert_eq!(SimpleAgent::distance(a, b, wrap_x(Some(20))), 8);
+
+        // The same along y: rows 1 and 9 of a map 10 high are 2 apart
+        let (top, bottom) = (TileCoord { x: 5, y: 1 }, TileCoord { x: 5, y: 9 });
+        let wrap_y = Wrap {
+            width: None,
+            height: Some(10),
+        };
+        assert_eq!(SimpleAgent::distance(top, bottom, wrap_y), 2);
+    }
+
+    #[test]
+    fn test_ai_does_not_count_ice_as_passable_land() {
+        assert!(!SimpleAgent::is_passable_land(Terrain::Ice));
+        assert!(SimpleAgent::is_passable_land(Terrain::Tundra));
     }
 
     #[test]
@@ -942,13 +964,10 @@ mod tests {
                 destination,
             } => {
                 assert_eq!(*unit_id, p0_unit);
-                let initial_dist = SimpleAgent::distance(
-                    TileCoord { x: 2, y: 5 },
-                    TileCoord { x: 7, y: 5 },
-                    Some(10),
-                );
-                let new_dist =
-                    SimpleAgent::distance(*destination, TileCoord { x: 7, y: 5 }, Some(10));
+                let wrap = Wrap::of(&view);
+                let enemy_pos = TileCoord { x: 7, y: 5 };
+                let initial_dist = SimpleAgent::distance(TileCoord { x: 2, y: 5 }, enemy_pos, wrap);
+                let new_dist = SimpleAgent::distance(*destination, enemy_pos, wrap);
                 assert!(
                     new_dist < initial_dist,
                     "AI should move closer to enemy: initial_dist={}, new_dist={}, dest={:?}",
