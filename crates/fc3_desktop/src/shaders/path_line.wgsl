@@ -31,9 +31,11 @@ const LINE_HALF_WIDTH: f32 = 0.018;
 
 fn tile_to_iso(pos: vec2<f32>) -> vec2<f32> {
     // Tile midpoint: logical (x+0.5, y+0.5) -> iso
+    // Tile coords are whole numbers; the +0.5 keeps GPU division rounding from
+    // putting a seam tile in the wrong band.
     var adj_y = pos.y;
     if (camera.wrap_y > 0.5) {
-        adj_y = pos.y - camera.map_height * floor((pos.x + pos.y) / camera.map_height);
+        adj_y = pos.y - camera.map_height * floor((pos.x + pos.y + 0.5) / camera.map_height);
     }
     let lx = pos.x + 0.5;
     let ly = adj_y + 0.5;

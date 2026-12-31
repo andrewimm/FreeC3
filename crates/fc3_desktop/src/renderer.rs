@@ -7,8 +7,8 @@ use winit::window::Window;
 use crate::camera::CameraUniform;
 use crate::city_atlas::CityAtlas;
 use crate::instances::{
-    CityInstance, PathLineInstance, SelectionCircleInstance, TileInstance, UIRectInstance,
-    UITexturedRectInstance, UnitInstance,
+    CityInstance, JunctionInstance, PathLineInstance, SelectionCircleInstance, TileInstance,
+    UIRectInstance, UITexturedRectInstance, UnitInstance,
 };
 use crate::terrain_atlas::TerrainAtlas;
 use crate::ui_atlas::UIAtlas;
@@ -48,7 +48,11 @@ pub struct Renderer {
     pub unit_atlas: UnitAtlasSet,
 
     // Pipelines
+    // Map surface, in draw order: base terrain (junction sprites), per-tile features,
+    // then fog of war (junction sprites again, multiply-blended).
+    pub terrain_pipeline: wgpu::RenderPipeline,
     pub tile_pipeline: wgpu::RenderPipeline,
+    pub fog_pipeline: wgpu::RenderPipeline,
     pub unit_pipeline: wgpu::RenderPipeline,
     pub city_pipeline: wgpu::RenderPipeline,
 
@@ -79,6 +83,8 @@ pub struct Renderer {
     pub ui_chrome_batches: Vec<(u32, u32, u32)>,
 
     // Instance buffers (rebuilt each frame)
+    pub junction_buffer: Option<wgpu::Buffer>,
+    pub junction_count: u32,
     pub tile_buffer: Option<wgpu::Buffer>,
     pub tile_count: u32,
     pub unit_buffer: Option<wgpu::Buffer>,
@@ -236,7 +242,13 @@ impl Renderer {
             None => UnitAtlasSet::fallback(&device, &queue),
         };
 
-        // Create pipelines — tile pipeline uses two bind group layouts (camera + atlas)
+        // Create pipelines — map surface pipelines use two bind group layouts (camera + atlas)
+        let (terrain_pipeline, fog_pipeline) = Self::create_junction_pipelines(
+            &device,
+            &camera_bind_group_layout,
+            &terrain_atlas.bind_group_layout,
+            surface_format,
+        );
         let tile_pipeline = Self::create_tile_pipeline(
             &device,
             &camera_bind_group_layout,
@@ -415,7 +427,9 @@ impl Renderer {
             terrain_atlas,
             city_atlas,
             unit_atlas,
+            terrain_pipeline,
             tile_pipeline,
+            fog_pipeline,
             unit_pipeline,
             city_pipeline,
             path_line_pipeline,
@@ -431,6 +445,8 @@ impl Renderer {
             ui_chrome_buffer: None,
             ui_chrome_count: 0,
             ui_chrome_batches: Vec::new(),
+            junction_buffer: None,
+            junction_count: 0,
             tile_buffer: None,
             tile_count: 0,
             unit_buffer: None,
@@ -496,7 +512,7 @@ impl Renderer {
                 entry_point: Some("fs_main"),
                 targets: &[Some(wgpu::ColorTargetState {
                     format,
-                    blend: None,
+                    blend: Some(wgpu::BlendState::ALPHA_BLENDING),
                     write_mask: wgpu::ColorWrites::ALL,
                 })],
                 compilation_options: Default::default(),
@@ -510,6 +526,76 @@ impl Renderer {
             multiview_mask: None,
             cache: None,
         })
+    }
+
+    /// Create the two junction-sprite pipelines, which share a vertex stage and
+    /// instance buffer: opaque base terrain, and multiply-blended fog of war.
+    fn create_junction_pipelines(
+        device: &wgpu::Device,
+        camera_layout: &wgpu::BindGroupLayout,
+        atlas_layout: &wgpu::BindGroupLayout,
+        format: wgpu::TextureFormat,
+    ) -> (wgpu::RenderPipeline, wgpu::RenderPipeline) {
+        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("terrain"),
+            source: wgpu::ShaderSource::Wgsl(include_str!("shaders/terrain.wgsl").into()),
+        });
+
+        let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("terrain"),
+            bind_group_layouts: &[camera_layout, atlas_layout],
+            ..Default::default()
+        });
+
+        let create = |label: &str, entry_point: &str, blend: Option<wgpu::BlendState>| {
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some(label),
+                layout: Some(&layout),
+                vertex: wgpu::VertexState {
+                    module: &shader,
+                    entry_point: Some("vs_main"),
+                    buffers: &[JunctionInstance::desc()],
+                    compilation_options: Default::default(),
+                },
+                fragment: Some(wgpu::FragmentState {
+                    module: &shader,
+                    entry_point: Some(entry_point),
+                    targets: &[Some(wgpu::ColorTargetState {
+                        format,
+                        blend,
+                        write_mask: wgpu::ColorWrites::ALL,
+                    })],
+                    compilation_options: Default::default(),
+                }),
+                primitive: wgpu::PrimitiveState {
+                    topology: wgpu::PrimitiveTopology::TriangleList,
+                    ..Default::default()
+                },
+                depth_stencil: None,
+                multisample: wgpu::MultisampleState::default(),
+                multiview_mask: None,
+                cache: None,
+            })
+        };
+
+        // Fog multiplies what is already drawn: result = fog.rgb * dst.rgb
+        let multiply = wgpu::BlendState {
+            color: wgpu::BlendComponent {
+                src_factor: wgpu::BlendFactor::Dst,
+                dst_factor: wgpu::BlendFactor::Zero,
+                operation: wgpu::BlendOperation::Add,
+            },
+            alpha: wgpu::BlendComponent {
+                src_factor: wgpu::BlendFactor::Zero,
+                dst_factor: wgpu::BlendFactor::One,
+                operation: wgpu::BlendOperation::Add,
+            },
+        };
+
+        (
+            create("terrain", "fs_terrain", None),
+            create("fog", "fs_fog", Some(multiply)),
+        )
     }
 
     /// Create a pipeline with camera (group 0) and texture atlas (group 1), with alpha blending.
@@ -662,6 +748,21 @@ impl Renderer {
     pub fn update_camera(&self, uniform: &CameraUniform) {
         self.queue
             .write_buffer(&self.camera_buffer, 0, bytemuck::cast_slice(&[*uniform]));
+    }
+
+    pub fn upload_junctions(&mut self, instances: &[JunctionInstance]) {
+        self.junction_count = instances.len() as u32;
+        if instances.is_empty() {
+            self.junction_buffer = None;
+            return;
+        }
+        self.junction_buffer = Some(self.device.create_buffer_init(
+            &wgpu::util::BufferInitDescriptor {
+                label: Some("junction_instances"),
+                contents: bytemuck::cast_slice(instances),
+                usage: wgpu::BufferUsages::VERTEX,
+            },
+        ));
     }
 
     pub fn upload_tiles(&mut self, instances: &[TileInstance]) {
@@ -1032,13 +1133,31 @@ impl Renderer {
                 multiview_mask: None,
             });
 
-            // Pass 1: Tiles
+            // Pass 1a: Base terrain (junction sprites)
+            if let Some(ref buf) = self.junction_buffer {
+                render_pass.set_pipeline(&self.terrain_pipeline);
+                render_pass.set_bind_group(0, &self.camera_bind_group, &[]);
+                render_pass.set_bind_group(1, &self.terrain_atlas.bind_group, &[]);
+                render_pass.set_vertex_buffer(0, buf.slice(..));
+                render_pass.draw(0..6, 0..self.junction_count);
+            }
+
+            // Pass 1b: Per-tile features (hills, vegetation, grid, borders)
             if let Some(ref buf) = self.tile_buffer {
                 render_pass.set_pipeline(&self.tile_pipeline);
                 render_pass.set_bind_group(0, &self.camera_bind_group, &[]);
                 render_pass.set_bind_group(1, &self.terrain_atlas.bind_group, &[]);
                 render_pass.set_vertex_buffer(0, buf.slice(..));
                 render_pass.draw(0..6, 0..self.tile_count);
+            }
+
+            // Pass 1c: Fog of war over the map surface (same junction instances)
+            if let Some(ref buf) = self.junction_buffer {
+                render_pass.set_pipeline(&self.fog_pipeline);
+                render_pass.set_bind_group(0, &self.camera_bind_group, &[]);
+                render_pass.set_bind_group(1, &self.terrain_atlas.bind_group, &[]);
+                render_pass.set_vertex_buffer(0, buf.slice(..));
+                render_pass.draw(0..6, 0..self.junction_count);
             }
 
             // Pass 2: Cities

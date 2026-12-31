@@ -1,3 +1,36 @@
+/// GPU instance data for junction sprites (base terrain + fog of war). Must match
+/// terrain.wgsl JunctionInstance.
+///
+/// A junction sprite's four corners are the centers of four tiles, so `position` is
+/// the N-corner tile's coordinate plus (0.5, 0.5).
+#[repr(C)]
+#[derive(Debug, Copy, Clone, bytemuck::Pod, bytemuck::Zeroable)]
+pub struct JunctionInstance {
+    pub position: [f32; 2],
+    pub wrap_band: f32, // seam copy: +1 = at the band's top edge, -1 = at its bottom edge
+    pub color: [f32; 3], // flat fallback where the terrain sprite has no texel
+    pub terrain_rect: [f32; 4], // [u, v, w, h] in atlas UV space; [0,0,0,0] = color-only
+    pub fog_rect: [f32; 4], // fog of war sprite; [0,0,0,0] = no fog
+}
+
+impl JunctionInstance {
+    pub const ATTRIBS: [wgpu::VertexAttribute; 5] = wgpu::vertex_attr_array![
+        0 => Float32x2,  // position
+        1 => Float32,    // wrap_band
+        2 => Float32x3,  // color
+        3 => Float32x4,  // terrain_rect
+        4 => Float32x4,  // fog_rect
+    ];
+
+    pub fn desc() -> wgpu::VertexBufferLayout<'static> {
+        wgpu::VertexBufferLayout {
+            array_stride: std::mem::size_of::<JunctionInstance>() as wgpu::BufferAddress,
+            step_mode: wgpu::VertexStepMode::Instance,
+            attributes: &Self::ATTRIBS,
+        }
+    }
+}
+
 /// GPU instance data for tile rendering. Must match tile.wgsl TileInstance.
 #[repr(C)]
 #[derive(Debug, Copy, Clone, bytemuck::Pod, bytemuck::Zeroable)]
@@ -6,22 +39,20 @@ pub struct TileInstance {
     pub color: [f32; 3],
     pub border_color: [f32; 3],
     pub border_mask: f32,
-    pub atlas_rect: [f32; 4], // [u, v, w, h] in atlas UV space; [0,0,0,0] = color-only
-    pub overlay_rect: [f32; 4], // second atlas layer blended on top; [0,0,0,0] = none
-    pub veg_rect: [f32; 4],   // vegetation overlay (forest/jungle); [0,0,0,0] = none
-    pub fog_rect: [f32; 4],   // fog of war overlay; [0,0,0,0] = none
+    pub base_alpha: f32, // 1.0 = fill the diamond with `color`; 0.0 = features only
+    pub overlay_rect: [f32; 4], // hill overlay [u, v, w, h] in atlas UV space; [0,0,0,0] = none
+    pub veg_rect: [f32; 4], // vegetation overlay (forest/jungle); [0,0,0,0] = none
 }
 
 impl TileInstance {
-    pub const ATTRIBS: [wgpu::VertexAttribute; 8] = wgpu::vertex_attr_array![
+    pub const ATTRIBS: [wgpu::VertexAttribute; 7] = wgpu::vertex_attr_array![
         0 => Float32x2,  // position
         1 => Float32x3,  // color
         2 => Float32x3,  // border_color
         3 => Float32,    // border_mask
-        4 => Float32x4,  // atlas_rect
+        4 => Float32,    // base_alpha
         5 => Float32x4,  // overlay_rect
         6 => Float32x4,  // veg_rect
-        7 => Float32x4,  // fog_rect
     ];
 
     pub fn desc() -> wgpu::VertexBufferLayout<'static> {

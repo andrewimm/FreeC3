@@ -49,9 +49,11 @@ fn vs_main(
     @builtin(vertex_index) vertex_index: u32,
     instance: SelectionCircleInstance,
 ) -> VertexOutput {
+    // Tile coords are whole numbers; the +0.5 keeps GPU division rounding from
+    // putting a seam tile in the wrong band.
     var adj_y = instance.position.y;
     if (camera.wrap_y > 0.5) {
-        adj_y = instance.position.y - camera.map_height * floor((instance.position.x + instance.position.y) / camera.map_height);
+        adj_y = instance.position.y - camera.map_height * floor((instance.position.x + instance.position.y + 0.5) / camera.map_height);
     }
 
     // Iso center of tile: logical_to_iso(col + 0.5, row + 0.5)

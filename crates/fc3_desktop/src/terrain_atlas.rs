@@ -397,6 +397,12 @@ impl TerrainAtlas {
         }
     }
 
+    /// Whether any terrain sheets were loaded. Without them the map falls back to
+    /// flat-colored tiles.
+    pub fn has_terrain(&self) -> bool {
+        !self.files.is_empty()
+    }
+
     /// Returns atlas UV rect for a junction between 4 tiles.
     ///
     /// `terrains` = [N, W, E, S] where each is the terrain of one of the 4
@@ -508,9 +514,10 @@ impl TerrainAtlas {
         ]
     }
 
-    /// Returns atlas UV rect for a fog-of-war overlay tile.
+    /// Returns atlas UV rect for a fog-of-war junction sprite.
     ///
-    /// `vis` = [N, W, E, S] where 0=Unseen, 1=Revealed, 2=Visible.
+    /// `vis` = [N, W, E, S]: the visibility of the tile at each corner of the
+    /// sprite, where 0=Unseen (black), 1=Revealed (gray), 2=Visible (clear).
     /// Index formula: `n + w*3 + e*9 + s*27` (same 3^4 encoding as terrain).
     /// The FogOfWar.pcx is a 9×9 grid of 81 transition tiles.
     pub fn get_fog_rect(&self, vis: [u32; 4]) -> [f32; 4] {

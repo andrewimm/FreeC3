@@ -1,6 +1,8 @@
-// Tile instanced rendering shader — isometric diamond tiles
-// Renders terrain tiles with fog of war overlay, ownership tint, and grid lines
-// Supports optional texture atlas sampling via atlas_rect, overlay_rect, and fog_rect
+// Tile instanced rendering shader — isometric diamond tiles on the game grid.
+// Renders per-tile features (hills, vegetation, grid lines, territory borders) with
+// alpha blending over the base terrain, which terrain.wgsl draws from junction
+// sprites. With base_alpha = 1 the tile is a flat-colored diamond instead (minimap,
+// city view, and the no-assets fallback).
 
 struct CameraUniform {
     center: vec2<f32>,
@@ -23,10 +25,9 @@ struct TileInstance {
     @location(1) color: vec3<f32>,
     @location(2) border_color: vec3<f32>,
     @location(3) border_mask: f32,     // 4-bit bitmask: N=1, E=2, S=4, W=8
-    @location(4) atlas_rect: vec4<f32>, // [u, v, w, h] in atlas UV space; all-zero = color-only
-    @location(5) overlay_rect: vec4<f32>, // second atlas layer; all-zero = none
+    @location(4) base_alpha: f32,      // 1.0 = fill the diamond with color; 0.0 = features only
+    @location(5) overlay_rect: vec4<f32>, // hill overlay [u, v, w, h] in atlas UV space; all-zero = none
     @location(6) veg_rect: vec4<f32>,  // vegetation overlay (forest/jungle); all-zero = none
-    @location(7) fog_rect: vec4<f32>,  // fog of war overlay; all-zero = none
 };
 
 struct VertexOutput {
@@ -35,10 +36,9 @@ struct VertexOutput {
     @location(1) local_uv: vec2<f32>,
     @location(2) border_color: vec3<f32>,
     @location(3) border_mask: f32,
-    @location(4) atlas_rect: vec4<f32>,
+    @location(4) base_alpha: f32,
     @location(5) overlay_rect: vec4<f32>,
     @location(6) veg_rect: vec4<f32>,
-    @location(7) fog_rect: vec4<f32>,
 };
 
 // Diamond vertices relative to iso center (width=2, height=1 in iso space)
@@ -66,10 +66,11 @@ fn vs_main(
     @builtin(vertex_index) vertex_index: u32,
     instance: TileInstance,
 ) -> VertexOutput {
-    // Apply y-axis wrapping adjustment if active
+    // Apply y-axis wrapping adjustment if active. Tile coords are whole numbers; the
+    // +0.5 keeps GPU division rounding from putting a seam tile in the wrong band.
     var adj_y = instance.position.y;
     if (camera.wrap_y > 0.5) {
-        adj_y = instance.position.y - camera.map_height * floor((instance.position.x + instance.position.y) / camera.map_height);
+        adj_y = instance.position.y - camera.map_height * floor((instance.position.x + instance.position.y + 0.5) / camera.map_height);
     }
 
     // Iso center of tile: logical_to_iso(col + 0.5, row + 0.5)
@@ -90,44 +91,31 @@ fn vs_main(
     out.local_uv = DIAMOND_UVS[vertex_index];
     out.border_color = instance.border_color;
     out.border_mask = instance.border_mask;
-    out.atlas_rect = instance.atlas_rect;
+    out.base_alpha = instance.base_alpha;
     out.overlay_rect = instance.overlay_rect;
     out.veg_rect = instance.veg_rect;
-    out.fog_rect = instance.fog_rect;
     return out;
 }
 
 @fragment
 fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
-    // Determine base color: sample texture if atlas_rect is set, otherwise use instance color
-    var color: vec3<f32>;
-    if in.atlas_rect.z > 0.0 {
-        let atlas_uv = in.atlas_rect.xy + in.local_uv * in.atlas_rect.zw;
-        let texel = textureSample(terrain_texture, terrain_sampler, atlas_uv);
-        if texel.a > 0.5 {
-            color = texel.rgb;
-        } else {
-            color = in.color;
-        }
-    } else {
-        color = in.color;
-    }
+    var color = vec4<f32>(in.color, in.base_alpha);
 
-    // Overlay layer (e.g. hills): blend on top if present
+    // Hill overlay
     if in.overlay_rect.z > 0.0 {
         let overlay_uv = in.overlay_rect.xy + in.local_uv * in.overlay_rect.zw;
-        let overlay = textureSample(terrain_texture, terrain_sampler, overlay_uv);
+        let overlay = textureSampleLevel(terrain_texture, terrain_sampler, overlay_uv, 0.0);
         if overlay.a > 0.5 {
-            color = overlay.rgb;
+            color = vec4<f32>(overlay.rgb, 1.0);
         }
     }
 
-    // Vegetation overlay (forest/jungle): blend on top of terrain+hills
+    // Vegetation overlay (forest/jungle): on top of terrain+hills
     if in.veg_rect.z > 0.0 {
         let veg_uv = in.veg_rect.xy + in.local_uv * in.veg_rect.zw;
-        let veg = textureSample(terrain_texture, terrain_sampler, veg_uv);
+        let veg = textureSampleLevel(terrain_texture, terrain_sampler, veg_uv, 0.0);
         if veg.a > 0.5 {
-            color = veg.rgb;
+            color = vec4<f32>(veg.rgb, 1.0);
         }
     }
 
@@ -141,32 +129,29 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     let near_br = 1.5 - d_sum;       // bottom-right edge (E)
     let near_bl = d_diff + 0.5;      // bottom-left edge (S)
 
-    // Grid lines along diamond edges
+    // Grid lines along diamond edges: darken whatever is underneath by half
     let edge_width = 0.04;
+    let grid_color = vec3<f32>(0.15, 0.15, 0.15);
     let dist_to_edge = min(min(near_tl, near_tr), min(near_br, near_bl));
     if dist_to_edge < edge_width {
-        color = mix(color, vec3<f32>(0.15, 0.15, 0.15), 0.5);
+        if color.a > 0.5 {
+            color = vec4<f32>(mix(color.rgb, grid_color, 0.5), 1.0);
+        } else {
+            color = vec4<f32>(grid_color, 0.5);
+        }
     }
 
     // Territory borders on specific diamond edges
     let border_width = 0.08;
     let mask = u32(in.border_mask);
-    if (mask & 1u) != 0u && near_tr < border_width { color = in.border_color; }  // N
-    if (mask & 2u) != 0u && near_br < border_width { color = in.border_color; }  // E
-    if (mask & 4u) != 0u && near_bl < border_width { color = in.border_color; }  // S
-    if (mask & 8u) != 0u && near_tl < border_width { color = in.border_color; }  // W
-
-    // Fog of war (applied last so it darkens everything including grid/borders).
-    // Multiply filter: black (0,0,0) fully hides, white (1,1,1) no change, gray dims.
-    // Fog tiles are cell-centered, so offset UV by half a tile to align the fog
-    // sprite center with the grid cell (at the diamond's top vertex).
-    if in.fog_rect.z > 0.0 {
-        let fog_uv = in.fog_rect.xy + in.local_uv * in.fog_rect.zw;
-        let fog = textureSample(terrain_texture, terrain_sampler, fog_uv);
-        if fog.a > 0.5 {
-            color = color * fog.rgb;
-        }
+    var on_border = false;
+    if (mask & 1u) != 0u && near_tr < border_width { on_border = true; }  // N
+    if (mask & 2u) != 0u && near_br < border_width { on_border = true; }  // E
+    if (mask & 4u) != 0u && near_bl < border_width { on_border = true; }  // S
+    if (mask & 8u) != 0u && near_tl < border_width { on_border = true; }  // W
+    if on_border {
+        color = vec4<f32>(in.border_color, 1.0);
     }
 
-    return vec4<f32>(color, 1.0);
+    return color;
 }
