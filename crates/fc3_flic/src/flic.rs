@@ -86,8 +86,28 @@ impl<'a> Reader<'a> {
     }
 }
 
-/// Read a FLIC animation from a byte buffer
+/// What the indices of a picture stand for.
+#[derive(Clone, Copy, PartialEq)]
+enum Colors {
+    /// A sprite to draw over the map: the last indices are haze, shadow and nothing
+    Sprite,
+    /// Every index is the color the palette gives it
+    Opaque,
+}
+
+/// Read a FLIC animation from a byte buffer, as a sprite: some palette indices stand
+/// for haze, for shadow or for nothing at all.
 pub fn read_flic(data: &[u8]) -> Result<FlicAnimation, FlicError> {
+    decode(data, Colors::Sprite)
+}
+
+/// Read a FLIC animation that fills its whole frame, such as the portrait of a leader:
+/// every palette index is a color of its own.
+pub fn read_flic_opaque(data: &[u8]) -> Result<FlicAnimation, FlicError> {
+    decode(data, Colors::Opaque)
+}
+
+fn decode(data: &[u8], colors: Colors) -> Result<FlicAnimation, FlicError> {
     let mut file = Reader { data };
     let mut header = Reader {
         data: file
@@ -143,7 +163,10 @@ pub fn read_flic(data: &[u8]) -> Result<FlicAnimation, FlicError> {
         for _ in 0..chunk_count {
             apply_chunk(&mut frame, usize::from(width), &mut palette, &mut picture)?;
         }
-        write_rgba(&picture, &sprite_colors(&palette), rgba_frame);
+        match colors {
+            Colors::Sprite => write_rgba(&picture, &sprite_colors(&palette), rgba_frame),
+            Colors::Opaque => write_rgba(&picture, &palette, rgba_frame),
+        }
     }
 
     Ok(animation)
@@ -579,6 +602,10 @@ mod tests {
         let clear = [0; 4];
         let first = [ONE, ONE, ONE, ONE, clear, clear, clear, clear];
         assert_eq!(pixels(&animation), [first, first].concat());
+
+        // Read as a picture that fills its frame, the last index is a color too
+        let opaque = read_flic_opaque(&data).unwrap();
+        assert_eq!(pixels(&opaque)[4..8], [UNSET; 4]);
     }
 
     #[test]
@@ -663,6 +690,7 @@ mod tests {
                 let mut damaged = whole.clone();
                 damaged[at] = value;
                 let _ = read_flic(&damaged);
+                let _ = read_flic_opaque(&damaged);
             }
         }
     }
