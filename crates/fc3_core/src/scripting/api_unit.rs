@@ -18,7 +18,7 @@ pub fn lua_to_unit_id(val: i64) -> UnitId {
     }
 }
 
-/// Register the `Unit` Lua global table with `get` and `set` functions.
+/// Register the `Unit` Lua global table with `get`, `set` and `consume` functions.
 pub fn register(lua: &Lua) -> LuaResult<()> {
     let unit_table = lua.create_table()?;
 

@@ -17,7 +17,7 @@ pub fn lua_to_city_id(val: i64) -> CityId {
     }
 }
 
-/// Register the `City` Lua global table with `get`, `set`, and `cities_for_player` functions.
+/// Register the `City` Lua global table and its functions.
 pub fn register(lua: &Lua) -> LuaResult<()> {
     let city_table = lua.create_table()?;
 

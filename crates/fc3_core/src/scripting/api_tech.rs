@@ -3,7 +3,7 @@ use mlua::{Lua, Result as LuaResult, Table, Value};
 use crate::scripting::api_engine::shared_world;
 use crate::tech::TechDef;
 
-/// Register the `Tech` Lua global table with `define` and `get` functions.
+/// Register the `Tech` Lua global table with `define`, `get` and `has_researched` functions.
 pub fn register(lua: &Lua) -> LuaResult<()> {
     let tech_table = lua.create_table()?;
 
