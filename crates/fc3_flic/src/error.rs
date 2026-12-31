@@ -3,9 +3,7 @@ pub enum FlicError {
     InvalidHeader,
     InvalidDimensions,
     UnsupportedType,
-    UnsupportedFormat,
     CorruptedChunk,
-    UnexpectedEndOfFile,
 }
 
 impl core::fmt::Display for FlicError {
@@ -14,9 +12,7 @@ impl core::fmt::Display for FlicError {
             FlicError::InvalidHeader => write!(f, "Invalid FLIC header"),
             FlicError::InvalidDimensions => write!(f, "Invalid FLIC dimensions"),
             FlicError::UnsupportedType => write!(f, "Unsupported FLIC type"),
-            FlicError::UnsupportedFormat => write!(f, "Unsupported FLIC format"),
             FlicError::CorruptedChunk => write!(f, "Corrupted FLIC chunk"),
-            FlicError::UnexpectedEndOfFile => write!(f, "Unexpected end of file"),
         }
     }
 }
