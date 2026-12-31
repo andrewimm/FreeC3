@@ -160,7 +160,7 @@ impl World {
             producing: producing.map(|item| self.production_item_name(item)),
             worked_tiles: Some(self.cities.worked_tiles[idx].clone()),
             production_cost: producing.map(|_| self.cities.production_cost[idx]),
-            food_growth_threshold: Some(10 + 2 * self.cities.population[idx]),
+            food_growth_threshold: Some(self.cities.growth_threshold[idx]),
             buildings: Some(self.cities.buildings[idx].clone()),
             ..self.foreign_city_snapshot(id, idx)
         }

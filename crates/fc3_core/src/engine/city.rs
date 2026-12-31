@@ -197,11 +197,25 @@ impl Engine {
                 .unwrap_or(total_commerce as i64) as i32;
         }
 
+        // What the city needs to grow is kept with its yields: both are for the
+        // owner's view of the city, and both change with its population
+        let ask = || -> mlua::Result<i32> {
+            let ctx = self.scripts.lua.create_table()?;
+            ctx.set("city_id", city_id_to_lua(city_id))?;
+            ctx.set("population", city_pop)?;
+            ctx.set("threshold", 0)?;
+            self.scripts
+                .fire_hook("on_calculate_growth_threshold", ctx)?
+                .get("threshold")
+        };
+        let growth_threshold = ask().unwrap_or(0);
+
         // Update cached yields
         {
             // The yield hooks ran in between and may have removed the city
             let mut world = self.world.borrow_mut();
             if let Some(city_idx) = world.cities.get(city_id) {
+                world.cities.growth_threshold[city_idx] = growth_threshold;
                 world.cities.food_per_turn[city_idx] = total_food;
                 world.cities.shields_per_turn[city_idx] = total_shields;
                 world.cities.commerce_per_turn[city_idx] = total_commerce;

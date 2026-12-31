@@ -36,6 +36,8 @@ pub struct CityStore {
     // Food
     pub food_stockpile: Vec<i32>,
     pub food_per_turn: Vec<i32>,
+    /// Food the city needs in store to grow, as the rules last gave it
+    pub growth_threshold: Vec<i32>,
 
     // Production
     pub shield_stockpile: Vec<i32>,
@@ -72,6 +74,7 @@ impl CityStore {
             population: Vec::new(),
             food_stockpile: Vec::new(),
             food_per_turn: Vec::new(),
+            growth_threshold: Vec::new(),
             shield_stockpile: Vec::new(),
             shields_per_turn: Vec::new(),
             commerce_per_turn: Vec::new(),
@@ -99,6 +102,7 @@ impl CityStore {
             self.population[i] = 1;
             self.food_stockpile[i] = 0;
             self.food_per_turn[i] = 0;
+            self.growth_threshold[i] = 0;
             self.shield_stockpile[i] = 0;
             self.shields_per_turn[i] = 0;
             self.commerce_per_turn[i] = 0;
@@ -117,6 +121,7 @@ impl CityStore {
             self.population.push(1);
             self.food_stockpile.push(0);
             self.food_per_turn.push(0);
+            self.growth_threshold.push(0);
             self.shield_stockpile.push(0);
             self.shields_per_turn.push(0);
             self.commerce_per_turn.push(0);

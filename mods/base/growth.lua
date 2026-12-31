@@ -9,6 +9,13 @@ function food_needed_for_growth(population)
     return 10 + 2 * population
 end
 
+-- on_calculate_growth_threshold: what a city's owner is shown as the food it
+-- needs to grow
+register_hook("on_calculate_growth_threshold", function(ctx)
+    ctx.threshold = food_needed_for_growth(ctx.population)
+    return ctx
+end)
+
 -- on_city_process_food: handles food accumulation, growth, and starvation
 register_hook("on_city_process_food", function(ctx)
     local net_food = ctx.food_per_turn - (ctx.population * FOOD_PER_POP)

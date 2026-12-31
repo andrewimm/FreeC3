@@ -1668,6 +1668,34 @@ fn test_city_capture_reduces_population() {
     }
 }
 
+#[test]
+fn test_growth_threshold_in_view_comes_from_the_rules() {
+    let mut engine = wrapping_grassland_engine();
+    let city_id = found_city(&mut engine, PlayerId(0), TileCoord { x: 5, y: 5 }, "");
+    let threshold = |engine: &Engine| {
+        let view = engine.player_view(PlayerId(0));
+        let city = view.own_cities.iter().find(|city| city.id == city_id);
+        city.and_then(|city| city.food_growth_threshold)
+    };
+    // The base rule: 10 + 2 per citizen
+    assert_eq!(threshold(&engine), Some(12));
+
+    // A later rule doubles it; the engine asks again when the city is next rearranged
+    engine
+        .scripts
+        .lua
+        .load(
+            r#"register_hook("on_calculate_growth_threshold", function(ctx)
+                ctx.threshold = ctx.threshold * 2
+                return ctx
+            end, 900)"#,
+        )
+        .exec()
+        .unwrap();
+    engine.reassign_city_tiles(city_id);
+    assert_eq!(threshold(&engine), Some(24));
+}
+
 /// Has player 0 conquer a city of player 1 that has 3 citizens and stores of
 /// food and shields. Returns the city and the events of the attack.
 fn conquer_city(engine: &mut Engine) -> (crate::id::CityId, Vec<Event>) {
