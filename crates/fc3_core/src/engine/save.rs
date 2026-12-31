@@ -2,17 +2,19 @@ use std::collections::BTreeMap;
 
 use mlua::LuaSerdeExt;
 
-use crate::city::ProductionItem;
+use crate::city::{CityStore, ProductionItem};
 use crate::dynamic::AttrValue;
 use crate::id::CityId;
 use crate::save::{
     grid, At, LoadError, SavedAction, SavedAttr, SavedCity, SavedGame, SavedMap, SavedPlayer,
     SavedProduction, SavedTile, SavedUnit, SAVE_VERSION,
 };
-use crate::tile::Edge;
+use crate::tile::{Edge, TileStore};
 use crate::turn::TurnStateMachine;
 use crate::types::{ImprovementId, PlayerId, ResourceId, TileCoord};
-use crate::world::{World, WorldConfig};
+use crate::unit::UnitStore;
+use crate::unit_type::UnitTypeRegistry;
+use crate::world::{Player, World, WorldConfig};
 
 use super::Engine;
 
@@ -44,21 +46,64 @@ impl Engine {
             }
         };
 
-        let world = self.world.borrow();
+        // Every field of the engine and of the world is named here, and every
+        // field of the stores where they are written out below. A new one does
+        // not compile until it is saved, or left out for a reason that is given.
+        let Engine {
+            world,
+            turn_state,
+            max_turns,
+            mod_paths,
+            // The mods are loaded again, and have handed over what they keep
+            scripts: _,
+            // The commands that led here: a loaded game starts a log of its own
+            event_log: _,
+            // Worked out again when they are asked for
+            movement_cache: _,
+            units_supported: _,
+        } = self;
+        let world = world.borrow();
+        let World {
+            tiles,
+            units,
+            cities,
+            players,
+            rng_seed,
+            unit_types,
+            // Saved as how far it has gone from the seed
+            rng: _,
+            // What the mods define, and define again when they are loaded
+            action_registry: _,
+            tech_registry: _,
+            building_registry: _,
+            civilization_registry: _,
+            government_registry: _,
+            // The turn order has both
+            turn: _,
+            current_player: _,
+            // Empty between commands
+            pending_events: _,
+            pending_city_ids: _,
+            changed_tiles: _,
+            changed_cities: _,
+            // Unit support is worked out again
+            unit_support_stale: _,
+        } = &*world;
+
         Ok(SavedGame {
             version: SAVE_VERSION,
-            mods: self.mod_paths.clone(),
-            max_turns: self.max_turns,
-            turn: self.turn_state.turn_number,
-            current_player: self.turn_state.current_player().0,
-            seed: world.rng_seed,
+            mods: mod_paths.clone(),
+            max_turns: *max_turns,
+            turn: turn_state.turn_number,
+            current_player: turn_state.current_player().0,
+            seed: *rng_seed,
             rng_position: world.rng_position(),
-            map: saved_map(&world),
-            players: saved_players(&world),
-            units: saved_units(&world),
-            cities: saved_cities(&world),
-            free_unit_slots: world.units.free_slots(),
-            free_city_slots: world.cities.free_slots(),
+            map: saved_map(tiles, players.len()),
+            players: saved_players(players, tiles),
+            units: saved_units(units, unit_types),
+            cities: saved_cities(cities, unit_types),
+            free_unit_slots: units.free_slots(),
+            free_city_slots: cities.free_slots(),
             mod_state,
         })
     }
@@ -72,14 +117,31 @@ impl Engine {
     /// The log of commands starts empty: the game did not come about by commands
     /// alone, so it cannot be replayed from them.
     pub fn load_game(saved: &SavedGame) -> Result<Self, LoadError> {
-        if saved.version > SAVE_VERSION {
-            return Err(LoadError::Version(saved.version));
+        // Every field of the save is named here, and every field of its parts
+        // where they are restored below: a new one does not compile until it is
+        let SavedGame {
+            version,
+            mods,
+            max_turns,
+            turn,
+            current_player,
+            seed,
+            rng_position,
+            map,
+            players,
+            units,
+            cities,
+            free_unit_slots,
+            free_city_slots,
+            mod_state,
+        } = saved;
+        if *version > SAVE_VERSION {
+            return Err(LoadError::Version(*version));
         }
-        let map = &saved.map;
         if map.width == 0 || map.height == 0 {
             return Err(invalid("the map has no tiles"));
         }
-        let num_players = u8::try_from(saved.players.len())
+        let num_players = u8::try_from(players.len())
             .ok()
             .filter(|&players| players > 0 && players < u8::MAX)
             .ok_or_else(|| invalid("a game has from 1 to 254 players"))?;
@@ -90,33 +152,32 @@ impl Engine {
             wrap_x: map.wrap_x,
             wrap_y: map.wrap_y,
             num_players,
-            seed: saved.seed,
+            seed: *seed,
         });
-        let mut engine = Self::boot(world, &saved.mods, saved.max_turns)
+        let mut engine = Self::boot(world, mods, *max_turns)
             .map_err(|error| LoadError::Mods(error.to_string()))?;
 
-        let cities = {
+        let city_ids = {
             let mut world = engine.world.borrow_mut();
             let world = &mut *world;
-            world.restore_rng(saved.seed, saved.rng_position);
-            world.turn = saved.turn;
-            world.current_player = PlayerId(saved.current_player);
+            world.restore_rng(*seed, *rng_position);
+            world.turn = *turn;
+            world.current_player = PlayerId(*current_player);
             restore_map(world, map)?;
-            restore_players(world, &saved.players)?;
-            restore_units(world, saved)?;
-            restore_cities(world, saved)?
+            restore_players(world, players)?;
+            restore_units(world, units, free_unit_slots)?;
+            restore_cities(world, cities, free_city_slots, map)?
         };
         let order = engine.world.borrow().players.iter().map(|p| p.id).collect();
-        engine.turn_state =
-            TurnStateMachine::resume(order, PlayerId(saved.current_player), saved.turn)
-                .ok_or_else(|| invalid("current_player is not one of the players"))?;
+        engine.turn_state = TurnStateMachine::resume(order, PlayerId(*current_player), *turn)
+            .ok_or_else(|| invalid("current_player is not one of the players"))?;
 
         // The mods first: what the engine asks the rules below may hang on what
         // they kept
         let hand_back = || -> mlua::Result<()> {
             let lua = &engine.scripts.lua;
             let ctx = lua.create_table()?;
-            match &saved.mod_state {
+            match mod_state {
                 serde_json::Value::Null => ctx.set("state", lua.create_table()?)?,
                 state => ctx.set("state", lua.to_value(state)?)?,
             }
@@ -124,7 +185,7 @@ impl Engine {
         };
         hand_back().map_err(|error| LoadError::Mods(error.to_string()))?;
 
-        for city_id in cities {
+        for city_id in city_ids {
             engine.update_city(city_id);
         }
         for player in 0..num_players {
@@ -140,14 +201,32 @@ impl Engine {
     }
 }
 
-fn saved_map(world: &World) -> SavedMap {
-    let tiles = &world.tiles;
+fn saved_map(tiles: &TileStore, players: usize) -> SavedMap {
+    let TileStore {
+        width,
+        height,
+        wrap_x,
+        wrap_y,
+        terrain,
+        vegetation,
+        river_edges,
+        resource,
+        improvement,
+        road_level,
+        owner,
+        // Follows from the tiles that the cities work
+        worked_by: _,
+        // Written with each player, as what that player has seen
+        visibility: _,
+        // As many as the save has players
+        num_players: _,
+    } = tiles;
     // With more players than the grid has characters for, each tile says whose
     // it is
-    let owners_fit = world.players.len() <= grid::MAX_OWNERS;
+    let owners_fit = players <= grid::MAX_OWNERS;
 
     let mut extras = Vec::new();
-    for idx in 0..tiles.terrain.len() {
+    for idx in 0..terrain.len() {
         let at = tiles.coords(idx);
         // A river between two tiles is written on the one it is north of
         let written_here = |edge: &Edge| {
@@ -157,17 +236,15 @@ fn saved_map(world: &World) -> SavedMap {
         };
         let rivers = Edge::ALL
             .into_iter()
-            .filter(|edge| tiles.river_edges[idx] & edge.bit() != 0)
+            .filter(|edge| river_edges[idx] & edge.bit() != 0)
             .filter(written_here);
         let tile = SavedTile {
             at: at.into(),
-            improvement: tiles.improvement[idx].map(|improvement| improvement.0),
-            road: tiles.road_level[idx],
+            improvement: improvement[idx].map(|improvement| improvement.0),
+            road: road_level[idx],
             rivers: rivers.map(|edge| edge.name().to_string()).collect(),
-            resource: tiles.resource[idx].map(|resource| resource.0),
-            owner: tiles.owner[idx]
-                .filter(|_| !owners_fit)
-                .map(|owner| owner.0),
+            resource: resource[idx].map(|resource| resource.0),
+            owner: owner[idx].filter(|_| !owners_fit).map(|owner| owner.0),
         };
         let bare = SavedTile {
             at: tile.at,
@@ -182,58 +259,94 @@ fn saved_map(world: &World) -> SavedMap {
         }
     }
 
-    let wooded = tiles
-        .vegetation
+    let wooded = vegetation
         .iter()
         .any(|&v| grid::vegetation_letter(v) != '.');
     SavedMap {
-        width: tiles.width,
-        height: tiles.height,
-        wrap_x: tiles.wrap_x,
-        wrap_y: tiles.wrap_y,
-        terrain: grid::rows(&tiles.terrain, tiles.width, grid::terrain_letter),
+        width: *width,
+        height: *height,
+        wrap_x: *wrap_x,
+        wrap_y: *wrap_y,
+        terrain: grid::rows(terrain, *width, grid::terrain_letter),
         vegetation: match wooded {
-            true => grid::rows(&tiles.vegetation, tiles.width, grid::vegetation_letter),
+            true => grid::rows(vegetation, *width, grid::vegetation_letter),
             false => Vec::new(),
         },
         owners: match owners_fit {
-            true => grid::rows(&tiles.owner, tiles.width, grid::owner_letter),
+            true => grid::rows(owner, *width, grid::owner_letter),
             false => Vec::new(),
         },
         tiles: extras,
     }
 }
 
-fn saved_players(world: &World) -> Vec<SavedPlayer> {
-    let saved = |player: &crate::world::Player| SavedPlayer {
-        name: Some(player.name.clone()),
-        alive: player.alive,
-        civilization: player.civilization.clone(),
-        government: player.government.clone(),
-        gold: player.gold,
-        science: player.science,
-        culture: player.culture,
-        researching: player.researching.clone(),
-        techs: player.researched_techs.clone(),
-        seen: grid::rows(
-            world.tiles.player_visibility(player.id),
-            world.tiles.width,
-            grid::visibility_letter,
-        ),
+fn saved_players(players: &[Player], tiles: &TileStore) -> Vec<SavedPlayer> {
+    let saved = |player: &Player| {
+        let Player {
+            id,
+            name,
+            alive,
+            gold,
+            science,
+            culture,
+            researching,
+            researched_techs,
+            civilization,
+            government,
+            // Worked out from the units and the cities
+            unit_support: _,
+        } = player;
+        SavedPlayer {
+            name: Some(name.clone()),
+            alive: *alive,
+            civilization: civilization.clone(),
+            government: government.clone(),
+            gold: *gold,
+            science: *science,
+            culture: *culture,
+            researching: researching.clone(),
+            techs: researched_techs.clone(),
+            seen: grid::rows(
+                tiles.player_visibility(*id),
+                tiles.width,
+                grid::visibility_letter,
+            ),
+        }
     };
-    world.players.iter().map(saved).collect()
+    players.iter().map(saved).collect()
 }
 
-fn saved_units(world: &World) -> Vec<SavedUnit> {
-    let units = &world.units;
-    let columns = units.dynamic.columns();
+fn saved_units(units: &UnitStore, unit_types: &UnitTypeRegistry) -> Vec<SavedUnit> {
+    let UnitStore {
+        unit_type,
+        owner,
+        position,
+        movement,
+        max_movement,
+        hp,
+        max_hp,
+        fortified,
+        has_moved,
+        skipped,
+        current_action,
+        action_turns_left,
+        destination,
+        direction,
+        dynamic,
+        // The handles: those of the units are written with them, and those to
+        // come are `free_slots`
+        generation: _,
+        alive: _,
+        free_list: _,
+        count: _,
+        // Counts changes, for those who keep what they worked out from the units
+        revision: _,
+    } = units;
+    let columns = dynamic.columns();
     let saved = |(id, idx): (crate::id::UnitId, usize)| {
-        let unit_type = world.unit_types.get(units.unit_type[idx]);
+        let unit_type = unit_types.get(unit_type[idx]);
         let attr = |&(name, default): &(&str, &AttrValue)| {
-            let value = units
-                .dynamic
-                .get(name, idx)
-                .filter(|value| value != default)?;
+            let value = dynamic.get(name, idx).filter(|value| value != default)?;
             let value = match value {
                 AttrValue::Int(value) => SavedAttr::Int(value),
                 AttrValue::Float(value) => SavedAttr::Float(value),
@@ -243,57 +356,83 @@ fn saved_units(world: &World) -> Vec<SavedUnit> {
         };
         SavedUnit {
             unit_type: unit_type.map(|t| t.name.clone()).unwrap_or_default(),
-            owner: units.owner[idx].0,
-            at: units.position[idx].into(),
+            owner: owner[idx].0,
+            at: position[idx].into(),
             id: Some(id),
-            hp: Some(units.hp[idx]),
-            max_hp: Some(units.max_hp[idx]),
-            movement: Some(units.movement[idx]),
-            max_movement: Some(units.max_movement[idx]),
-            fortified: units.fortified[idx],
-            has_moved: units.has_moved[idx],
-            skipped: units.skipped[idx],
-            action: units.current_action[idx].clone().map(|id| SavedAction {
+            hp: Some(hp[idx]),
+            max_hp: Some(max_hp[idx]),
+            movement: Some(movement[idx]),
+            max_movement: Some(max_movement[idx]),
+            fortified: fortified[idx],
+            has_moved: has_moved[idx],
+            skipped: skipped[idx],
+            action: current_action[idx].clone().map(|id| SavedAction {
                 id,
-                turns_left: units.action_turns_left[idx],
+                turns_left: action_turns_left[idx],
             }),
-            destination: units.destination[idx].map(At::from),
-            facing: units.direction[idx],
+            destination: destination[idx].map(At::from),
+            facing: direction[idx],
             attrs: columns.iter().filter_map(attr).collect::<BTreeMap<_, _>>(),
         }
     };
     units.iter_alive().map(saved).collect()
 }
 
-fn saved_cities(world: &World) -> Vec<SavedCity> {
-    let cities = &world.cities;
+fn saved_cities(cities: &CityStore, unit_types: &UnitTypeRegistry) -> Vec<SavedCity> {
+    let CityStore {
+        name,
+        owner,
+        position,
+        population,
+        food_stockpile,
+        shield_stockpile,
+        producing,
+        production_cost,
+        worked_tiles,
+        idle_citizens,
+        buildings,
+        // The handles, as for the units
+        generation: _,
+        alive: _,
+        free_list: _,
+        count: _,
+        // What the rules make of the city and its tiles, worked out again
+        food_per_turn: _,
+        growth_threshold: _,
+        shields_per_turn: _,
+        commerce_per_turn: _,
+        // Empty: mods have no way yet to give cities attributes. Once they
+        // have, the attributes are saved as those of the units are.
+        dynamic: _,
+    } = cities;
     let saved = |(id, idx): (CityId, usize)| {
-        let producing = cities.producing[idx].as_ref().map(|item| match item {
-            ProductionItem::Unit { .. } => SavedProduction::Unit(world.production_item_name(item)),
+        let item = producing[idx].as_ref().map(|item| match item {
+            ProductionItem::Unit { unit_type_id } => {
+                let unit_type = unit_types.get(*unit_type_id);
+                SavedProduction::Unit(unit_type.map(|t| t.name.clone()).unwrap_or_default())
+            }
             ProductionItem::Building { building_id } => {
                 SavedProduction::Building(building_id.clone())
             }
             ProductionItem::Wealth => SavedProduction::Wealth,
         });
         // The city's own tile leads the list, and is worked whatever happens
-        let center = cities.position[idx];
-        let worked = cities.worked_tiles[idx].iter();
+        let center = position[idx];
+        let worked = worked_tiles[idx].iter();
         let worked = worked.filter(|&&tile| tile != center);
         SavedCity {
-            name: cities.name[idx].clone(),
-            owner: cities.owner[idx].0,
+            name: name[idx].clone(),
+            owner: owner[idx].0,
             at: center.into(),
             id: Some(id),
-            population: cities.population[idx],
-            food: cities.food_stockpile[idx],
-            shields: cities.shield_stockpile[idx],
-            producing,
-            production_cost: cities.producing[idx]
-                .as_ref()
-                .map(|_| cities.production_cost[idx]),
+            population: population[idx],
+            food: food_stockpile[idx],
+            shields: shield_stockpile[idx],
+            production_cost: item.as_ref().map(|_| production_cost[idx]),
+            producing: item,
             worked_tiles: Some(worked.map(|&tile| tile.into()).collect()),
-            idle_citizens: Some(cities.idle_citizens[idx]),
-            buildings: cities.buildings[idx].clone(),
+            idle_citizens: Some(idle_citizens[idx]),
+            buildings: buildings[idx].clone(),
         }
     };
     cities.iter_alive().map(saved).collect()
@@ -321,31 +460,50 @@ fn player(world: &World, owner: u8, what: &str) -> Result<PlayerId, LoadError> {
 }
 
 fn restore_map(world: &mut World, map: &SavedMap) -> Result<(), LoadError> {
-    let size = (map.width, map.height);
-    if let Some(terrain) = grid::cells("terrain", &map.terrain, size, grid::terrain)? {
+    let SavedMap {
+        width,
+        height,
+        terrain,
+        vegetation,
+        owners,
+        tiles,
+        // The world was made with them
+        wrap_x: _,
+        wrap_y: _,
+    } = map;
+    let size = (*width, *height);
+    if let Some(terrain) = grid::cells("terrain", terrain, size, grid::terrain)? {
         world.tiles.terrain = terrain;
     }
-    if let Some(vegetation) = grid::cells("vegetation", &map.vegetation, size, grid::vegetation)? {
+    if let Some(vegetation) = grid::cells("vegetation", vegetation, size, grid::vegetation)? {
         world.tiles.vegetation = vegetation;
     }
-    if let Some(owners) = grid::cells("owners", &map.owners, size, grid::owner)? {
+    if let Some(owners) = grid::cells("owners", owners, size, grid::owner)? {
         for owner in owners.iter().flatten() {
             player(world, owner.0, "a tile")?;
         }
         world.tiles.owner = owners;
     }
 
-    for tile in &map.tiles {
-        let at = on_map(world, tile.at, "a tile")?;
+    for tile in tiles {
+        let SavedTile {
+            at,
+            improvement,
+            road,
+            rivers,
+            resource,
+            owner,
+        } = tile;
+        let at = on_map(world, *at, "a tile")?;
         let idx = world.tiles.idx(at.x, at.y);
-        world.tiles.improvement[idx] = tile.improvement.map(ImprovementId);
-        world.tiles.road_level[idx] = tile.road;
-        world.tiles.resource[idx] = tile.resource.map(ResourceId);
-        for river in &tile.rivers {
+        world.tiles.improvement[idx] = improvement.map(ImprovementId);
+        world.tiles.road_level[idx] = *road;
+        world.tiles.resource[idx] = resource.map(ResourceId);
+        for river in rivers {
             let edge = Edge::from_name(river).ok_or_else(|| unknown("edge of a tile", river))?;
             world.tiles.set_river(at.x, at.y, edge, true);
         }
-        if let Some(owner) = tile.owner {
+        if let Some(owner) = *owner {
             world.tiles.owner[idx] = Some(player(world, owner, "a tile")?);
         }
     }
@@ -355,16 +513,27 @@ fn restore_map(world: &mut World, map: &SavedMap) -> Result<(), LoadError> {
 fn restore_players(world: &mut World, players: &[SavedPlayer]) -> Result<(), LoadError> {
     let size = (world.tiles.width, world.tiles.height);
     for (index, saved) in players.iter().enumerate() {
-        let civilization = match &saved.civilization {
-            Some(id) => Some(
-                world
-                    .civilization_registry
-                    .get(id)
-                    .ok_or_else(|| unknown("civilization", id))?,
-            ),
+        let SavedPlayer {
+            name,
+            alive,
+            civilization,
+            government,
+            gold,
+            science,
+            culture,
+            researching,
+            techs,
+            seen,
+        } = saved;
+        let ruler = match civilization {
+            Some(id) => {
+                let civilization = world.civilization_registry.get(id);
+                let civilization = civilization.ok_or_else(|| unknown("civilization", id))?;
+                Some(civilization.ruler_name.clone())
+            }
             None => None,
         };
-        if let Some(id) = &saved.government {
+        if let Some(id) = government {
             if world.government_registry.get(id).is_none() {
                 return Err(unknown("government", id));
             }
@@ -372,75 +541,81 @@ fn restore_players(world: &mut World, players: &[SavedPlayer]) -> Result<(), Loa
         let known = |tech: &String| {
             tech.starts_with("future_tech_") || world.tech_registry.get(tech).is_some()
         };
-        if let Some(tech) = saved
-            .techs
-            .iter()
-            .chain(&saved.researching)
-            .find(|t| !known(t))
-        {
+        if let Some(tech) = techs.iter().chain(researching).find(|t| !known(t)) {
             return Err(unknown("technology", tech));
         }
-        let ruler = civilization.map(|civilization| civilization.ruler_name.clone());
-        let seen = grid::cells("seen", &saved.seen, size, grid::visibility)?;
+        let seen = grid::cells("seen", seen, size, grid::visibility)?;
 
         let id = PlayerId(index as u8);
         if let Some(seen) = seen {
             world.tiles.player_visibility_mut(id).copy_from_slice(&seen);
         }
         let player = &mut world.players[index];
-        if let Some(name) = saved.name.clone().or(ruler) {
+        if let Some(name) = name.clone().or(ruler) {
             player.name = name;
         }
-        player.alive = saved.alive;
-        player.civilization = saved.civilization.clone();
-        player.government = saved.government.clone();
-        player.gold = saved.gold;
-        player.science = saved.science;
-        player.culture = saved.culture;
-        player.researching = saved.researching.clone();
-        player.researched_techs = saved.techs.clone();
+        player.alive = *alive;
+        player.civilization = civilization.clone();
+        player.government = government.clone();
+        player.gold = *gold;
+        player.science = *science;
+        player.culture = *culture;
+        player.researching = researching.clone();
+        player.researched_techs = techs.clone();
     }
     Ok(())
 }
 
-fn restore_units(world: &mut World, saved: &SavedGame) -> Result<(), LoadError> {
+fn restore_units(
+    world: &mut World,
+    units: &[SavedUnit],
+    free_slots: &[crate::id::UnitId],
+) -> Result<(), LoadError> {
     // The units that say which handle they have take their slots first. Then
     // the slots left over are free in the order the save gives, and the other
     // units take them as new units would.
-    let with_handle = saved.units.iter().filter(|unit| unit.id.is_some());
-    let without = saved.units.iter().filter(|unit| unit.id.is_none());
-    let mut slots_are_set = false;
-    for unit in with_handle.chain(without) {
-        if unit.id.is_none() && !slots_are_set {
-            set_free_unit_slots(world, saved)?;
-            slots_are_set = true;
-        }
-        restore_unit(world, unit)?;
-    }
-    if !slots_are_set {
-        set_free_unit_slots(world, saved)?;
-    }
-    Ok(())
-}
-
-fn set_free_unit_slots(world: &mut World, saved: &SavedGame) -> Result<(), LoadError> {
-    match world.units.set_free_slots(&saved.free_unit_slots) {
+    let set_free_slots = |world: &mut World| match world.units.set_free_slots(free_slots) {
         true => Ok(()),
         false => Err(invalid(
             "free_unit_slots names a slot twice, or one that holds a unit",
         )),
+    };
+    for unit in units.iter().filter(|unit| unit.id.is_some()) {
+        restore_unit(world, unit)?;
     }
+    set_free_slots(world)?;
+    for unit in units.iter().filter(|unit| unit.id.is_none()) {
+        restore_unit(world, unit)?;
+    }
+    Ok(())
 }
 
 fn restore_unit(world: &mut World, unit: &SavedUnit) -> Result<(), LoadError> {
-    let what = format!("a {}", unit.unit_type);
-    let owner = player(world, unit.owner, &what)?;
-    let at = on_map(world, unit.at, &what)?;
-    let destination = match unit.destination {
+    let SavedUnit {
+        unit_type: type_name,
+        owner,
+        at,
+        id,
+        hp,
+        max_hp,
+        movement,
+        max_movement,
+        fortified,
+        has_moved,
+        skipped,
+        action,
+        destination,
+        facing,
+        attrs,
+    } = unit;
+    let what = format!("a {type_name}");
+    let owner = player(world, *owner, &what)?;
+    let at = on_map(world, *at, &what)?;
+    let destination = match *destination {
         Some(destination) => Some(on_map(world, destination, "the destination of a unit")?),
         None => None,
     };
-    if let Some(action) = &unit.action {
+    if let Some(action) = action {
         if world.action_registry.get(&action.id).is_none() {
             return Err(unknown("action", &action.id));
         }
@@ -450,9 +625,9 @@ fn restore_unit(world: &mut World, unit: &SavedUnit) -> Result<(), LoadError> {
         units, unit_types, ..
     } = world;
     let unit_type = unit_types
-        .get_by_name(&unit.unit_type)
-        .ok_or_else(|| unknown("unit type", &unit.unit_type))?;
-    let idx = match unit.id {
+        .get_by_name(type_name)
+        .ok_or_else(|| unknown("unit type", type_name))?;
+    let idx = match *id {
         Some(id) => {
             if !units.spawn_at(id, unit_type.id, owner, at, unit_type) {
                 return Err(invalid(format!(
@@ -465,21 +640,21 @@ fn restore_unit(world: &mut World, unit: &SavedUnit) -> Result<(), LoadError> {
         None => units.spawn(unit_type.id, owner, at, unit_type).index as usize,
     };
 
-    units.hp[idx] = unit.hp.unwrap_or(units.hp[idx]);
-    units.max_hp[idx] = unit.max_hp.unwrap_or(units.max_hp[idx]);
-    units.movement[idx] = unit.movement.unwrap_or(units.movement[idx]);
-    units.max_movement[idx] = unit.max_movement.unwrap_or(units.max_movement[idx]);
-    units.fortified[idx] = unit.fortified;
-    units.has_moved[idx] = unit.has_moved;
-    units.skipped[idx] = unit.skipped;
-    if let Some(action) = &unit.action {
-        units.current_action[idx] = Some(action.id.clone());
-        units.action_turns_left[idx] = action.turns_left;
+    units.hp[idx] = hp.unwrap_or(units.hp[idx]);
+    units.max_hp[idx] = max_hp.unwrap_or(units.max_hp[idx]);
+    units.movement[idx] = movement.unwrap_or(units.movement[idx]);
+    units.max_movement[idx] = max_movement.unwrap_or(units.max_movement[idx]);
+    units.fortified[idx] = *fortified;
+    units.has_moved[idx] = *has_moved;
+    units.skipped[idx] = *skipped;
+    if let Some(SavedAction { id, turns_left }) = action {
+        units.current_action[idx] = Some(id.clone());
+        units.action_turns_left[idx] = *turns_left;
     }
     units.destination[idx] = destination;
-    units.direction[idx] = unit.facing;
+    units.direction[idx] = *facing;
 
-    for (name, &value) in &unit.attrs {
+    for (name, &value) in attrs {
         // A whole number will do for an attribute that takes fractions
         let column = units.dynamic.get(name, idx);
         let value = match (column, value) {
@@ -501,25 +676,30 @@ fn restore_unit(world: &mut World, unit: &SavedUnit) -> Result<(), LoadError> {
 }
 
 /// Restores the cities, and returns their handles in the order of the store.
-fn restore_cities(world: &mut World, saved: &SavedGame) -> Result<Vec<CityId>, LoadError> {
-    let with_handle = saved.cities.iter().filter(|city| city.id.is_some());
-    let without = saved.cities.iter().filter(|city| city.id.is_none());
-    let mut slots_are_set = false;
-    for city in with_handle.chain(without) {
-        if city.id.is_none() && !slots_are_set {
-            set_free_city_slots(world, saved)?;
-            slots_are_set = true;
-        }
+fn restore_cities(
+    world: &mut World,
+    cities: &[SavedCity],
+    free_slots: &[CityId],
+    map: &SavedMap,
+) -> Result<Vec<CityId>, LoadError> {
+    // In the order of the units, for the reason given there
+    let set_free_slots = |world: &mut World| match world.cities.set_free_slots(free_slots) {
+        true => Ok(()),
+        false => Err(invalid(
+            "free_city_slots names a slot twice, or one that holds a city",
+        )),
+    };
+    for city in cities.iter().filter(|city| city.id.is_some()) {
         restore_city(world, city)?;
     }
-    if !slots_are_set {
-        set_free_city_slots(world, saved)?;
+    set_free_slots(world)?;
+    for city in cities.iter().filter(|city| city.id.is_none()) {
+        restore_city(world, city)?;
     }
 
     let cities: Vec<(CityId, usize)> = world.cities.iter_alive().collect();
     // A save that says nothing of whose the land is gives each city the land
     // around it, as founding the city would have
-    let map = &saved.map;
     if map.owners.is_empty() && map.tiles.iter().all(|tile| tile.owner.is_none()) {
         for &(_, idx) in &cities {
             let owner = world.cities.owner[idx];
@@ -532,19 +712,24 @@ fn restore_cities(world: &mut World, saved: &SavedGame) -> Result<Vec<CityId>, L
     Ok(cities.into_iter().map(|(city_id, _)| city_id).collect())
 }
 
-fn set_free_city_slots(world: &mut World, saved: &SavedGame) -> Result<(), LoadError> {
-    match world.cities.set_free_slots(&saved.free_city_slots) {
-        true => Ok(()),
-        false => Err(invalid(
-            "free_city_slots names a slot twice, or one that holds a city",
-        )),
-    }
-}
-
 fn restore_city(world: &mut World, city: &SavedCity) -> Result<(), LoadError> {
-    let what = format!("the city {}", city.name);
-    let owner = player(world, city.owner, &what)?;
-    let at = on_map(world, city.at, &what)?;
+    let SavedCity {
+        name,
+        owner,
+        at,
+        id,
+        population,
+        food,
+        shields,
+        producing,
+        production_cost,
+        worked_tiles,
+        idle_citizens,
+        buildings,
+    } = city;
+    let what = format!("the city {name}");
+    let owner = player(world, *owner, &what)?;
+    let at = on_map(world, *at, &what)?;
     if world
         .cities
         .iter_alive()
@@ -552,17 +737,16 @@ fn restore_city(world: &mut World, city: &SavedCity) -> Result<(), LoadError> {
     {
         return Err(invalid(format!("{what} stands where another city does")));
     }
-    if city.population < 1 {
+    if *population < 1 {
         return Err(invalid(format!("{what} has no citizens")));
     }
-    if let Some(building) = city
-        .buildings
+    if let Some(building) = buildings
         .iter()
         .find(|b| world.building_registry.get(b).is_none())
     {
         return Err(unknown("building", building));
     }
-    let (producing, cost) = match &city.producing {
+    let (producing, cost) = match producing {
         Some(SavedProduction::Unit(name)) => {
             let unit_type = world.unit_types.get_by_name(name);
             let unit_type = unit_type.ok_or_else(|| unknown("unit type", name))?;
@@ -582,7 +766,7 @@ fn restore_city(world: &mut World, city: &SavedCity) -> Result<(), LoadError> {
         Some(SavedProduction::Wealth) => (Some(ProductionItem::Wealth), 0),
         None => (None, 0),
     };
-    let worked = match &city.worked_tiles {
+    let worked = match worked_tiles {
         Some(tiles) => {
             let on_map = |&tile: &At| on_map(world, tile, "a tile that a city works");
             Some(tiles.iter().map(on_map).collect::<Result<Vec<_>, _>>()?)
@@ -590,9 +774,9 @@ fn restore_city(world: &mut World, city: &SavedCity) -> Result<(), LoadError> {
         None => None,
     };
 
-    let city_id = match city.id {
+    let city_id = match *id {
         Some(id) => {
-            if !world.cities.spawn_at(id, city.name.clone(), owner, at) {
+            if !world.cities.spawn_at(id, name.clone(), owner, at) {
                 return Err(invalid(format!(
                     "two cities have the handle {}/{}",
                     id.index, id.generation
@@ -600,25 +784,25 @@ fn restore_city(world: &mut World, city: &SavedCity) -> Result<(), LoadError> {
             }
             id
         }
-        None => world.cities.spawn(city.name.clone(), owner, at),
+        None => world.cities.spawn(name.clone(), owner, at),
     };
     let idx = city_id.index as usize;
     let cities = &mut world.cities;
-    cities.population[idx] = city.population;
-    cities.food_stockpile[idx] = city.food;
-    cities.shield_stockpile[idx] = city.shields;
+    cities.population[idx] = *population;
+    cities.food_stockpile[idx] = *food;
+    cities.shield_stockpile[idx] = *shields;
     cities.producing[idx] = producing;
-    cities.production_cost[idx] = city.production_cost.unwrap_or(cost);
-    cities.buildings[idx] = city.buildings.clone();
+    cities.production_cost[idx] = production_cost.unwrap_or(cost);
+    cities.buildings[idx] = buildings.clone();
 
     // Citizens that the save gives no place are put to work by the rules, when
     // the engine brings the city up to date
     let placed = worked.as_ref().map_or(0, |tiles| tiles.len() as i32);
     let unplaced = match worked {
-        Some(_) => city.population - placed,
+        Some(_) => *population - placed,
         None => 0,
     };
-    cities.idle_citizens[idx] = city.idle_citizens.unwrap_or(unplaced).max(0);
+    cities.idle_citizens[idx] = idle_citizens.unwrap_or(unplaced).max(0);
     let mut worked_tiles = vec![at];
     worked_tiles.extend(worked.unwrap_or_default());
     for tile in &worked_tiles {

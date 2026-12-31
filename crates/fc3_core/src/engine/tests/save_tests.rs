@@ -3,6 +3,7 @@ use crate::ai::{Agent, SimpleAgent};
 use crate::city::ProductionItem;
 use crate::save::{At, LoadError, SavedGame, SavedProduction};
 use crate::tile::{Edge, Terrain, Vegetation, Visibility};
+use crate::world::World;
 use rand::SeedableRng;
 use rand_chacha::ChaCha8Rng;
 
@@ -126,6 +127,96 @@ fn test_a_game_on_a_map_that_wraps_both_ways_loads_whatever_its_size() {
     let saved = engine.save_game().unwrap();
     let loaded = Engine::load_json(&saved.to_json()).unwrap();
     assert_same_save(&loaded.save_game().unwrap(), &saved);
+}
+
+/// All that a world holds of a game, written out: what is saved and what is
+/// worked out alike.
+fn state_of(engine: &Engine) -> String {
+    let world = engine.world.borrow();
+    // Every field is named, so that a new one is looked at here as well
+    let World {
+        tiles,
+        units,
+        cities,
+        players,
+        turn,
+        current_player,
+        rng_seed,
+        pending_events,
+        pending_city_ids,
+        unit_support_stale,
+        changed_tiles,
+        changed_cities,
+        unit_types,
+        // Where it has got to stands in for it
+        rng: _,
+        // What the mods define: both games have loaded the same mods
+        action_registry: _,
+        tech_registry: _,
+        building_registry: _,
+        civilization_registry: _,
+        government_registry: _,
+    } = &*world;
+    // A slot that is free holds whatever its last unit or city left in it, and
+    // in a loaded game nothing. Which slots are free is what matters, so they
+    // are noted, and then filled with the same thing in every world.
+    let (mut units, mut cities) = (units.clone(), cities.clone());
+    let free = (units.free_slots(), cities.free_slots());
+    let nowhere = TileCoord { x: 0, y: 0 };
+    let filler = unit_types
+        .get(UnitTypeId(0))
+        .expect("the mods define units");
+    for &slot in &free.0 {
+        assert!(units.spawn_at(slot, filler.id, PlayerId(0), nowhere, filler));
+    }
+    for &slot in &free.1 {
+        assert!(cities.spawn_at(slot, String::new(), PlayerId(0), nowhere));
+    }
+    // The count of changes to the units starts over in a loaded game
+    units.revision = 0;
+    format!(
+        "{:#?}",
+        (
+            free,
+            (tiles, units, cities, players),
+            (turn, current_player, rng_seed, world.rng_position()),
+            (
+                pending_events,
+                pending_city_ids,
+                changed_tiles,
+                changed_cities
+            ),
+            unit_support_stale,
+        )
+    )
+}
+
+#[test]
+fn test_the_world_of_a_loaded_game_is_the_world_that_was_saved() {
+    // All of it, so that a field which loading leaves behind shows here without
+    // this test knowing of it
+    let engine = played_game(60);
+    let saved = engine.save_game().unwrap();
+    assert!(
+        !saved.free_unit_slots.is_empty(),
+        "units have come and gone"
+    );
+    let loaded = Engine::load_game(&saved).unwrap();
+
+    let (before, after) = (state_of(&engine), state_of(&loaded));
+    let differs = before.lines().zip(after.lines()).position(|(a, b)| a != b);
+    if let Some(line) = differs {
+        let part = |text: &str| -> String {
+            let lines = text.lines().skip(line.saturating_sub(12)).take(16);
+            lines.collect::<Vec<_>>().join("\n")
+        };
+        panic!(
+            "the worlds differ.\nsaved:\n{}\nloaded:\n{}",
+            part(&before),
+            part(&after)
+        );
+    }
+    assert_eq!(before.len(), after.len());
 }
 
 #[test]

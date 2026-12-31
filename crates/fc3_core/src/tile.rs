@@ -122,7 +122,7 @@ pub struct TileStore {
     /// Which city (if any) is working each tile.
     pub worked_by: Vec<Option<CityId>>,
     pub visibility: Vec<Visibility>,
-    num_players: u8,
+    pub(crate) num_players: u8,
 }
 
 impl TileStore {

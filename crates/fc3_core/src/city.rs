@@ -20,8 +20,8 @@ pub struct CityStore {
     // Bookkeeping
     pub generation: Vec<u32>,
     pub alive: Vec<bool>,
-    free_list: Vec<u32>,
-    count: usize,
+    pub(crate) free_list: Vec<u32>,
+    pub(crate) count: usize,
 
     // Identity
     pub name: Vec<String>,

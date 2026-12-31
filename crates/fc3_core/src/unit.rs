@@ -22,12 +22,12 @@ pub struct UnitStore {
     // Bookkeeping
     pub generation: Vec<u32>,
     pub alive: Vec<bool>,
-    free_list: Vec<u32>,
-    count: usize,
+    pub(crate) free_list: Vec<u32>,
+    pub(crate) count: usize,
     /// Counts the units that have come and gone, for whoever keeps something
     /// that is worked out from the units there are
     #[serde(skip)]
-    revision: u64,
+    pub(crate) revision: u64,
 
     // Identity
     pub unit_type: Vec<UnitTypeId>,
