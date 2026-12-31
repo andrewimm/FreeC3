@@ -1,10 +1,7 @@
-use std::cell::RefCell;
-use std::rc::Rc;
-
 use mlua::{Lua, Result as LuaResult, Table, Value};
 
+use crate::scripting::api_engine::shared_world;
 use crate::tech::TechDef;
-use crate::world::World;
 
 /// Register the `Tech` Lua global table with `define` and `get` functions.
 pub fn register(lua: &Lua) -> LuaResult<()> {
@@ -21,10 +18,7 @@ pub fn register(lua: &Lua) -> LuaResult<()> {
             let cost: i32 = table.get("cost").unwrap_or(40);
             let requires: Vec<String> = table.get("requires").unwrap_or_default();
 
-            let world = lua
-                .app_data_ref::<Rc<RefCell<World>>>()
-                .ok_or_else(|| mlua::Error::external("world not initialized"))?
-                .clone();
+            let world = shared_world(lua)?;
             let mut world = world.borrow_mut();
             world.tech_registry.register(TechDef {
                 id,
@@ -41,10 +35,7 @@ pub fn register(lua: &Lua) -> LuaResult<()> {
     tech_table.set(
         "get",
         lua.create_function(|lua, tech_id: String| {
-            let world = lua
-                .app_data_ref::<Rc<RefCell<World>>>()
-                .ok_or_else(|| mlua::Error::external("world not initialized"))?
-                .clone();
+            let world = shared_world(lua)?;
             let world = world.borrow();
             match world.tech_registry.get(&tech_id) {
                 Some(def) => {
@@ -52,10 +43,8 @@ pub fn register(lua: &Lua) -> LuaResult<()> {
                     result.set("id", def.id.as_str())?;
                     result.set("name", def.name.as_str())?;
                     result.set("cost", def.cost)?;
-                    let requires = lua.create_table()?;
-                    for (i, req) in def.requires.iter().enumerate() {
-                        requires.set(i + 1, req.as_str())?;
-                    }
+                    let requires =
+                        lua.create_sequence_from(def.requires.iter().map(String::as_str))?;
                     result.set("requires", requires)?;
                     Ok(Value::Table(result))
                 }
@@ -68,10 +57,7 @@ pub fn register(lua: &Lua) -> LuaResult<()> {
     tech_table.set(
         "has_researched",
         lua.create_function(|lua, (player_id, tech_id): (i64, String)| {
-            let world = lua
-                .app_data_ref::<Rc<RefCell<World>>>()
-                .ok_or_else(|| mlua::Error::external("world not initialized"))?
-                .clone();
+            let world = shared_world(lua)?;
             let world = world.borrow();
             let has = world
                 .players
@@ -89,7 +75,10 @@ pub fn register(lua: &Lua) -> LuaResult<()> {
 mod tests {
     use super::*;
     use crate::scripting::ScriptEngine;
+    use crate::world::World;
     use crate::world::WorldConfig;
+    use std::cell::RefCell;
+    use std::rc::Rc;
 
     fn setup() -> ScriptEngine {
         let engine = ScriptEngine::new().unwrap();

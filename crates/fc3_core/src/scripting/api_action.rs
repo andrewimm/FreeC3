@@ -1,10 +1,7 @@
-use std::cell::RefCell;
-use std::rc::Rc;
-
 use mlua::{Lua, Result as LuaResult, Table, Value};
 
 use crate::action::ActionDef;
-use crate::world::World;
+use crate::scripting::api_engine::shared_world;
 
 /// Register the `Action` Lua global table with `define` and `get` functions.
 pub fn register(lua: &Lua) -> LuaResult<()> {
@@ -41,10 +38,7 @@ pub fn register(lua: &Lua) -> LuaResult<()> {
 
             // Store metadata in ActionRegistry via World
             {
-                let world = lua
-                    .app_data_ref::<Rc<RefCell<World>>>()
-                    .ok_or_else(|| mlua::Error::external("world not initialized"))?
-                    .clone();
+                let world = shared_world(lua)?;
                 let mut world = world.borrow_mut();
                 world.action_registry.register(ActionDef {
                     id: id.clone(),
@@ -78,10 +72,7 @@ pub fn register(lua: &Lua) -> LuaResult<()> {
     action_table.set(
         "get",
         lua.create_function(|lua, action_id: String| {
-            let world = lua
-                .app_data_ref::<Rc<RefCell<World>>>()
-                .ok_or_else(|| mlua::Error::external("world not initialized"))?
-                .clone();
+            let world = shared_world(lua)?;
             let world = world.borrow();
             match world.action_registry.get(&action_id) {
                 Some(def) => {
@@ -117,7 +108,10 @@ pub fn register(lua: &Lua) -> LuaResult<()> {
 mod tests {
     use super::*;
     use crate::scripting::ScriptEngine;
+    use crate::world::World;
     use crate::world::WorldConfig;
+    use std::cell::RefCell;
+    use std::rc::Rc;
 
     fn setup() -> ScriptEngine {
         let engine = ScriptEngine::new().unwrap();

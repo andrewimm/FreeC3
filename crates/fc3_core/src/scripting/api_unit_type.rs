@@ -1,12 +1,18 @@
-use std::cell::RefCell;
-use std::rc::Rc;
-
 use mlua::{Lua, Result as LuaResult, Table, Value};
 
+use crate::scripting::api_engine::shared_world;
 use crate::scripting::api_unit;
 use crate::types::UnitTypeId;
 use crate::unit_type::UnitType;
-use crate::world::World;
+
+/// Reads an optional array of strings from a definition table. A missing field, or one
+/// that is not a table, is an empty list.
+fn string_list(table: &Table, key: &str) -> LuaResult<Vec<String>> {
+    match table.get::<Value>(key) {
+        Ok(Value::Table(list)) => list.sequence_values().collect(),
+        _ => Ok(Vec::new()),
+    }
+}
 
 /// Register the `UnitType` Lua global table with its API functions.
 pub fn register(lua: &Lua) -> LuaResult<()> {
@@ -32,29 +38,8 @@ pub fn register(lua: &Lua) -> LuaResult<()> {
             let cost: i32 = table.get("cost").unwrap_or(0);
             let category: String = table.get("category").unwrap_or_default();
 
-            // Read traits array
-            let traits: Vec<String> = match table.get::<Value>("traits") {
-                Ok(Value::Table(t)) => {
-                    let mut v = Vec::new();
-                    for pair in t.sequence_values::<String>() {
-                        v.push(pair?);
-                    }
-                    v
-                }
-                _ => Vec::new(),
-            };
-
-            // Read actions array
-            let actions: Vec<String> = match table.get::<Value>("actions") {
-                Ok(Value::Table(t)) => {
-                    let mut v = Vec::new();
-                    for pair in t.sequence_values::<String>() {
-                        v.push(pair?);
-                    }
-                    v
-                }
-                _ => Vec::new(),
-            };
+            let traits = string_list(&table, "traits")?;
+            let actions = string_list(&table, "actions")?;
 
             // Optional fields
             let replaces: Option<UnitTypeId> = table
@@ -77,10 +62,7 @@ pub fn register(lua: &Lua) -> LuaResult<()> {
 
             // Register the unit type in the world
             let assigned_id = {
-                let world = lua
-                    .app_data_ref::<Rc<RefCell<World>>>()
-                    .ok_or_else(|| mlua::Error::external("world not initialized"))?
-                    .clone();
+                let world = shared_world(lua)?;
                 let mut world = world.borrow_mut();
 
                 let ut = UnitType {
@@ -111,10 +93,7 @@ pub fn register(lua: &Lua) -> LuaResult<()> {
     ut_table.set(
         "get_traits",
         lua.create_function(|lua, uid_int: i64| {
-            let world = lua
-                .app_data_ref::<Rc<RefCell<World>>>()
-                .ok_or_else(|| mlua::Error::external("world not initialized"))?
-                .clone();
+            let world = shared_world(lua)?;
             let world = world.borrow();
             let uid = api_unit::lua_to_unit_id(uid_int);
             let idx = match world.units.get(uid) {
@@ -126,11 +105,8 @@ pub fn register(lua: &Lua) -> LuaResult<()> {
                 Some(t) => t,
                 None => return Ok(Value::Nil),
             };
-            let result = lua.create_table()?;
-            for (i, trait_name) in ut.traits.iter().enumerate() {
-                result.set(i + 1, trait_name.as_str())?;
-            }
-            Ok(Value::Table(result))
+            let traits = lua.create_sequence_from(ut.traits.iter().map(String::as_str))?;
+            Ok(Value::Table(traits))
         })?,
     )?;
 
@@ -139,10 +115,7 @@ pub fn register(lua: &Lua) -> LuaResult<()> {
     ut_table.set(
         "get",
         lua.create_function(|lua, (name, field): (String, String)| {
-            let world = lua
-                .app_data_ref::<Rc<RefCell<World>>>()
-                .ok_or_else(|| mlua::Error::external("world not initialized"))?
-                .clone();
+            let world = shared_world(lua)?;
             let world = world.borrow();
             let ut = match world.unit_types.get_by_name(&name) {
                 Some(t) => t,
@@ -174,7 +147,10 @@ pub fn register(lua: &Lua) -> LuaResult<()> {
 mod tests {
     use super::*;
     use crate::scripting::ScriptEngine;
+    use crate::world::World;
     use crate::world::WorldConfig;
+    use std::cell::RefCell;
+    use std::rc::Rc;
 
     fn setup() -> ScriptEngine {
         let engine = ScriptEngine::new().unwrap();

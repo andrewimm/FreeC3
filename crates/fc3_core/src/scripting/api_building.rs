@@ -1,10 +1,7 @@
-use std::cell::RefCell;
-use std::rc::Rc;
-
 use mlua::{Lua, Result as LuaResult, Table, Value};
 
 use crate::building::BuildingDef;
-use crate::world::World;
+use crate::scripting::api_engine::shared_world;
 
 /// Register the `Building` Lua global table with `define` and `get` functions.
 pub fn register(lua: &Lua) -> LuaResult<()> {
@@ -41,10 +38,7 @@ pub fn register(lua: &Lua) -> LuaResult<()> {
             }
             handlers.set(id.as_str(), handler_entry)?;
 
-            let world = lua
-                .app_data_ref::<Rc<RefCell<World>>>()
-                .ok_or_else(|| mlua::Error::external("world not initialized"))?
-                .clone();
+            let world = shared_world(lua)?;
             let mut world = world.borrow_mut();
             world.building_registry.register(BuildingDef {
                 id,
@@ -62,10 +56,7 @@ pub fn register(lua: &Lua) -> LuaResult<()> {
     building_table.set(
         "get",
         lua.create_function(|lua, building_id: String| {
-            let world = lua
-                .app_data_ref::<Rc<RefCell<World>>>()
-                .ok_or_else(|| mlua::Error::external("world not initialized"))?
-                .clone();
+            let world = shared_world(lua)?;
             let world = world.borrow();
             match world.building_registry.get(&building_id) {
                 Some(def) => {
@@ -74,10 +65,8 @@ pub fn register(lua: &Lua) -> LuaResult<()> {
                     result.set("name", def.name.as_str())?;
                     result.set("cost", def.cost)?;
                     result.set("maintenance", def.maintenance)?;
-                    let requires = lua.create_table()?;
-                    for (i, req) in def.requires.iter().enumerate() {
-                        requires.set(i + 1, req.as_str())?;
-                    }
+                    let requires =
+                        lua.create_sequence_from(def.requires.iter().map(String::as_str))?;
                     result.set("requires", requires)?;
                     Ok(Value::Table(result))
                 }
@@ -100,7 +89,10 @@ pub fn register(lua: &Lua) -> LuaResult<()> {
 mod tests {
     use super::*;
     use crate::scripting::ScriptEngine;
+    use crate::world::World;
     use crate::world::WorldConfig;
+    use std::cell::RefCell;
+    use std::rc::Rc;
 
     fn setup() -> ScriptEngine {
         let engine = ScriptEngine::new().unwrap();

@@ -1,11 +1,8 @@
-use std::cell::RefCell;
-use std::rc::Rc;
-
 use mlua::{Lua, Result as LuaResult, Value};
 
 use crate::dynamic::AttrValue;
 use crate::id::UnitId;
-use crate::world::World;
+use crate::scripting::api_engine::shared_world;
 
 /// Encode a `UnitId` as a single Lua integer: `(generation << 32) | index`.
 pub fn unit_id_to_lua(id: UnitId) -> i64 {
@@ -28,10 +25,7 @@ pub fn register(lua: &Lua) -> LuaResult<()> {
     unit_table.set(
         "get",
         lua.create_function(|lua, (uid_int, attr): (i64, String)| {
-            let world = lua
-                .app_data_ref::<Rc<RefCell<World>>>()
-                .ok_or_else(|| mlua::Error::external("world not initialized"))?
-                .clone();
+            let world = shared_world(lua)?;
             let world = world.borrow();
             let uid = lua_to_unit_id(uid_int);
             let idx = match world.units.get(uid) {
@@ -77,10 +71,7 @@ pub fn register(lua: &Lua) -> LuaResult<()> {
     unit_table.set(
         "set",
         lua.create_function(|lua, (uid_int, attr, value): (i64, String, Value)| {
-            let world = lua
-                .app_data_ref::<Rc<RefCell<World>>>()
-                .ok_or_else(|| mlua::Error::external("world not initialized"))?
-                .clone();
+            let world = shared_world(lua)?;
             let mut world = world.borrow_mut();
             let uid = lua_to_unit_id(uid_int);
             let idx = match world.units.get(uid) {
@@ -181,10 +172,7 @@ pub fn register(lua: &Lua) -> LuaResult<()> {
     unit_table.set(
         "consume",
         lua.create_function(|lua, (uid_int, reason): (i64, String)| {
-            let world = lua
-                .app_data_ref::<Rc<RefCell<World>>>()
-                .ok_or_else(|| mlua::Error::external("world not initialized"))?
-                .clone();
+            let world = shared_world(lua)?;
             let mut world = world.borrow_mut();
             let uid = lua_to_unit_id(uid_int);
             if !world.units.destroy(uid) {
@@ -211,7 +199,10 @@ mod tests {
     use crate::scripting::ScriptEngine;
     use crate::types::{PlayerId, TileCoord, UnitTypeId};
     use crate::unit_type::UnitType;
+    use crate::world::World;
     use crate::world::WorldConfig;
+    use std::cell::RefCell;
+    use std::rc::Rc;
 
     fn make_warrior() -> UnitType {
         UnitType {

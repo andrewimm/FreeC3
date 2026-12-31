@@ -7,6 +7,14 @@ use rand::Rng;
 use crate::dynamic::{AttrValue, ColType};
 use crate::world::World;
 
+/// The world the API functions read and write, stored in the Lua state's app data.
+pub(super) fn shared_world(lua: &Lua) -> LuaResult<Rc<RefCell<World>>> {
+    let world = lua
+        .app_data_ref::<Rc<RefCell<World>>>()
+        .ok_or_else(|| mlua::Error::external("world not initialized"))?;
+    Ok(world.clone())
+}
+
 /// Register the `Engine` Lua global table with utility functions.
 pub fn register(lua: &Lua) -> LuaResult<()> {
     let engine_table = lua.create_table()?;
@@ -24,10 +32,7 @@ pub fn register(lua: &Lua) -> LuaResult<()> {
     engine_table.set(
         "random",
         lua.create_function(|lua, (min, max): (i64, i64)| {
-            let world = lua
-                .app_data_ref::<Rc<RefCell<World>>>()
-                .ok_or_else(|| mlua::Error::external("world not initialized"))?
-                .clone();
+            let world = shared_world(lua)?;
             let mut world = world.borrow_mut();
             let value = world.rng.gen_range(min..=max);
             world.rng_calls += 1;
@@ -42,10 +47,7 @@ pub fn register(lua: &Lua) -> LuaResult<()> {
         "register_attribute",
         lua.create_function(
             |lua, (store_name, attr_name, type_name, default): (String, String, String, Value)| {
-                let world = lua
-                    .app_data_ref::<Rc<RefCell<World>>>()
-                    .ok_or_else(|| mlua::Error::external("world not initialized"))?
-                    .clone();
+                let world = shared_world(lua)?;
                 let mut world = world.borrow_mut();
 
                 let (col_type, default_val) = match type_name.as_str() {

@@ -1,10 +1,7 @@
-use std::cell::RefCell;
-use std::rc::Rc;
-
 use mlua::{Lua, Result as LuaResult, Table, Value};
 
 use crate::civilization::CivDef;
-use crate::world::World;
+use crate::scripting::api_engine::shared_world;
 
 /// Register the `Civilization` Lua global table with `define`, `get`, and `all` functions.
 pub fn register(lua: &Lua) -> LuaResult<()> {
@@ -26,10 +23,7 @@ pub fn register(lua: &Lua) -> LuaResult<()> {
                 .get("noun")
                 .unwrap_or_else(|_| format!("{adjective}s"));
 
-            let world = lua
-                .app_data_ref::<Rc<RefCell<World>>>()
-                .ok_or_else(|| mlua::Error::external("world not initialized"))?
-                .clone();
+            let world = shared_world(lua)?;
             let mut world = world.borrow_mut();
             world.civilization_registry.register(CivDef {
                 id,
@@ -47,10 +41,7 @@ pub fn register(lua: &Lua) -> LuaResult<()> {
     civ_table.set(
         "get",
         lua.create_function(|lua, civ_id: String| {
-            let world = lua
-                .app_data_ref::<Rc<RefCell<World>>>()
-                .ok_or_else(|| mlua::Error::external("world not initialized"))?
-                .clone();
+            let world = shared_world(lua)?;
             let world = world.borrow();
             match world.civilization_registry.get(&civ_id) {
                 Some(def) => {
@@ -71,16 +62,10 @@ pub fn register(lua: &Lua) -> LuaResult<()> {
     civ_table.set(
         "all",
         lua.create_function(|lua, ()| {
-            let world = lua
-                .app_data_ref::<Rc<RefCell<World>>>()
-                .ok_or_else(|| mlua::Error::external("world not initialized"))?
-                .clone();
+            let world = shared_world(lua)?;
             let world = world.borrow();
-            let result = lua.create_table()?;
-            for (i, civ) in world.civilization_registry.all().iter().enumerate() {
-                result.set(i + 1, civ.id.as_str())?;
-            }
-            Ok(result)
+            let civs = world.civilization_registry.all();
+            lua.create_sequence_from(civs.iter().map(|civ| civ.id.as_str()))
         })?,
     )?;
 
@@ -92,7 +77,10 @@ pub fn register(lua: &Lua) -> LuaResult<()> {
 mod tests {
     use super::*;
     use crate::scripting::ScriptEngine;
+    use crate::world::World;
     use crate::world::WorldConfig;
+    use std::cell::RefCell;
+    use std::rc::Rc;
 
     fn setup() -> ScriptEngine {
         let engine = ScriptEngine::new().unwrap();
