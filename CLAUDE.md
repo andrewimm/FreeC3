@@ -38,7 +38,7 @@ If a task seems to require breaking one of these, stop and raise it.
 
 ## Difficulty
 
-A game is played at one level (`mods/base/difficulty.lua`), and a level holds two sets of the same constants: `human` for the players that people play, `ai` for those the computer plays. A rule that a level changes reads its number with `difficulty_constants(player)`, never from a global, and a new such number gets a standard value there and its value at each level. The engine only knows which level the game has and which players are human (`GameConfig.difficulty`, `GameConfig.human_players`).
+A game is played at one level (`mods/base/difficulty.lua`), and a level holds two sets of the same constants: `human` for the players that people play, `ai` for those the computer plays. A rule that a level changes reads its number with `difficulty_constants(player)`, never from a global, and a new such number gets a standard value there and its value at each level. Levels are defined with `define_difficulty_level`, which fills in the standard value of whatever a level does not mention; a mod can add a level or define one again with it. The engine only knows which level the game has and which players are human (`GameConfig.difficulty`, `GameConfig.human_players`).
 
 ## Saved games
 

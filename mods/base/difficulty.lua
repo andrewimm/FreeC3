@@ -5,7 +5,7 @@
 
 -- What a player plays by where its level says nothing else: nobody is given
 -- anything, and nothing is taken from anybody
-local STANDARD = {
+DIFFICULTY_STANDARD = {
     -- What it costs a city to grow and to build, in tenths of the cost as it is
     -- defined
     cost_factor = 10,
@@ -30,23 +30,26 @@ local STANDARD = {
 local function constants(given)
     given = given or {}
     local set = {}
-    for key, value in pairs(STANDARD) do
+    for key, value in pairs(DIFFICULTY_STANDARD) do
         set[key] = value
     end
     for key, value in pairs(given) do
         set[key] = value
     end
     set.start_units = {}
-    for role, count in pairs(STANDARD.start_units) do
+    for role, count in pairs(DIFFICULTY_STANDARD.start_units) do
         set.start_units[role] = (given.start_units and given.start_units[role]) or count
     end
     return set
 end
 
--- Defines a level. `human` and `ai` say where the players of each kind leave
--- the standard constants. The computer trades with itself at `ai_trade_rate`
--- percent, which no rule reads yet.
-local function define_level(level)
+--- Defines a level of difficulty, or defines one again under the same id.
+--- `human` and `ai` say where the players of each kind leave the standard
+--- constants: what they do not mention stays standard, so a level names only
+--- what it changes. The computer trades with itself at `ai_trade_rate` percent,
+--- which no rule reads yet. For any mod: use this, and not Difficulty.define,
+--- for a level that the rules here are to play by.
+function define_difficulty_level(level)
     level.human = constants(level.human)
     level.ai = constants(level.ai)
     Difficulty.define(level)
@@ -54,7 +57,7 @@ end
 
 -- From the easiest to the hardest. The first two make things easier for the
 -- people who play; from the fourth on the computer is helped along.
-define_level({
+define_difficulty_level({
     id = "chieftain",
     name = "Chieftain",
     human = {content_citizens = 4, barbarian_attack_bonus = 800, optimal_cities_percent = 100},
@@ -62,7 +65,7 @@ define_level({
     ai_trade_rate = 110,
 })
 
-define_level({
+define_difficulty_level({
     id = "warlord",
     name = "Warlord",
     human = {content_citizens = 3, barbarian_attack_bonus = 400, optimal_cities_percent = 95},
@@ -70,7 +73,7 @@ define_level({
     ai_trade_rate = 120,
 })
 
-define_level({
+define_difficulty_level({
     id = "regent",
     name = "Regent",
     human = {content_citizens = 2, barbarian_attack_bonus = 200, optimal_cities_percent = 90},
@@ -78,7 +81,7 @@ define_level({
     ai_trade_rate = 130,
 })
 
-define_level({
+define_difficulty_level({
     id = "monarch",
     name = "Monarch",
     human = {content_citizens = 2, barbarian_attack_bonus = 100, optimal_cities_percent = 85},
@@ -92,7 +95,7 @@ define_level({
     ai_trade_rate = 140,
 })
 
-define_level({
+define_difficulty_level({
     id = "emperor",
     name = "Emperor",
     human = {content_citizens = 1, barbarian_attack_bonus = 50, optimal_cities_percent = 80},
@@ -106,7 +109,7 @@ define_level({
     ai_trade_rate = 150,
 })
 
-define_level({
+define_difficulty_level({
     id = "demigod",
     name = "Demigod",
     human = {content_citizens = 1, barbarian_attack_bonus = 25, optimal_cities_percent = 70},
@@ -120,7 +123,7 @@ define_level({
     ai_trade_rate = 160,
 })
 
-define_level({
+define_difficulty_level({
     id = "deity",
     name = "Deity",
     human = {content_citizens = 1, barbarian_attack_bonus = 0, optimal_cities_percent = 60},
@@ -134,7 +137,7 @@ define_level({
     ai_trade_rate = 170,
 })
 
-define_level({
+define_difficulty_level({
     id = "sid",
     name = "Sid",
     human = {content_citizens = 1, barbarian_attack_bonus = 0, optimal_cities_percent = 50},
@@ -154,7 +157,7 @@ DEFAULT_DIFFICULTY = "regent"
 --- The constants a player plays by: those its level has for it, or the standard
 --- ones in a game without a level.
 function difficulty_constants(player)
-    return (player and Difficulty.forPlayer(player)) or STANDARD
+    return (player and Difficulty.forPlayer(player)) or DIFFICULTY_STANDARD
 end
 
 --- A cost in food or shields as a player pays it. What costs something never

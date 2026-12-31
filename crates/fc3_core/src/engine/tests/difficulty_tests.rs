@@ -358,3 +358,59 @@ fn test_a_scenario_that_names_no_level_is_played_at_regent() {
     };
     assert_eq!(error, Some(expected));
 }
+
+/// A constant of the level the game is at, as the rules read it for a player.
+fn constant(engine: &Engine, player: PlayerId, key: &str) -> i64 {
+    let read = format!("return difficulty_constants({}).{key}", player.0);
+    engine.scripts.lua.load(read).eval().unwrap()
+}
+
+#[test]
+fn test_a_level_that_a_mod_adds_names_only_what_it_changes() {
+    let engine = game_at("regent");
+    let lua = &engine.scripts.lua;
+    lua.load(
+        r#"define_difficulty_level({
+            id = "tough", name = "Tough",
+            ai = { free_units = 7, start_units = { worker = 3 } },
+        })
+        Difficulty.set("tough")"#,
+    )
+    .exec()
+    .unwrap();
+
+    assert_eq!(engine.difficulty_name().as_deref(), Some("Tough"));
+    assert_eq!(constant(&engine, COMPUTER, "free_units"), 7);
+    assert_eq!(constant(&engine, COMPUTER, "start_units.worker"), 3);
+    // What it does not mention is standard, for the computer and for people
+    assert_eq!(constant(&engine, COMPUTER, "cost_factor"), 10);
+    assert_eq!(constant(&engine, COMPUTER, "start_units.settler"), 0);
+    assert_eq!(constant(&engine, HUMAN, "free_units"), 0);
+    assert_eq!(constant(&engine, HUMAN, "content_citizens"), 2);
+}
+
+#[test]
+fn test_a_mod_can_define_a_level_of_the_base_rules_again() {
+    let engine = game_at("deity");
+    assert_eq!(constant(&engine, COMPUTER, "cost_factor"), 6);
+    let lua = &engine.scripts.lua;
+    lua.load(
+        r#"define_difficulty_level({ id = "deity", name = "Deity", ai = { cost_factor = 5 } })"#,
+    )
+    .exec()
+    .unwrap();
+
+    assert_eq!(constant(&engine, COMPUTER, "cost_factor"), 5);
+    // The level is what was defined last, not that laid over what it was
+    assert_eq!(constant(&engine, COMPUTER, "free_units"), 0);
+    // It keeps its place among the levels
+    let world = engine.world.borrow();
+    let ids: Vec<&str> = world
+        .difficulty_registry
+        .all()
+        .iter()
+        .map(|level| level.id.as_str())
+        .collect();
+    assert_eq!(ids.len(), 8);
+    assert_eq!(ids[6], "deity");
+}
