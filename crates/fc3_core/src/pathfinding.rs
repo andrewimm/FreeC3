@@ -166,8 +166,8 @@ pub fn find_path(
     }
 
     let mut open = BinaryHeap::new();
-    let mut g_costs: HashMap<TileCoord, i32> = HashMap::new();
-    let mut came_from: HashMap<TileCoord, TileCoord> = HashMap::new();
+    // For each tile reached: the cost of the best path to it, and the tile before it
+    let mut reached: HashMap<TileCoord, (i32, TileCoord)> = HashMap::new();
 
     // Precompute the start→goal vector for cross-product tie-breaking.
     // This measures how far each explored node deviates from the straight
@@ -183,16 +183,16 @@ pub fn find_path(
         steps: 0,
         line_deviation: 0,
     });
-    g_costs.insert(start, 0);
+    reached.insert(start, (0, start));
 
     while let Some(current) = open.pop() {
         if current.coord == goal {
             // Reconstruct path
             let mut path = vec![goal];
             let mut node = goal;
-            while let Some(&prev) = came_from.get(&node) {
-                path.push(prev);
-                node = prev;
+            while node != start {
+                node = reached[&node].1;
+                path.push(node);
             }
             path.reverse();
 
@@ -214,10 +214,9 @@ pub fn find_path(
         }
 
         // Skip if we've found a better path to this node already
-        let current_g = match g_costs.get(&current.coord) {
-            Some(&g) if g < current.g_cost => continue,
-            _ => current.g_cost,
-        };
+        if reached[&current.coord].0 < current.g_cost {
+            continue;
+        }
 
         for neighbor in neighbors_fn(current.coord) {
             let move_cost = cost_fn(current.coord, neighbor);
@@ -225,12 +224,11 @@ pub fn find_path(
                 continue;
             }
 
-            let new_g = current_g.saturating_add(move_cost);
-            let existing_g = g_costs.get(&neighbor).copied().unwrap_or(i32::MAX);
+            let new_g = current.g_cost.saturating_add(move_cost);
+            let best_g = reached.get(&neighbor).map_or(i32::MAX, |&(g, _)| g);
 
-            if new_g < existing_g {
-                g_costs.insert(neighbor, new_g);
-                came_from.insert(neighbor, current.coord);
+            if new_g < best_g {
+                reached.insert(neighbor, (new_g, current.coord));
                 let h = heuristic_fn(neighbor, goal);
                 let dx = neighbor.x as i64 - start.x as i64;
                 let dy = neighbor.y as i64 - start.y as i64;
