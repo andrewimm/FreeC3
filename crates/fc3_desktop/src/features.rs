@@ -48,6 +48,15 @@ pub fn relief_of(terrain: Terrain) -> Option<Relief> {
     }
 }
 
+/// Whether a tile is in the cold: one of the eight tiles around it is tundra or ice.
+/// Mountains there are snow-capped.
+fn in_the_cold(shape: MapShape, known: &KnownTiles, coord: TileCoord) -> bool {
+    (-1..=1)
+        .flat_map(|dy| (-1..=1).map(move |dx| (dx, dy)))
+        .filter_map(|(dx, dy)| shape.neighbor(coord.x, coord.y, dx, dy))
+        .any(|key| matches!(known.get(&key), Some((Terrain::Tundra | Terrain::Ice, _))))
+}
+
 /// A fixed, evenly spread number for a tile, for choosing among interchangeable
 /// sprites so that neighbors differ but a tile never changes.
 fn tile_hash(x: u32, y: u32) -> u32 {
@@ -130,6 +139,11 @@ pub fn tile_feature(
     }
 
     if let Some(relief) = relief_of(terrain) {
+        let relief = if relief == Relief::Mountain && in_the_cold(shape, known, coord) {
+            Relief::SnowMountain
+        } else {
+            relief
+        };
         return Some(Feature::Relief {
             relief,
             cover: vegetation,
@@ -427,6 +441,40 @@ mod tests {
         let neighbors = edge_neighbors(TORUS, &known, at(5, 5));
         let mask = relief_mask(at(5, 5), &neighbors, |_, other| other == (6, 5));
         assert_eq!(mask, 8);
+    }
+
+    #[test]
+    fn test_mountain_beside_tundra_or_ice_is_snow_capped() {
+        let relief = |terrain: Terrain, around: &[((u32, u32), Terrain)]| {
+            let mut known = map(around);
+            known.insert((5, 5), (terrain, 2));
+            match tile_feature(TORUS, &known, at(5, 5), terrain, Vegetation::None) {
+                Some(Feature::Relief { relief, .. }) => relief,
+                other => panic!("expected relief, got {other:?}"),
+            }
+        };
+        // Diagonal neighbors count as well as edge neighbors
+        assert_eq!(
+            relief(Terrain::Mountain, &[((4, 4), Terrain::Tundra)]),
+            Relief::SnowMountain
+        );
+        assert_eq!(
+            relief(Terrain::Mountain, &[((6, 5), Terrain::Ice)]),
+            Relief::SnowMountain
+        );
+        // Tundra two tiles away is too far, and so is warm ground next door
+        assert_eq!(
+            relief(
+                Terrain::Mountain,
+                &[((7, 5), Terrain::Tundra), ((4, 5), Terrain::Grassland)]
+            ),
+            Relief::Mountain
+        );
+        // Hills have no snow-capped art
+        assert_eq!(
+            relief(Terrain::Hill, &[((4, 5), Terrain::Tundra)]),
+            Relief::Hill
+        );
     }
 
     #[test]

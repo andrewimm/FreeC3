@@ -41,12 +41,13 @@ const BASE_SHEETS: [(&str, [Terrain; 3]); 7] = [
 ];
 
 /// Every other sheet the map is drawn from.
-const OVERLAY_SHEETS: [(Sheet, &str); 12] = [
+const OVERLAY_SHEETS: [(Sheet, &str); 13] = [
     (Sheet::Fog, "FogOfWar.pcx"),
     (Sheet::Hills, "xhills.pcx"),
     (Sheet::HillForests, "hill forests.pcx"),
     (Sheet::HillJungle, "hill jungle.pcx"),
     (Sheet::Mountains, "Mountains.pcx"),
+    (Sheet::MountainsSnow, "Mountains-snow.pcx"),
     (Sheet::MountainForests, "mountain forests.pcx"),
     (Sheet::MountainJungles, "mountain jungles.pcx"),
     (Sheet::GrasslandForests, "grassland forests.pcx"),
@@ -88,6 +89,7 @@ enum Sheet {
     HillForests,
     HillJungle,
     Mountains,
+    MountainsSnow,
     MountainForests,
     MountainJungles,
     GrasslandForests,
@@ -102,6 +104,8 @@ enum Sheet {
 pub enum Relief {
     Hill,
     Mountain,
+    /// A mountain in the cold, with snow on its peak.
+    SnowMountain,
 }
 
 /// The groups of sprites on a forest sheet. Each group is two rows of cells.
@@ -301,6 +305,27 @@ impl AtlasLayout {
         let cell = (placement.width / grid, placement.height / grid);
         self.cell(sheet, cell, index % grid, index / grid)
     }
+}
+
+/// The sheets that can draw a raised tile, best first: the wooded one for its cover,
+/// the snow-capped one, then the bare one, which stands in where the others are
+/// missing or do not apply.
+fn relief_sheets(relief: Relief, cover: Vegetation) -> [Option<Sheet>; 3] {
+    let mountain = matches!(relief, Relief::Mountain | Relief::SnowMountain);
+    let wooded = match (mountain, cover) {
+        (_, Vegetation::None) => None,
+        (false, Vegetation::Forest) => Some(Sheet::HillForests),
+        (false, Vegetation::Jungle) => Some(Sheet::HillJungle),
+        (true, Vegetation::Forest) => Some(Sheet::MountainForests),
+        (true, Vegetation::Jungle) => Some(Sheet::MountainJungles),
+    };
+    let snowy = (relief == Relief::SnowMountain).then_some(Sheet::MountainsSnow);
+    let bare = if mountain {
+        Sheet::Mountains
+    } else {
+        Sheet::Hills
+    };
+    [wooded, snowy, Some(bare)]
 }
 
 /// Choose the base terrain sheet and the sprite on it for a junction whose corner
@@ -507,22 +532,10 @@ impl TerrainAtlas {
     /// runs into instead of sloping down to the ground: NW = 1, NE = 2, SW = 4, SE = 8.
     /// `cover` picks the wooded variant of the sheet.
     pub fn relief_sprite(&self, relief: Relief, cover: Vegetation, mask: u32) -> Option<Sprite> {
-        let bare = match relief {
-            Relief::Hill => Sheet::Hills,
-            Relief::Mountain => Sheet::Mountains,
-        };
-        let wooded = match (relief, cover) {
-            (_, Vegetation::None) => bare,
-            (Relief::Hill, Vegetation::Forest) => Sheet::HillForests,
-            (Relief::Hill, Vegetation::Jungle) => Sheet::HillJungle,
-            (Relief::Mountain, Vegetation::Forest) => Sheet::MountainForests,
-            (Relief::Mountain, Vegetation::Jungle) => Sheet::MountainJungles,
-        };
-        let sheet = if self.layout.has(wooded) {
-            wooded
-        } else {
-            bare
-        };
+        let sheet = relief_sheets(relief, cover)
+            .into_iter()
+            .flatten()
+            .find(|sheet| self.layout.has(*sheet))?;
         self.layout
             .grid_cell(sheet, RELIEF_GRID, mask % (RELIEF_GRID * RELIEF_GRID))
     }
@@ -699,6 +712,34 @@ mod tests {
         );
         assert_eq!(layout.sheets[&Sheet::Mountains].y, 288);
         assert_eq!((layout.width, layout.height), (1152 + 512, 1152));
+    }
+
+    #[test]
+    fn test_relief_sheets_prefer_cover_then_snow_then_bare() {
+        assert_eq!(
+            relief_sheets(Relief::SnowMountain, Vegetation::None),
+            [None, Some(Sheet::MountainsSnow), Some(Sheet::Mountains)]
+        );
+        assert_eq!(
+            relief_sheets(Relief::SnowMountain, Vegetation::Forest),
+            [
+                Some(Sheet::MountainForests),
+                Some(Sheet::MountainsSnow),
+                Some(Sheet::Mountains)
+            ]
+        );
+        assert_eq!(
+            relief_sheets(Relief::Mountain, Vegetation::Jungle),
+            [Some(Sheet::MountainJungles), None, Some(Sheet::Mountains)]
+        );
+        assert_eq!(
+            relief_sheets(Relief::Hill, Vegetation::Forest),
+            [Some(Sheet::HillForests), None, Some(Sheet::Hills)]
+        );
+        assert_eq!(
+            relief_sheets(Relief::Hill, Vegetation::None),
+            [None, None, Some(Sheet::Hills)]
+        );
     }
 
     #[test]
