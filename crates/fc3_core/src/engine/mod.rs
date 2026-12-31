@@ -14,7 +14,7 @@ use std::rc::Rc;
 use serde::{Deserialize, Serialize};
 
 use crate::id::{CityId, UnitId};
-use crate::pathfinding::{MovementCostCache, PathResult, IMPASSABLE};
+use crate::pathfinding::{MovementCostCache, PathResult};
 use crate::protocol::{
     AvailableCommand, Command, CommandResult, Event, GameError, PlayerView, ProductionOption,
     TechOption,
@@ -410,8 +410,7 @@ impl Engine {
                 valid_destinations,
             } = &mut commands[index]
             {
-                valid_destinations
-                    .retain(|&to| self.tile_cost(*unit_id, unit_type_id, from, to) != IMPASSABLE);
+                self.retain_passable(*unit_id, unit_type_id, from, valid_destinations);
             }
         }
         commands.retain(|command| {

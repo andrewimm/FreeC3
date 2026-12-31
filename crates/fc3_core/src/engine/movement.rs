@@ -66,9 +66,9 @@ impl ZoneOfControl<'_> {
             if !self.near_enemies[tiles.idx(tile.x, tile.y)] {
                 return false;
             }
-            let neighbors = tiles.iter_neighbors(tile.x, tile.y);
-            for (slot, n) in beside.iter_mut().zip(neighbors) {
-                *slot = Some(tiles.idx(n.x, n.y));
+            let neighbors = tiles.neighbor_indices(tile.x, tile.y);
+            for (slot, idx) in beside.iter_mut().zip(neighbors) {
+                *slot = Some(idx);
             }
         }
         self.affected() && beside.into_iter().flatten().any(|idx| self.exerts(idx))
@@ -400,6 +400,45 @@ impl Engine {
             })
     }
 
+    /// Drops from `tiles` those that a unit may not enter, as `tile_cost` answers
+    /// for each of them. This is asked about every tile around every unit each time
+    /// a player's commands are listed, so the costs that the cache holds are read
+    /// with one look at the world and at the cache.
+    pub(super) fn retain_passable(
+        &self,
+        unit_id: UnitId,
+        unit_type_id: UnitTypeId,
+        from: TileCoord,
+        tiles: &mut Vec<TileCoord>,
+    ) {
+        // The cache is not to be read while a changed tile waits to be settled
+        let mut cached = [None; 8];
+        {
+            let world = self.world.borrow();
+            if world.changed_tiles.is_empty() {
+                let cache = self.movement_cache.borrow();
+                for (cost, to) in cached.iter_mut().zip(tiles.iter()) {
+                    *cost = cache.cached(unit_type_id, world.tiles.idx(to.x, to.y));
+                }
+            }
+        }
+
+        // The rules are asked for a cost the cache does not hold, and they may
+        // change the map as they answer: what was read is of no use after that
+        let mut read = cached.into_iter();
+        let mut asked = false;
+        tiles.retain(|&to| {
+            let cost = match read.next().flatten() {
+                Some(cost) if !asked => cost,
+                _ => {
+                    asked = true;
+                    self.tile_cost(unit_id, unit_type_id, from, to)
+                }
+            };
+            cost != IMPASSABLE
+        });
+    }
+
     /// Finds a path for a unit from `from` to `goal` using A*.
     /// Uses the movement cost cache and Lua hook for costs.
     /// Unseen tiles are assumed to cost 1 movement point, so that a path does not
@@ -522,14 +561,14 @@ impl Engine {
     pub(super) fn zone_of_control(&self, player: PlayerId, unit_id: UnitId) -> ZoneOfControl<'_> {
         let world = self.world.borrow();
         let tiles = &world.tiles;
-        let mut enemies = Vec::new();
+        let mut enemies = Vec::with_capacity(world.units.alive.len());
         let mut near_enemies = vec![false; tiles.terrain.len()];
         for (enemy, idx) in world.units.iter_alive() {
             if world.units.owner[idx] != player {
                 let pos = world.units.position[idx];
                 enemies.push((tiles.idx(pos.x, pos.y), enemy));
-                for n in tiles.iter_neighbors(pos.x, pos.y) {
-                    near_enemies[tiles.idx(n.x, n.y)] = true;
+                for beside in tiles.neighbor_indices(pos.x, pos.y) {
+                    near_enemies[beside] = true;
                 }
             }
         }

@@ -54,6 +54,12 @@ impl MovementCostCache {
         }
     }
 
+    /// The cost of entering the tile with index `tile_idx`, if the cache holds it.
+    pub fn cached(&self, unit_type: UnitTypeId, tile_idx: usize) -> Option<i32> {
+        let cost = *self.costs.get(unit_type.0 as usize)?.get(tile_idx)?;
+        (cost != UNKNOWN).then_some(cost)
+    }
+
     /// Returns the cached cost of entering the tile with index `tile_idx`, or
     /// computes it with `compute`, caches the result, and returns it.
     pub fn get_or_compute(

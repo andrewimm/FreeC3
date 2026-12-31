@@ -246,6 +246,33 @@ impl TileStore {
             .filter_map(move |&(dx, dy)| self.offset(x, y, dx, dy))
     }
 
+    /// The indices of the tiles that `neighbors` returns, in the same order.
+    pub fn neighbor_indices(&self, x: u32, y: u32) -> impl Iterator<Item = usize> {
+        let mut indices = [0; 8];
+        let mut count = 0;
+        if x >= 1 && x + 1 < self.width && y >= 1 && y + 1 < self.height {
+            // Away from the rim of the map nothing wraps and nothing is missing
+            let (center, width) = ((y * self.width + x) as usize, self.width as usize);
+            indices = [
+                center - width - 1,
+                center - width,
+                center - width + 1,
+                center - 1,
+                center + 1,
+                center + width - 1,
+                center + width,
+                center + width + 1,
+            ];
+            count = 8;
+        } else {
+            for tile in self.iter_neighbors(x, y) {
+                indices[count] = self.idx(tile.x, tile.y);
+                count += 1;
+            }
+        }
+        indices.into_iter().take(count)
+    }
+
     /// Returns the flat index into the per-player visibility array.
     #[inline]
     fn vis_idx(&self, player: PlayerId, x: u32, y: u32) -> usize {
@@ -291,6 +318,18 @@ impl TileStore {
         let (width, height) = (self.width, self.height);
         let (wrap_x, wrap_y) = (self.wrap_x, self.wrap_y);
         let visibility = self.player_visibility_mut(player);
+
+        // A square that lies on the map whole is so many stretches of its rows
+        let (left, top) = (x as i64 - range as i64, y as i64 - range as i64);
+        let (right, bottom) = (x as i64 + range as i64, y as i64 + range as i64);
+        if range >= 0 && left >= 0 && top >= 0 && right < width as i64 && bottom < height as i64 {
+            for row in top as usize..=bottom as usize {
+                let start = row * width as usize;
+                visibility[start + left as usize..=start + right as usize].fill(vis);
+            }
+            return;
+        }
+
         for dy in -range..=range {
             let Some(row) = shifted(y, dy, height, wrap_y) else {
                 continue;
@@ -320,6 +359,24 @@ fn shifted(pos: u32, delta: i32, size: u32, wraps: bool) -> Option<u32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_neighbor_indices_are_those_of_the_neighbors_in_order() {
+        for (wrap_x, wrap_y) in [(false, false), (true, false), (false, true), (true, true)] {
+            let store = TileStore::new(6, 4, wrap_x, wrap_y, Terrain::Grassland, 1);
+            for y in 0..4 {
+                for x in 0..6 {
+                    let expected: Vec<usize> = store
+                        .neighbors(x, y)
+                        .iter()
+                        .map(|tile| store.idx(tile.x, tile.y))
+                        .collect();
+                    let indices: Vec<usize> = store.neighbor_indices(x, y).collect();
+                    assert_eq!(indices, expected, "wrap {wrap_x} {wrap_y}, tile ({x}, {y})");
+                }
+            }
+        }
+    }
 
     /// What `set_visibility_around` must mark: each tile that `offset` reaches.
     fn seen_by_offsets(store: &TileStore, (x, y): (u32, u32), range: i32) -> Vec<bool> {
