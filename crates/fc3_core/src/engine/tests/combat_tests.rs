@@ -909,3 +909,31 @@ fn test_attacker_advances_after_killing_last_unit_in_stack() {
 }
 
 // ── City founding tests (Phase 6.3) ─────────────────────────────
+
+#[test]
+fn test_defense_bonuses_keep_strengths_whole_and_exact() {
+    let engine = Engine::new_game(&test_config()).unwrap();
+    let (attacker, defender, kind): (i64, i64, String) = engine
+        .scripts
+        .lua
+        .load(
+            r#"
+            local ctx = fire_hook("on_pre_combat", {
+                attacker_strength = 1,
+                defender_strength = 1,
+                defender_terrain = "hill",
+                defender_vegetation = "forest",
+                defender_in_city = true,
+                defender_fortified = true,
+            })
+            return ctx.attacker_strength, ctx.defender_strength,
+                math.type(ctx.defender_strength)
+            "#,
+        )
+        .eval()
+        .unwrap();
+
+    // Hill and forest 7/4, city 3/2, fortified 5/4: together 105/32
+    assert_eq!((attacker, defender), (32, 105));
+    assert_eq!(kind, "integer");
+}

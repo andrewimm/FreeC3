@@ -1,40 +1,46 @@
 -- combat.lua — Combat resolution for the base mod.
 -- Implements Civ3-style combat rounds and defense bonuses.
 
+-- Strengths are whole numbers, and only their ratio decides a fight. A defense
+-- bonus of num/den is therefore applied by multiplying the defender by num and
+-- the attacker by den, which keeps every bonus exact without fractions.
+local function scale_defender(ctx, num, den)
+    ctx.defender_strength = ctx.defender_strength * num
+    ctx.attacker_strength = ctx.attacker_strength * den
+end
+
 -- Terrain defense bonus (priority 40, before resolution)
 register_hook("on_pre_combat", function(ctx)
-    local terrain = ctx.defender_terrain
     local vegetation = ctx.defender_vegetation or "none"
 
-    local bonus = 0
-    -- Hill terrain bonus (50%)
-    if terrain == "hill" then
-        bonus = bonus + 0.5
+    -- In quarters: hills give 50%, forest and jungle 25%, and they add up
+    local quarters = 0
+    if ctx.defender_terrain == "hill" then
+        quarters = quarters + 2
     end
-    -- Vegetation bonus (25%) — stacks with hill
     if vegetation == "forest" or vegetation == "jungle" then
-        bonus = bonus + 0.25
+        quarters = quarters + 1
     end
 
-    if bonus > 0 then
-        ctx.defender_strength = ctx.defender_strength * (1 + bonus)
+    if quarters > 0 then
+        scale_defender(ctx, 4 + quarters, 4)
     end
 
     return ctx
 end, 40)
 
--- City defense bonus (priority 42, after terrain but before fortification)
+-- City defense bonus of 50% (priority 42, after terrain but before fortification)
 register_hook("on_pre_combat", function(ctx)
     if ctx.defender_in_city then
-        ctx.defender_strength = ctx.defender_strength * 1.5
+        scale_defender(ctx, 3, 2)
     end
     return ctx
 end, 42)
 
--- Fortification defense bonus (priority 45, before resolution)
+-- Fortification defense bonus of 25% (priority 45, before resolution)
 register_hook("on_pre_combat", function(ctx)
     if ctx.defender_fortified then
-        ctx.defender_strength = ctx.defender_strength * 1.25
+        scale_defender(ctx, 5, 4)
     end
     return ctx
 end, 45)
@@ -49,7 +55,8 @@ register_hook("on_resolve_combat", function(ctx)
     local def_hp = ctx.defender_hp
     local rounds = {}
     -- Attacker wins a round if roll <= threshold (out of 1000)
-    local threshold = math.floor((atk_str / (atk_str + def_str)) * 1000)
+    local total = atk_str + def_str
+    local threshold = total > 0 and (atk_str * 1000 // total) or 0
 
     while atk_hp > 0 and def_hp > 0 do
         local roll = Engine.random(1, 1000)
