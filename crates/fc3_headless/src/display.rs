@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::fmt::Write;
 
-use fc3_core::protocol::{CitySnapshot, Event, PlayerView, UnitSnapshot};
+use fc3_core::protocol::{CitySnapshot, Event, PlayerView};
 use fc3_core::tile::{Terrain, Vegetation, Visibility};
 use fc3_core::types::PlayerId;
 
@@ -27,6 +27,16 @@ const PLAYER_BG_COLORS: [&str; 6] = [
 
 const RESET: &str = "\x1b[0m";
 const DIM: &str = "\x1b[2m";
+
+/// Text color for a player's units and cities.
+fn fg_color(player: PlayerId) -> &'static str {
+    PLAYER_COLORS[player.0 as usize % PLAYER_COLORS.len()]
+}
+
+/// Background color for a player's territory.
+fn bg_color(player: PlayerId) -> &'static str {
+    PLAYER_BG_COLORS[player.0 as usize % PLAYER_BG_COLORS.len()]
+}
 
 /// Map terrain to a single ASCII character.
 fn terrain_char(terrain: Terrain, vegetation: Vegetation) -> char {
@@ -72,98 +82,55 @@ pub fn render_ascii(view: &PlayerView, map_width: u32, map_height: u32) -> Strin
         .map(|t| ((t.coord.x, t.coord.y), t))
         .collect();
 
-    // Group units by position: (x,y) -> list of unit snapshots
-    let mut units_by_pos: HashMap<(u32, u32), Vec<&UnitSnapshot>> = HashMap::new();
+    // The first unit at each position and how many are there
+    let mut units_at: HashMap<(u32, u32), (PlayerId, usize)> = HashMap::new();
     for u in &view.known_units {
-        units_by_pos
+        units_at
             .entry((u.position.x, u.position.y))
-            .or_default()
-            .push(u);
+            .or_insert((u.owner, 0))
+            .1 += 1;
     }
 
-    // Build city position lookup (own + known)
-    let mut city_at_pos: HashMap<(u32, u32), &CitySnapshot> = HashMap::new();
-    for c in &view.own_cities {
-        city_at_pos.insert((c.position.x, c.position.y), c);
-    }
-    for c in &view.known_cities {
-        city_at_pos.insert((c.position.x, c.position.y), c);
-    }
-
-    // Build tile ownership lookup from visible tiles
-    let mut tile_owner: HashMap<(u32, u32), PlayerId> = HashMap::new();
-    for tile in &view.visible_tiles {
-        if let Some(owner) = tile.owner {
-            tile_owner.insert((tile.coord.x, tile.coord.y), owner);
-        }
-    }
+    let city_at: HashMap<(u32, u32), &CitySnapshot> = view
+        .own_cities
+        .iter()
+        .chain(&view.known_cities)
+        .map(|c| ((c.position.x, c.position.y), c))
+        .collect();
 
     // Render grid
     for y in 0..map_height {
         for x in 0..map_width {
-            if let Some(tile) = tile_map.get(&(x, y)) {
-                // Determine background color from tile ownership
-                let bg = tile_owner
-                    .get(&(x, y))
-                    .map(|owner| PLAYER_BG_COLORS[owner.0 as usize % PLAYER_BG_COLORS.len()]);
-
-                // Check for city on this tile first (highest priority)
-                if let Some(city) = city_at_pos.get(&(x, y)) {
-                    let color_idx = city.owner.0 as usize % PLAYER_COLORS.len();
-                    if let Some(bg_color) = bg {
-                        write!(out, "{}{}^{}", bg_color, PLAYER_COLORS[color_idx], RESET).unwrap();
-                    } else {
-                        write!(out, "{}^{}", PLAYER_COLORS[color_idx], RESET).unwrap();
-                    }
-                }
-                // Then check for units
-                else if let Some(units) = units_by_pos.get(&(x, y)) {
-                    let first_unit = units[0];
-                    let color_idx = first_unit.owner.0 as usize % PLAYER_COLORS.len();
-                    let count = units.len();
-                    let ch = if count <= 9 {
-                        (b'0' + count as u8) as char
-                    } else {
-                        '+'
-                    };
-                    if let Some(bg_color) = bg {
-                        write!(
-                            out,
-                            "{}{}{}{}",
-                            bg_color, PLAYER_COLORS[color_idx], ch, RESET
-                        )
-                        .unwrap();
-                    } else {
-                        write!(out, "{}{}{}", PLAYER_COLORS[color_idx], ch, RESET).unwrap();
-                    }
-                } else if tile.visibility == Visibility::Revealed {
-                    write!(
-                        out,
-                        "{}{}{}",
-                        DIM,
-                        terrain_char(tile.terrain, tile.vegetation),
-                        RESET
-                    )
-                    .unwrap();
-                } else {
-                    // Visible terrain with optional ownership background
-                    if let Some(bg_color) = bg {
-                        write!(
-                            out,
-                            "{}{}{}",
-                            bg_color,
-                            terrain_char(tile.terrain, tile.vegetation),
-                            RESET
-                        )
-                        .unwrap();
-                    } else {
-                        out.push(terrain_char(tile.terrain, tile.vegetation));
-                    }
-                }
-            } else {
+            let Some(tile) = tile_map.get(&(x, y)) else {
                 // Unseen
                 out.push(' ');
-            }
+                continue;
+            };
+            let background = tile.owner.map(bg_color);
+
+            // A city takes priority over units, and units over terrain
+            let (color, ch) = if let Some(city) = city_at.get(&(x, y)) {
+                (fg_color(city.owner), '^')
+            } else if let Some(&(owner, count)) = units_at.get(&(x, y)) {
+                let ch = if count <= 9 {
+                    (b'0' + count as u8) as char
+                } else {
+                    '+'
+                };
+                (fg_color(owner), ch)
+            } else {
+                let ch = terrain_char(tile.terrain, tile.vegetation);
+                if tile.visibility == Visibility::Revealed {
+                    write!(out, "{DIM}{ch}{RESET}").unwrap();
+                } else if let Some(background) = background {
+                    write!(out, "{background}{ch}{RESET}").unwrap();
+                } else {
+                    out.push(ch);
+                }
+                continue;
+            };
+            let background = background.unwrap_or("");
+            write!(out, "{background}{color}{ch}{RESET}").unwrap();
         }
         writeln!(out).unwrap();
     }
@@ -173,12 +140,11 @@ pub fn render_ascii(view: &PlayerView, map_width: u32, map_height: u32) -> Strin
         writeln!(out).unwrap();
         writeln!(out, "Units:").unwrap();
         for u in &view.known_units {
-            let color_idx = u.owner.0 as usize % PLAYER_COLORS.len();
             let fortified = if u.fortified { " [fortified]" } else { "" };
             writeln!(
                 out,
                 "  {}{} (P{}) at ({},{}) — {}/{} HP, {} mv{}{}",
-                PLAYER_COLORS[color_idx],
+                fg_color(u.owner),
                 u.unit_type_name,
                 u.owner.0,
                 u.position.x,
@@ -194,16 +160,10 @@ pub fn render_ascii(view: &PlayerView, map_width: u32, map_height: u32) -> Strin
     }
 
     // City info section
-    let all_cities: Vec<&CitySnapshot> = view
-        .own_cities
-        .iter()
-        .chain(view.known_cities.iter())
-        .collect();
-    if !all_cities.is_empty() {
+    if !view.own_cities.is_empty() || !view.known_cities.is_empty() {
         writeln!(out).unwrap();
         writeln!(out, "Cities:").unwrap();
-        for c in &all_cities {
-            let color_idx = c.owner.0 as usize % PLAYER_COLORS.len();
+        for c in view.own_cities.iter().chain(&view.known_cities) {
             let prod_str = match (&c.producing, c.shield_stockpile) {
                 (Some(name), Some(shields)) => {
                     format!(", building {} ({} shields)", name, shields)
@@ -214,7 +174,12 @@ pub fn render_ascii(view: &PlayerView, map_width: u32, map_height: u32) -> Strin
             writeln!(
                 out,
                 "  {}{} (P{}, pop {}{}){}",
-                PLAYER_COLORS[color_idx], c.name, c.owner.0, c.population, prod_str, RESET,
+                fg_color(c.owner),
+                c.name,
+                c.owner.0,
+                c.population,
+                prod_str,
+                RESET,
             )
             .unwrap();
         }
@@ -393,7 +358,7 @@ pub fn format_event(event: &Event) -> String {
 mod tests {
     use super::*;
     use fc3_core::id::GenId;
-    use fc3_core::protocol::TileSnapshot;
+    use fc3_core::protocol::{TileSnapshot, UnitSnapshot};
     use fc3_core::types::{Direction, TileCoord};
 
     fn make_view() -> PlayerView {
