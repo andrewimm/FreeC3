@@ -73,10 +73,12 @@ pub struct World {
     #[serde(skip, default)]
     pub pending_city_ids: Vec<CityId>,
     /// Tiles whose terrain, vegetation, road, rivers or improvement the rules have
-    /// changed since the engine last brought what it derives from them up to date
-    /// (`Engine::settle_changes`).
+    /// changed, and cities they have changed, since the engine last brought what it
+    /// derives from them up to date (`Engine::settle_changes`).
     #[serde(skip, default)]
     pub changed_tiles: Vec<TileCoord>,
+    #[serde(skip, default)]
+    pub changed_cities: Vec<CityId>,
 }
 
 fn default_rng() -> ChaCha8Rng {
@@ -422,6 +424,7 @@ impl World {
             pending_events: Vec::new(),
             pending_city_ids: Vec::new(),
             changed_tiles: Vec::new(),
+            changed_cities: Vec::new(),
         }
     }
 }

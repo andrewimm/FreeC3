@@ -816,14 +816,19 @@ fn test_city_starvation_reduces_pop() {
     let city_id = found_city(&mut engine, PlayerId(0), TileCoord { x: 5, y: 5 }, "Rome");
     set_production_warrior(&mut engine, PlayerId(0), city_id);
 
-    // Set pop to 2, but zero food_per_turn so the city starves
+    // Two citizens eat 4 food a turn, and the city has none in store
     {
         let mut world = engine.world.borrow_mut();
         let idx = world.cities.get(city_id).unwrap();
         world.cities.population[idx] = 2;
-        world.cities.food_per_turn[idx] = 0; // 0 food, consumption = 2*2=4, net=-4
         world.cities.food_stockpile[idx] = 0;
     }
+    // Nothing grows on the land any more
+    let barren = r#"register_hook("on_calculate_tile_yield", function(ctx)
+            ctx.food = 0
+            return ctx
+        end, 900)"#;
+    engine.scripts.lua.load(barren).exec().unwrap();
 
     // End turn cycle
     engine.submit_command(PlayerId(0), Command::EndTurn);
@@ -859,13 +864,18 @@ fn test_city_pop1_cannot_starve_below_1() {
     let city_id = found_city(&mut engine, PlayerId(0), TileCoord { x: 5, y: 5 }, "Rome");
     set_production_warrior(&mut engine, PlayerId(0), city_id);
 
-    // Set food_per_turn to 0 at pop 1 — city should not go below 1
+    // No food at pop 1: the city should not go below 1
     {
         let mut world = engine.world.borrow_mut();
         let idx = world.cities.get(city_id).unwrap();
-        world.cities.food_per_turn[idx] = 0;
         world.cities.food_stockpile[idx] = 0;
     }
+    // Nothing grows on the land any more
+    let barren = r#"register_hook("on_calculate_tile_yield", function(ctx)
+            ctx.food = 0
+            return ctx
+        end, 900)"#;
+    engine.scripts.lua.load(barren).exec().unwrap();
 
     engine.submit_command(PlayerId(0), Command::EndTurn);
     let result = engine.submit_command(PlayerId(1), Command::EndTurn);

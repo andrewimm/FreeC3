@@ -587,8 +587,12 @@ impl Engine {
             );
         }
 
-        // The player's cities are processed with the yields of the land as it is now
+        // The player's cities are processed with yields that are worked out now: the
+        // rules may give something else than when the cities last changed
         self.settle_changes();
+        for city_id in self.cities_of(player) {
+            self.reassign_city_tiles(city_id);
+        }
 
         events.extend(self.process_city_food(player));
         events.extend(self.process_city_production(player));

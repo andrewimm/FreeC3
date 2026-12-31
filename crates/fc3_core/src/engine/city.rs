@@ -225,33 +225,41 @@ impl Engine {
         }
     }
 
-    /// Brings what the engine derives from tiles up to date with the tiles that the
+    /// Brings what the engine derives from tiles and cities up to date with what the
     /// rules changed since the last call: the cached movement costs, the worked
-    /// tiles and yields of every city with a changed tile in its radius, and what
-    /// each player sees. Called after every command and before a player's cities
-    /// are processed, so that a mine counts from the turn it is finished.
+    /// tiles, yields and growth threshold of every city that was changed or has a
+    /// changed tile in its radius, and what each player sees. Called after every
+    /// command and before a player's cities are processed, so that a mine counts
+    /// from the turn it is finished.
     pub(super) fn settle_changes(&self) {
-        let tiles = std::mem::take(&mut self.world.borrow_mut().changed_tiles);
-        if tiles.is_empty() {
-            return;
-        }
-        self.movement_cache.borrow_mut().invalidate();
-        let cities: Vec<CityId> = {
-            let world = self.world.borrow();
-            let near = |&(_, idx): &(CityId, usize)| {
+        let (tiles, mut cities) = {
+            let mut world = self.world.borrow_mut();
+            let tiles = std::mem::take(&mut world.changed_tiles);
+            let mut cities = std::mem::take(&mut world.changed_cities);
+            for (city_id, idx) in world.cities.iter_alive() {
                 let radius = Self::city_radius_static(&world.tiles, world.cities.position[idx]);
-                tiles.iter().any(|tile| radius.contains(tile))
-            };
-            let cities = world.cities.iter_alive().filter(near);
-            cities.map(|(city_id, _)| city_id).collect()
+                if tiles.iter().any(|tile| radius.contains(tile)) {
+                    cities.push(city_id);
+                }
+            }
+            (tiles, cities)
         };
+        if !tiles.is_empty() {
+            self.movement_cache.borrow_mut().invalidate();
+        }
+        // Each city once, in an order that does not depend on how the changes came
+        cities.sort_unstable_by_key(|city| (city.index, city.generation));
+        cities.dedup();
+        let changed = !tiles.is_empty() || !cities.is_empty();
         for city_id in cities {
             self.reassign_city_tiles(city_id);
         }
-        // How far a unit sees may hang on the land it stands on
-        let players = self.world.borrow().players.len();
-        for player in 0..players {
-            self.update_visibility(PlayerId(player as u8));
+        // How far units and cities see may hang on the same things
+        if changed {
+            let players = self.world.borrow().players.len();
+            for player in 0..players {
+                self.update_visibility(PlayerId(player as u8));
+            }
         }
     }
 
@@ -710,6 +718,8 @@ impl Engine {
                     if !buildings.contains(&building_id) {
                         buildings.push(building_id.clone());
                     }
+                    // What the city yields may depend on what stands in it
+                    world.changed_cities.push(city_id);
                 }
                 // Errors in the callback are ignored, as for hooks
                 let _ = self.building_on_complete(city_id, &building_id, player);

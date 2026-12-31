@@ -1113,7 +1113,7 @@ fn render_city_view(game: &mut GameState, rs: &mut RenderState) {
     let shield_stockpile = city.shield_stockpile.unwrap_or(0);
     let shields_per_turn = city.shields_per_turn.unwrap_or(0);
     let commerce_per_turn = city.commerce_per_turn.unwrap_or(0);
-    let growth_threshold = city.food_growth_threshold.unwrap_or(10 + 2 * pop);
+    let growth_threshold = city.food_growth_threshold.unwrap_or(0);
     let producing_name = city.producing.as_deref().unwrap_or("None");
     let prod_cost = city.production_cost.unwrap_or(0);
     let turns_left = if shields_per_turn > 0 && prod_cost > 0 {

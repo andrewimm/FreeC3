@@ -90,7 +90,11 @@ pub fn register(lua: &Lua) -> LuaResult<()> {
                 "shield_stockpile" => &mut cities.shield_stockpile[idx],
                 _ => return Ok(false),
             };
-            Ok(assign(slot, value.as_integer().map(|v| v as i32)))
+            let stored = assign(slot, value.as_integer().map(|v| v as i32));
+            if stored {
+                world.changed_cities.push(cid);
+            }
+            Ok(stored)
         })?,
     )?;
 
@@ -221,6 +225,7 @@ pub fn register(lua: &Lua) -> LuaResult<()> {
                 return Ok(false);
             }
             world.cities.buildings[idx].push(building_id);
+            world.changed_cities.push(cid);
             Ok(true)
         })?,
     )?;

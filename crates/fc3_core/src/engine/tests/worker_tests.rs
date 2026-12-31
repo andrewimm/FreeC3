@@ -553,3 +553,61 @@ fn test_road_is_cheaper_to_enter_from_the_moment_it_is_built() {
     engine.settle_changes();
     assert_eq!(cost(&engine), 1);
 }
+
+#[test]
+fn test_city_changed_by_a_rule_is_up_to_date_after_the_command() {
+    let (mut engine, city_id) = engine_with_city();
+    let warrior = spawn_warrior(&engine, PlayerId(0), TileCoord { x: 1, y: 1 });
+    // A rule that makes a city of 3 whenever a unit is skipped
+    let cid = crate::scripting::api_city::city_id_to_lua(city_id);
+    let rule = format!(
+        r#"register_hook("on_unit_skipped", function(ctx)
+            City.set({cid}, "population", 3)
+            return ctx
+        end)"#
+    );
+    run_lua(&engine, &rule);
+    assert_eq!(own_city(&engine, city_id).food_growth_threshold, Some(12));
+
+    let skip = Command::SkipUnit { unit_id: warrior };
+    assert!(engine.submit_command(PlayerId(0), skip).is_ok());
+
+    let city = own_city(&engine, city_id);
+    assert_eq!(city.population, 3);
+    // Three citizens work three tiles besides the center, and need more food to grow
+    assert_eq!(city.worked_tiles.map(|tiles| tiles.len()), Some(4));
+    assert_eq!(city.food_per_turn, Some(8));
+    assert_eq!(city.food_growth_threshold, Some(16));
+}
+
+#[test]
+fn test_city_yields_follow_its_buildings_and_the_rules_of_the_day() {
+    let (mut engine, city_id) = engine_with_city();
+    let cid = crate::scripting::api_city::city_id_to_lua(city_id);
+    run_lua(
+        &engine,
+        r#"FOOD_BONUS = 0
+        register_hook("on_calculate_city_yields", function(ctx)
+            if City.has_building(ctx.city_id, "granary") then
+                ctx.shields = ctx.shields + 5
+            end
+            ctx.food = ctx.food + FOOD_BONUS
+            return ctx
+        end)"#,
+    );
+    let before = own_city(&engine, city_id);
+
+    run_lua(&engine, &format!(r#"City.add_building({cid}, "granary")"#));
+    engine.settle_changes();
+    let with_granary = own_city(&engine, city_id);
+    assert_eq!(
+        with_granary.shields_per_turn,
+        before.shields_per_turn.map(|shields| shields + 5)
+    );
+
+    // What the engine cannot see change, it asks about again when the owner's turn starts
+    run_lua(&engine, "FOOD_BONUS = 3");
+    advance_one_round(&mut engine);
+    let next_turn = own_city(&engine, city_id);
+    assert!(next_turn.food_per_turn >= before.food_per_turn.map(|food| food + 3));
+}
