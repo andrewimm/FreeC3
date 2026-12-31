@@ -6,16 +6,7 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use fc3_core::scripting::api_action;
-use fc3_core::scripting::api_building;
-use fc3_core::scripting::api_city;
-use fc3_core::scripting::api_civilization;
-use fc3_core::scripting::api_engine;
-use fc3_core::scripting::api_tech;
-use fc3_core::scripting::api_tile;
-use fc3_core::scripting::api_unit;
-use fc3_core::scripting::api_unit_type;
-use fc3_core::scripting::ScriptEngine;
+use fc3_core::scripting::{api_unit, register_apis, ScriptEngine};
 use fc3_core::types::{PlayerId, TileCoord};
 use fc3_core::world::{World, WorldConfig};
 
@@ -34,16 +25,7 @@ fn full_setup() -> (ScriptEngine, Rc<RefCell<World>>) {
 
     engine.lua.set_app_data(Rc::clone(&world));
 
-    // Register all Lua APIs
-    api_unit_type::register(&engine.lua).unwrap();
-    api_unit::register(&engine.lua).unwrap();
-    api_tile::register(&engine.lua).unwrap();
-    api_engine::register(&engine.lua).unwrap();
-    api_action::register(&engine.lua).unwrap();
-    api_tech::register(&engine.lua).unwrap();
-    api_building::register(&engine.lua).unwrap();
-    api_civilization::register(&engine.lua).unwrap();
-    api_city::register(&engine.lua).unwrap();
+    register_apis(&engine.lua).unwrap();
 
     // Load the base mod
     let mod_dir = ScriptEngine::find_mod_dir("base");

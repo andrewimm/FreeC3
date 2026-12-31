@@ -18,7 +18,8 @@ pub fn lua_to_unit_id(val: i64) -> UnitId {
     }
 }
 
-/// Register the `Unit` Lua global table with `get`, `set` and `consume` functions.
+/// Register the `Unit` Lua global table with `get`, `set`, `consume`, `disband`
+/// and `ofPlayer` functions.
 pub fn register(lua: &Lua) -> LuaResult<()> {
     let unit_table = lua.create_table()?;
 
@@ -36,6 +37,10 @@ pub fn register(lua: &Lua) -> LuaResult<()> {
 
             let val: Value = match attr.as_str() {
                 "type" => Value::Integer(world.units.unit_type[idx].0 as i64),
+                "type_name" => match world.unit_types.get(world.units.unit_type[idx]) {
+                    Some(unit_type) => Value::String(lua.create_string(&unit_type.name)?),
+                    None => Value::Nil,
+                },
                 "owner" => Value::Integer(world.units.owner[idx].0 as i64),
                 "x" => Value::Integer(world.units.position[idx].x as i64),
                 "y" => Value::Integer(world.units.position[idx].y as i64),
@@ -137,6 +142,46 @@ pub fn register(lua: &Lua) -> LuaResult<()> {
                     reason,
                 });
             Ok(true)
+        })?,
+    )?;
+
+    // Unit.disband(unit_id_int, reason) -> bool
+    // Dismisses a unit and queues the event that tells of it.
+    unit_table.set(
+        "disband",
+        lua.create_function(|lua, (uid_int, reason): (i64, String)| {
+            let world = shared_world(lua)?;
+            let mut world = world.borrow_mut();
+            let uid = lua_to_unit_id(uid_int);
+            let Some(idx) = world.units.get(uid) else {
+                return Ok(false);
+            };
+            let at = world.units.position[idx];
+            world.units.destroy(uid);
+            world
+                .pending_events
+                .push(crate::protocol::Event::UnitDisbanded {
+                    unit_id: uid,
+                    at,
+                    reason,
+                });
+            Ok(true)
+        })?,
+    )?;
+
+    // Unit.ofPlayer(player_id) -> array of unit_id integers, in the order of the
+    // unit store
+    unit_table.set(
+        "ofPlayer",
+        lua.create_function(|lua, player_id: i64| {
+            let world = shared_world(lua)?;
+            let world = world.borrow();
+            let owned = world
+                .units
+                .iter_alive()
+                .filter(|&(_, idx)| world.units.owner[idx].0 as i64 == player_id)
+                .map(|(uid, _)| unit_id_to_lua(uid));
+            lua.create_sequence_from(owned)
         })?,
     )?;
 
@@ -302,6 +347,83 @@ mod tests {
             .eval()
             .unwrap();
         assert_eq!(morale, 80);
+    }
+
+    fn world_of(engine: &ScriptEngine) -> Rc<RefCell<World>> {
+        engine
+            .lua
+            .app_data_ref::<Rc<RefCell<World>>>()
+            .unwrap()
+            .clone()
+    }
+
+    #[test]
+    fn test_unit_get_type_name() {
+        let (engine, uid) = setup_with_unit();
+        engine.lua.globals().set("test_uid", uid).unwrap();
+        let name: String = engine
+            .lua
+            .load("return Unit.get(test_uid, 'type_name')")
+            .eval()
+            .unwrap();
+        assert_eq!(name, "warrior");
+    }
+
+    #[test]
+    fn test_unit_of_player_lists_the_units_of_that_player_only() {
+        let (engine, uid) = setup_with_unit();
+        let second = {
+            let world = world_of(&engine);
+            let mut world = world.borrow_mut();
+            let warrior = make_warrior();
+            let wid = world.unit_types.get_by_name("warrior").unwrap().id;
+            world
+                .units
+                .spawn(wid, PlayerId(1), TileCoord { x: 1, y: 1 }, &warrior);
+            let second = world
+                .units
+                .spawn(wid, PlayerId(0), TileCoord { x: 2, y: 2 }, &warrior);
+            unit_id_to_lua(second)
+        };
+
+        let mine: Vec<i64> = engine.lua.load("return Unit.ofPlayer(0)").eval().unwrap();
+        assert_eq!(mine, [uid, second]);
+        let nobody: Vec<i64> = engine.lua.load("return Unit.ofPlayer(5)").eval().unwrap();
+        assert!(nobody.is_empty());
+    }
+
+    #[test]
+    fn test_unit_disband_removes_the_unit_and_tells_of_it() {
+        let (engine, uid) = setup_with_unit();
+        engine.lua.globals().set("test_uid", uid).unwrap();
+        let results: String = engine
+            .lua
+            .load(
+                r#"
+                local first = Unit.disband(test_uid, "no pay")
+                local again = Unit.disband(test_uid, "no pay")
+                return tostring(first) .. " " .. tostring(again)
+                "#,
+            )
+            .eval()
+            .unwrap();
+        assert_eq!(results, "true false");
+
+        let world = world_of(&engine);
+        let world = world.borrow();
+        assert!(!world.units.is_alive(lua_to_unit_id(uid)));
+        match world.pending_events.as_slice() {
+            [crate::protocol::Event::UnitDisbanded {
+                unit_id,
+                at,
+                reason,
+            }] => {
+                assert_eq!(*unit_id, lua_to_unit_id(uid));
+                assert_eq!(*at, TileCoord { x: 5, y: 5 });
+                assert_eq!(reason, "no pay");
+            }
+            other => panic!("expected one UnitDisbanded event, got {other:?}"),
+        }
     }
 
     #[test]

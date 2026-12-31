@@ -284,6 +284,7 @@ impl Engine {
                         let world = &mut *world;
                         if let Some(idx) = world.cities.get(city_id) {
                             world.cities.owner[idx] = attacker_owner;
+                            world.unit_support_stale = true;
                             world.cities.producing[idx] = None;
                             world.cities.production_cost[idx] = 0;
 

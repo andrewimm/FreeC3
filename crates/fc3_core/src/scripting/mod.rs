@@ -3,6 +3,8 @@ pub mod api_building;
 pub mod api_city;
 pub mod api_civilization;
 pub mod api_engine;
+pub mod api_government;
+pub mod api_player;
 pub mod api_tech;
 pub mod api_tile;
 pub mod api_unit;
@@ -13,6 +15,23 @@ use std::path::{Path, PathBuf};
 use mlua::{Function, Lua, Result as LuaResult, Table};
 
 pub use mlua::Error as LuaError;
+
+/// Registers every API table that mods are written against. The Lua state must
+/// already hold the world in its app data.
+pub fn register_apis(lua: &Lua) -> LuaResult<()> {
+    api_unit_type::register(lua)?;
+    api_unit::register(lua)?;
+    api_tile::register(lua)?;
+    api_engine::register(lua)?;
+    api_city::register(lua)?;
+    api_action::register(lua)?;
+    api_tech::register(lua)?;
+    api_building::register(lua)?;
+    api_civilization::register(lua)?;
+    api_government::register(lua)?;
+    api_player::register(lua)?;
+    Ok(())
+}
 
 /// The script engine wraps a sandboxed Lua 5.4 state.
 ///
@@ -369,8 +388,8 @@ mod tests {
     use std::cell::RefCell;
     use std::rc::Rc;
 
-    /// Helper that sets up a ScriptEngine with World + UnitType API so the
-    /// base mod can load (it calls UnitType.define).
+    /// Helper that sets up a ScriptEngine with a World and the APIs, so that the
+    /// base mod can load.
     fn setup_for_mod_loading() -> ScriptEngine {
         let engine = ScriptEngine::new().unwrap();
         let world = World::new(&WorldConfig {
@@ -383,11 +402,7 @@ mod tests {
         });
         let world = Rc::new(RefCell::new(world));
         engine.lua.set_app_data(world);
-        crate::scripting::api_unit_type::register(&engine.lua).unwrap();
-        crate::scripting::api_action::register(&engine.lua).unwrap();
-        crate::scripting::api_tech::register(&engine.lua).unwrap();
-        crate::scripting::api_building::register(&engine.lua).unwrap();
-        crate::scripting::api_civilization::register(&engine.lua).unwrap();
+        register_apis(&engine.lua).unwrap();
         engine
     }
 

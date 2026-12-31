@@ -670,12 +670,7 @@ fn render_overworld(game: &mut GameState, rs: &mut RenderState) {
 
     // Right box: bottom text (civ, gold, research) — 3 lines
     let civ_name = view.civ_name.as_deref().unwrap_or("Unknown");
-    let gold_delta = view.gold_per_turn;
-    let gold_delta_str = if gold_delta >= 0 {
-        format!("+{}", gold_delta)
-    } else {
-        format!("{}", gold_delta)
-    };
+    let government = view.government_name.as_deref().unwrap_or("No government");
     let research_line = match (&view.researching_name, view.research_turns_left) {
         (Some(name), Some(turns)) if turns >= 0 => {
             format!("{} ({} turns)", name, turns)
@@ -684,8 +679,8 @@ fn render_overworld(game: &mut GameState, rs: &mut RenderState) {
         (None, _) => String::new(),
     };
     let mut right_box_bottom_lines = vec![
-        format!("{} - Despotism", civ_name),
-        format!("{} Gold ({} per turn)", view.gold, gold_delta_str),
+        format!("{} - {}", civ_name, government),
+        format!("{} Gold ({:+} per turn)", view.gold, view.gold_per_turn),
         research_line,
     ];
     let auto_play = game.auto_play;

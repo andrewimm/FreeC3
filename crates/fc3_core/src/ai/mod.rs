@@ -44,11 +44,17 @@ pub trait Agent {
 /// A simple AI agent that explores, fights, founds cities, and produces units.
 pub struct SimpleAgent {
     rng: ChaCha8Rng,
+    /// The turn in which the agent last looked at what its cities build, and
+    /// the cities it has looked at in that turn
+    reviewed: (u32, Vec<CityId>),
 }
 
 impl SimpleAgent {
     pub fn new(rng: ChaCha8Rng) -> Self {
-        Self { rng }
+        Self {
+            rng,
+            reviewed: (0, Vec::new()),
+        }
     }
 
     /// Find the unit snapshot for a given ID.
@@ -271,51 +277,109 @@ impl SimpleAgent {
         })
     }
 
-    /// Give an idle city something to produce.
+    /// Whether one more unit would cost the player nothing, or no more than the
+    /// treasury gains in a turn.
+    fn can_support_another_unit(view: &PlayerView) -> bool {
+        view.unit_support.units < view.unit_support.free || view.gold_per_turn > 0
+    }
+
+    /// What a city should build, of what it may build: the first of these that it
+    /// can. Warriors up to 3 military units, a worker if there is none, a settler
+    /// if there are under 3 cities and none waiting, more warriors, the cheapest
+    /// building, wealth. A settler pays for itself with the city it founds; any
+    /// other unit has to be one that the cities keep for nothing or that the
+    /// income covers, and so does a building.
+    fn choose_production<'a>(
+        view: &PlayerView,
+        options: &'a [ProductionOption],
+    ) -> Option<&'a ProductionOption> {
+        let unit = |name: &str| options.iter().find(|o| o.name == name);
+        let can_support = Self::can_support_another_unit(view);
+
+        let warrior = unit("warrior").filter(|_| can_support);
+        let first_warriors = warrior.filter(|_| Self::count_military_units(view) < 3);
+        let worker = || unit("worker").filter(|_| can_support && !Self::has_unit(view, "worker"));
+        let settler = || {
+            let wanted = view.own_cities.len() < 3 && !Self::has_unit(view, "settler");
+            unit("settler").filter(|_| wanted)
+        };
+        let building = || {
+            let buildings = options
+                .iter()
+                .filter(|o| matches!(o.item, ProductionItem::Building { .. }));
+            buildings
+                .filter(|_| view.gold_per_turn > 0)
+                .min_by_key(|o| o.cost)
+        };
+        let wealth = || {
+            options
+                .iter()
+                .find(|o| matches!(o.item, ProductionItem::Wealth))
+        };
+
+        first_warriors
+            .or_else(worker)
+            .or_else(settler)
+            .or(warrior)
+            .or_else(building)
+            .or_else(wealth)
+    }
+
+    /// Give a city something to produce: one that builds nothing, and once a turn
+    /// one that would better build something else. That is a city with next to
+    /// nothing in its shield box, which loses nothing by the change, and a city
+    /// that builds a unit the player cannot keep.
     fn set_production(
+        &mut self,
         view: &PlayerView,
         available: &[AvailableCommand],
         production_options: &ProductionOptions,
     ) -> Option<Command> {
-        available.iter().find_map(|cmd| {
+        if self.reviewed.0 != view.turn {
+            self.reviewed = (view.turn, Vec::new());
+        }
+        for cmd in available {
             let AvailableCommand::SetProduction { city_id } = cmd else {
-                return None;
+                continue;
             };
-            let city = view.own_cities.iter().find(|c| c.id == *city_id);
-            if city.is_some_and(|c| c.producing.is_some()) {
-                return None;
+            let Some(city) = view.own_cities.iter().find(|c| c.id == *city_id) else {
+                continue;
+            };
+            let current = city.producing.as_deref();
+            let just_begun = city.shield_stockpile < city.shields_per_turn;
+            if current.is_some() {
+                if self.reviewed.1.contains(city_id) {
+                    continue;
+                }
+                self.reviewed.1.push(*city_id);
+                if !just_begun && Self::can_support_another_unit(view) {
+                    continue;
+                }
             }
+
             let options = production_options(*city_id);
-
-            // Warriors up to 3 military units, then a worker if there is none, then a
-            // settler if there are under 3 cities and none waiting, else warriors
-            let target_name = if Self::count_military_units(view) < 3 {
-                "warrior"
-            } else if !Self::has_unit(view, "worker") {
-                "worker"
-            } else if view.own_cities.len() < 3 && !Self::has_unit(view, "settler") {
-                "settler"
-            } else {
-                "warrior"
+            let Some(chosen) = Self::choose_production(view, &options) else {
+                continue;
             };
-
-            // Failing that, the cheapest building, then the first non-wealth option
-            let chosen = options
-                .iter()
-                .find(|o| o.name == target_name)
-                .or_else(|| {
-                    options
-                        .iter()
-                        .filter(|o| matches!(o.item, ProductionItem::Building { .. }))
-                        .min_by_key(|o| o.cost)
-                })
-                .or_else(|| options.iter().find(|o| o.name != "wealth"))?;
-
-            Some(Command::SetProduction {
+            if current == Some(chosen.name.as_str()) {
+                continue;
+            }
+            // Shields that the city has gathered are only given up for a unit
+            // that would cost more than the player has
+            let builds_unit = options.iter().any(|o| {
+                current == Some(o.name.as_str())
+                    && o.name != "settler"
+                    && matches!(o.item, ProductionItem::Unit { .. })
+            });
+            if current.is_some() && !just_begun && !builds_unit {
+                continue;
+            }
+            return Some(Command::SetProduction {
                 city_id: *city_id,
                 item: chosen.item.clone(),
-            })
-        })
+            });
+        }
+        None
     }
 
     /// Attack the weakest adjacent enemy, or retreat from it if badly wounded.
@@ -477,7 +541,7 @@ impl Agent for SimpleAgent {
         Self::set_research(available)
             .or_else(|| Self::found_city(view, available))
             .or_else(|| Self::improve_tile(available))
-            .or_else(|| Self::set_production(view, available, production_options))
+            .or_else(|| self.set_production(view, available, production_options))
             .or_else(|| Self::attack(view, available))
             .or_else(|| self.move_unit(view, available))
             .or_else(|| Self::skip_unit(available))
@@ -509,18 +573,19 @@ mod tests {
         }
     }
 
-    fn spawn_warrior(engine: &Engine, owner: PlayerId, pos: TileCoord) -> crate::id::GenId {
+    fn spawn_unit(engine: &Engine, name: &str, owner: PlayerId, pos: TileCoord) -> UnitId {
         let mut world = engine.world().borrow_mut();
-        let wid = world.unit_types.get_by_name("warrior").unwrap().id;
-        let template = world.unit_types.get(wid).unwrap().clone();
-        world.units.spawn(wid, owner, pos, &template)
+        let id = world.unit_types.get_by_name(name).unwrap().id;
+        let template = world.unit_types.get(id).unwrap().clone();
+        world.units.spawn(id, owner, pos, &template)
     }
 
-    fn spawn_settler(engine: &Engine, owner: PlayerId, pos: TileCoord) -> crate::id::GenId {
-        let mut world = engine.world().borrow_mut();
-        let sid = world.unit_types.get_by_name("settler").unwrap().id;
-        let template = world.unit_types.get(sid).unwrap().clone();
-        world.units.spawn(sid, owner, pos, &template)
+    fn spawn_warrior(engine: &Engine, owner: PlayerId, pos: TileCoord) -> UnitId {
+        spawn_unit(engine, "warrior", owner, pos)
+    }
+
+    fn spawn_settler(engine: &Engine, owner: PlayerId, pos: TileCoord) -> UnitId {
+        spawn_unit(engine, "settler", owner, pos)
     }
 
     #[test]
@@ -870,74 +935,168 @@ mod tests {
         );
     }
 
+    /// Founds a city for player 0 and returns it with the engine. The city builds
+    /// what the engine picked for it.
+    fn game_with_city() -> (Engine, CityId) {
+        let mut engine = Engine::new_game(&test_config()).unwrap();
+        let settler = spawn_settler(&engine, PlayerId(0), TileCoord { x: 5, y: 5 });
+        engine.update_visibility(PlayerId(0));
+        let founded = engine.submit_command(
+            PlayerId(0),
+            Command::PerformAction {
+                unit_id: settler,
+                action_id: "build_city".to_string(),
+            },
+        );
+        let city_id = founded.events.iter().find_map(|event| match event {
+            crate::protocol::Event::CityFounded { city_id, .. } => Some(*city_id),
+            _ => None,
+        });
+        (engine, city_id.expect("the settler founds a city"))
+    }
+
+    /// What the agent would have a city build, if it would change it.
+    fn production_choice(engine: &Engine, city_id: CityId) -> Option<ProductionItem> {
+        let mut agent = SimpleAgent::new(ChaCha8Rng::seed_from_u64(42));
+        let view = engine.player_view(PlayerId(0));
+        let available = [AvailableCommand::SetProduction { city_id }];
+        let command = agent.set_production(&view, &available, &|city| {
+            engine.production_options(PlayerId(0), city)
+        });
+        command.map(|command| match command {
+            Command::SetProduction { item, .. } => item,
+            other => panic!("not a production command: {other:?}"),
+        })
+    }
+
+    fn unit_item(engine: &Engine, name: &str) -> ProductionItem {
+        let world = engine.world().borrow();
+        ProductionItem::Unit {
+            unit_type_id: world.unit_types.get_by_name(name).unwrap().id,
+        }
+    }
+
+    fn set_producing(engine: &Engine, city_id: CityId, item: Option<ProductionItem>) {
+        let mut world = engine.world().borrow_mut();
+        let idx = world.cities.get(city_id).unwrap();
+        world.cities.producing[idx] = item;
+    }
+
     #[test]
     fn test_ai_does_not_build_settler_when_one_exists() {
-        use crate::protocol::AvailableCommand;
-
-        let engine = Engine::new_game(&test_config()).unwrap();
-        // Player has a settler and 3 warriors (triggers settler heuristic normally)
-        let _settler = spawn_settler(&engine, PlayerId(0), TileCoord { x: 5, y: 5 });
-        let _w1 = spawn_warrior(&engine, PlayerId(0), TileCoord { x: 3, y: 3 });
-        let _w2 = spawn_warrior(&engine, PlayerId(0), TileCoord { x: 4, y: 3 });
-        let _w3 = spawn_warrior(&engine, PlayerId(0), TileCoord { x: 3, y: 4 });
-        engine.update_visibility(PlayerId(0));
-
-        let mut agent = SimpleAgent::new(ChaCha8Rng::seed_from_u64(42));
-
-        // Create a view that simulates: 1 city, 3 military, 1 settler, city idle
-        let view = engine.player_view(PlayerId(0));
-
-        // Build fake available commands with SetProduction including settler
-        let settler_type_id = {
-            let world = engine.world().borrow();
-            world.unit_types.get_by_name("settler").unwrap().id
-        };
-        let warrior_type_id = {
-            let world = engine.world().borrow();
-            world.unit_types.get_by_name("warrior").unwrap().id
-        };
-
-        let available = vec![AvailableCommand::SetProduction {
-            city_id: crate::id::GenId {
-                index: 0,
-                generation: 0,
-            },
-        }];
-        let options = |_| {
-            vec![
-                ProductionOption {
-                    name: "warrior".to_string(),
-                    item: crate::city::ProductionItem::Unit {
-                        unit_type_id: warrior_type_id,
-                    },
-                    cost: 10,
-                },
-                ProductionOption {
-                    name: "settler".to_string(),
-                    item: crate::city::ProductionItem::Unit {
-                        unit_type_id: settler_type_id,
-                    },
-                    cost: 30,
-                },
-            ]
-        };
-
-        let cmd = agent.decide(&view, &available, &options);
-
-        // AI should NOT pick settler since it already has one
-        if let Command::SetProduction { item, .. } = &cmd {
-            match item {
-                ProductionItem::Unit { unit_type_id } => {
-                    let world = engine.world().borrow();
-                    let ut = world.unit_types.get(*unit_type_id).unwrap();
-                    assert_ne!(
-                        ut.name, "settler",
-                        "AI should not build settler when one already exists"
-                    );
-                }
-                _ => {}
-            }
+        let (engine, city_id) = game_with_city();
+        // A city that could build a settler, and three warriors to guard it
+        {
+            let mut world = engine.world().borrow_mut();
+            let idx = world.cities.get(city_id).unwrap();
+            world.cities.population[idx] = 4;
         }
+        engine.update_city(city_id);
+        for x in 3..6 {
+            spawn_warrior(&engine, PlayerId(0), TileCoord { x, y: 3 });
+        }
+        spawn_unit(&engine, "worker", PlayerId(0), TileCoord { x: 5, y: 5 });
+        set_producing(&engine, city_id, None);
+        assert_eq!(
+            production_choice(&engine, city_id),
+            Some(unit_item(&engine, "settler")),
+            "with no settler about, the city builds one"
+        );
+
+        spawn_settler(&engine, PlayerId(0), TileCoord { x: 6, y: 5 });
+        let choice = production_choice(&engine, city_id);
+        assert!(choice.is_some(), "the city is given something to build");
+        assert_ne!(
+            choice,
+            Some(unit_item(&engine, "settler")),
+            "with a settler waiting, the city builds something else"
+        );
+    }
+
+    #[test]
+    fn test_ai_builds_no_unit_that_it_cannot_support() {
+        let (engine, city_id) = game_with_city();
+        set_producing(&engine, city_id, None);
+        assert_eq!(
+            production_choice(&engine, city_id),
+            Some(unit_item(&engine, "warrior"))
+        );
+
+        // As many units as the city keeps and the income pays for
+        let income = engine.player_view(PlayerId(0)).gold_per_turn;
+        for _ in 0..4 + income {
+            spawn_warrior(&engine, PlayerId(0), TileCoord { x: 5, y: 6 });
+        }
+        let view = engine.player_view(PlayerId(0));
+        assert_eq!(view.gold_per_turn, 0);
+        assert_eq!(
+            production_choice(&engine, city_id),
+            Some(ProductionItem::Wealth)
+        );
+    }
+
+    #[test]
+    fn test_ai_takes_a_city_off_a_unit_that_it_cannot_support() {
+        let (engine, city_id) = game_with_city();
+        let income = engine.player_view(PlayerId(0)).gold_per_turn;
+        for _ in 0..4 + income {
+            spawn_warrior(&engine, PlayerId(0), TileCoord { x: 5, y: 6 });
+        }
+        // The city is well on its way to a warrior
+        set_producing(&engine, city_id, Some(unit_item(&engine, "warrior")));
+        {
+            let mut world = engine.world().borrow_mut();
+            let idx = world.cities.get(city_id).unwrap();
+            world.cities.shield_stockpile[idx] = 8;
+        }
+        assert_eq!(
+            production_choice(&engine, city_id),
+            Some(ProductionItem::Wealth)
+        );
+    }
+
+    #[test]
+    fn test_ai_leaves_a_city_to_finish_what_it_has_begun() {
+        let (engine, city_id) = game_with_city();
+        // Nothing guards the city, so warriors are wanted, but the city has
+        // gathered shields for a worker
+        set_producing(&engine, city_id, Some(unit_item(&engine, "worker")));
+        {
+            let mut world = engine.world().borrow_mut();
+            let idx = world.cities.get(city_id).unwrap();
+            world.cities.shield_stockpile[idx] = 8;
+        }
+        assert_eq!(production_choice(&engine, city_id), None);
+
+        // With an empty shield box, the change costs nothing
+        {
+            let mut world = engine.world().borrow_mut();
+            let idx = world.cities.get(city_id).unwrap();
+            world.cities.shield_stockpile[idx] = 0;
+        }
+        assert_eq!(
+            production_choice(&engine, city_id),
+            Some(unit_item(&engine, "warrior"))
+        );
+    }
+
+    #[test]
+    fn test_ai_looks_at_what_a_city_builds_once_a_turn() {
+        let (engine, city_id) = game_with_city();
+        let asked = std::cell::Cell::new(0);
+        let options = |city| {
+            asked.set(asked.get() + 1);
+            engine.production_options(PlayerId(0), city)
+        };
+        let mut agent = SimpleAgent::new(ChaCha8Rng::seed_from_u64(42));
+        let view = engine.player_view(PlayerId(0));
+        let available = [AvailableCommand::SetProduction { city_id }];
+
+        // The city builds warriors already, which is what the agent wants of it
+        for _ in 0..5 {
+            assert!(agent.set_production(&view, &available, &options).is_none());
+        }
+        assert_eq!(asked.get(), 1);
     }
 
     #[test]

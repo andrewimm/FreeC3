@@ -231,6 +231,36 @@ pub fn register(lua: &Lua) -> LuaResult<()> {
         })?,
     )?;
 
+    // City.removeBuilding(city_id_int, building_id, reason) -> bool
+    // Takes a building from a city and queues the event that tells of it.
+    city_table.set(
+        "removeBuilding",
+        lua.create_function(
+            |lua, (cid_int, building_id, reason): (i64, String, Option<String>)| {
+                let world = shared_world(lua)?;
+                let mut world = world.borrow_mut();
+                let cid = lua_to_city_id(cid_int);
+                let Some(idx) = world.cities.get(cid) else {
+                    return Ok(false);
+                };
+                let buildings = &mut world.cities.buildings[idx];
+                let Some(at) = buildings.iter().position(|b| *b == building_id) else {
+                    return Ok(false);
+                };
+                buildings.remove(at);
+                world.changed_cities.push(cid);
+                world
+                    .pending_events
+                    .push(crate::protocol::Event::BuildingRemoved {
+                        city_id: cid,
+                        building_id,
+                        reason: reason.unwrap_or_default(),
+                    });
+                Ok(true)
+            },
+        )?,
+    )?;
+
     lua.globals().set("City", city_table)?;
     Ok(())
 }
@@ -364,5 +394,46 @@ mod tests {
             .eval()
             .unwrap();
         assert_eq!(count, 1, "P1 should have 1 city");
+    }
+
+    #[test]
+    fn test_city_remove_building_takes_it_and_tells_of_it() {
+        let (scripts, world) = setup();
+        let city_id = world.borrow_mut().cities.spawn(
+            "Rome".to_string(),
+            PlayerId(0),
+            TileCoord { x: 5, y: 5 },
+        );
+        let cid_lua = city_id_to_lua(city_id);
+        let results: String = scripts
+            .lua
+            .load(format!(
+                r#"
+                City.add_building({cid_lua}, "palace")
+                City.add_building({cid_lua}, "granary")
+                local first = City.removeBuilding({cid_lua}, "granary", "sold")
+                local again = City.removeBuilding({cid_lua}, "granary", "sold")
+                return tostring(first) .. " " .. tostring(again)
+                "#
+            ))
+            .eval()
+            .unwrap();
+        assert_eq!(results, "true false");
+
+        let world = world.borrow();
+        let idx = world.cities.get(city_id).unwrap();
+        assert_eq!(world.cities.buildings[idx], ["palace"]);
+        match world.pending_events.as_slice() {
+            [crate::protocol::Event::BuildingRemoved {
+                city_id: from,
+                building_id,
+                reason,
+            }] => {
+                assert_eq!(*from, city_id);
+                assert_eq!(building_id, "granary");
+                assert_eq!(reason, "sold");
+            }
+            other => panic!("expected one BuildingRemoved event, got {other:?}"),
+        }
     }
 }

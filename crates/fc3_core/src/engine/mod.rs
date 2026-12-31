@@ -2,12 +2,13 @@ mod action;
 mod city;
 mod combat;
 mod movement;
+mod treasury;
 mod visibility;
 
 #[cfg(test)]
 mod tests;
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::path::Path;
 use std::rc::Rc;
 
@@ -120,6 +121,9 @@ pub struct Engine {
     pub event_log: Vec<(u32, PlayerId, Command)>,
     max_turns: Option<u32>,
     movement_cache: RefCell<MovementCostCache>,
+    /// The revision of the unit store that the players' unit support was last
+    /// worked out for
+    units_supported: Cell<Option<u64>>,
 }
 
 impl Engine {
@@ -142,16 +146,7 @@ impl Engine {
         let scripts = ScriptEngine::new()?;
         scripts.lua.set_app_data(Rc::clone(&world));
 
-        // Register all Lua APIs
-        crate::scripting::api_unit_type::register(&scripts.lua)?;
-        crate::scripting::api_unit::register(&scripts.lua)?;
-        crate::scripting::api_tile::register(&scripts.lua)?;
-        crate::scripting::api_engine::register(&scripts.lua)?;
-        crate::scripting::api_city::register(&scripts.lua)?;
-        crate::scripting::api_action::register(&scripts.lua)?;
-        crate::scripting::api_tech::register(&scripts.lua)?;
-        crate::scripting::api_building::register(&scripts.lua)?;
-        crate::scripting::api_civilization::register(&scripts.lua)?;
+        crate::scripting::register_apis(&scripts.lua)?;
 
         // Load mods
         for mod_path in &config.mod_paths {
@@ -184,6 +179,7 @@ impl Engine {
             event_log: Vec::new(),
             max_turns: config.max_turns,
             movement_cache: RefCell::default(),
+            units_supported: Cell::new(None),
         };
 
         // Spawn starting units if configured
@@ -213,6 +209,7 @@ impl Engine {
 
         // Fire on_game_start hook
         engine.fire_hook_simple("on_game_start", &[]);
+        engine.settle_unit_support();
 
         Ok(engine)
     }
@@ -250,6 +247,7 @@ impl Engine {
 
     /// Builds the player view for the given player (fog-of-war filtered).
     pub fn player_view(&self, player: PlayerId) -> PlayerView {
+        self.settle_unit_support();
         self.world.borrow().build_player_view(player)
     }
 
@@ -520,18 +518,7 @@ impl Engine {
 
         let mut events = Vec::new();
 
-        // Accumulate commerce → gold and science for the ending player,
-        // then deduct building maintenance
-        {
-            let mut world = self.world.borrow_mut();
-            let (total_commerce, total_maintenance) = world.commerce_and_maintenance(player);
-            if let Some(p) = world.players.get_mut(player.0 as usize) {
-                p.gold += total_commerce - total_maintenance;
-                if p.researching.is_some() {
-                    p.science += total_commerce;
-                }
-            }
-        }
+        self.settle_accounts(player, &mut events);
 
         // Check tech completion
         {

@@ -6,8 +6,11 @@ use crate::action::ActionRegistry;
 use crate::building::BuildingRegistry;
 use crate::city::{CityStore, ProductionItem};
 use crate::civilization::CivRegistry;
+use crate::government::GovernmentRegistry;
 use crate::id::{CityId, UnitId};
-use crate::protocol::{CitySnapshot, Event, FringeTile, PlayerView, TileSnapshot, UnitSnapshot};
+use crate::protocol::{
+    CitySnapshot, Event, FringeTile, PlayerView, TileSnapshot, UnitSnapshot, UnitSupport,
+};
 use crate::tech::TechRegistry;
 use crate::tile::{Terrain, TileStore, Visibility};
 use crate::types::{PlayerId, TileCoord};
@@ -44,6 +47,13 @@ pub struct Player {
     pub researching: Option<String>,
     pub researched_techs: Vec<String>,
     pub civilization: Option<String>,
+    /// The id of the government the player is under
+    #[serde(default)]
+    pub government: Option<String>,
+    /// What the player's units cost to keep, as the rules last worked it out
+    /// (`Engine::refresh_unit_support`)
+    #[serde(default)]
+    pub unit_support: UnitSupport,
 }
 
 /// All game state in one struct.
@@ -57,6 +67,8 @@ pub struct World {
     pub tech_registry: TechRegistry,
     pub building_registry: BuildingRegistry,
     pub civilization_registry: CivRegistry,
+    #[serde(default)]
+    pub government_registry: GovernmentRegistry,
     pub players: Vec<Player>,
     pub turn: u32,
     pub current_player: PlayerId,
@@ -72,6 +84,10 @@ pub struct World {
     /// Pending city IDs that need post-processing (reassign tiles, hooks).
     #[serde(skip, default)]
     pub pending_city_ids: Vec<CityId>,
+    /// Set when something changed that the support of units may hang on, and
+    /// cleared when the engine has asked the rules again
+    #[serde(skip)]
+    pub unit_support_stale: bool,
     /// Tiles of which the rules have changed anything, and cities they have changed, since the engine last brought what it
     /// derives from them up to date (`Engine::settle_changes`).
     #[serde(skip, default)]
@@ -264,9 +280,8 @@ impl World {
             }
         }
 
-        let (gold, science, culture, researching, researched_techs, civilization) = self
-            .players
-            .get(player.0 as usize)
+        let me = self.players.get(player.0 as usize);
+        let (gold, science, culture, researching, researched_techs, civilization) = me
             .map(|p| {
                 (
                     p.gold,
@@ -278,6 +293,12 @@ impl World {
                 )
             })
             .unwrap_or_default();
+        let government = me.and_then(|p| p.government.clone());
+        let government_name = government
+            .as_ref()
+            .and_then(|id| self.government_registry.get(id))
+            .map(|def| def.name.clone());
+        let unit_support = me.map(|p| p.unit_support).unwrap_or_default();
 
         let civ_def = civilization
             .as_ref()
@@ -288,7 +309,7 @@ impl World {
 
         // Science per turn is all of the commerce
         let (science_per_turn, maintenance) = self.commerce_and_maintenance(player);
-        let gold_per_turn = science_per_turn - maintenance;
+        let gold_per_turn = science_per_turn - maintenance - unit_support.cost;
 
         let research_turns_left = tech_def.map(|tdef| {
             let remaining = tdef.cost - science;
@@ -311,7 +332,10 @@ impl World {
             researched_techs,
             science_per_turn,
             gold_per_turn,
+            unit_support,
             research_turns_left,
+            government,
+            government_name,
             civ_adjective: civ_def.map(|def| def.adjective.clone()),
             civ_name: civ_def.map(|def| def.name.clone()),
             civ_noun: civ_def.map(|def| def.noun.clone()),
@@ -401,6 +425,8 @@ impl World {
                 researching: None,
                 researched_techs: Vec::new(),
                 civilization: None,
+                government: None,
+                unit_support: UnitSupport::default(),
             })
             .collect();
 
@@ -413,6 +439,7 @@ impl World {
             tech_registry: TechRegistry::new(),
             building_registry: BuildingRegistry::new(),
             civilization_registry: CivRegistry::new(),
+            government_registry: GovernmentRegistry::new(),
             players,
             turn: 1,
             current_player: PlayerId(0),
@@ -421,6 +448,7 @@ impl World {
             rng_calls: 0,
             pending_events: Vec::new(),
             pending_city_ids: Vec::new(),
+            unit_support_stale: false,
             changed_tiles: Vec::new(),
             changed_cities: Vec::new(),
         }

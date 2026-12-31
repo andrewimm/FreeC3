@@ -428,6 +428,8 @@ impl Engine {
         {
             // The yield hooks ran in between and may have removed the city
             let mut world = self.world.borrow_mut();
+            // How many units a player's cities keep may hang on the city
+            world.unit_support_stale = true;
             if let Some(city_idx) = world.cities.get(city_id) {
                 world.cities.growth_threshold[city_idx] = growth_threshold;
                 world.cities.food_per_turn[city_idx] = total_food;
@@ -440,7 +442,8 @@ impl Engine {
     /// Brings what the engine derives from tiles and cities up to date with what the
     /// rules changed since the last call: the cached movement costs, the worked
     /// tiles, yields and growth threshold of every city that was changed or has a
-    /// changed tile in its radius, and what each player sees. Called after every
+    /// changed tile in its radius, what each player sees, and what each player's
+    /// units cost to keep. Called after every
     /// command and before a player's cities are processed, so that a mine counts
     /// from the turn it is finished.
     pub(super) fn settle_changes(&self) {
@@ -473,6 +476,7 @@ impl Engine {
                 self.update_visibility(PlayerId(player as u8));
             }
         }
+        self.settle_unit_support();
     }
 
     /// Builds the fields common to every `can_produce` context.

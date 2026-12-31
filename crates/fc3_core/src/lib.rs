@@ -5,6 +5,7 @@ pub mod city;
 pub mod civilization;
 pub mod dynamic;
 pub mod engine;
+pub mod government;
 pub mod id;
 pub mod mapgen;
 pub mod pathfinding;

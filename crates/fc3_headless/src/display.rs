@@ -69,8 +69,14 @@ pub fn render_ascii(view: &PlayerView, map_width: u32, map_height: u32) -> Strin
     // Header
     writeln!(
         out,
-        "Turn {} — Player {} — Gold: {}",
-        view.turn, view.player.0, view.gold
+        "Turn {} — Player {} — Gold: {} ({:+} per turn) — {}, {} units of {} free",
+        view.turn,
+        view.player.0,
+        view.gold,
+        view.gold_per_turn,
+        view.government_name.as_deref().unwrap_or("no government"),
+        view.unit_support.units,
+        view.unit_support.free,
     )
     .unwrap();
     writeln!(out).unwrap();
@@ -222,6 +228,23 @@ pub fn format_event(event: &Event) -> String {
         }
         Event::UnitConsumed { unit_id: _, reason } => {
             format!("Unit consumed: {reason}")
+        }
+        Event::UnitDisbanded {
+            unit_id: _,
+            at,
+            reason,
+        } => {
+            format!("Unit disbanded at ({},{}): {reason}", at.x, at.y)
+        }
+        Event::BuildingRemoved {
+            city_id: _,
+            building_id,
+            reason,
+        } => {
+            format!("Building lost: {building_id} ({reason})")
+        }
+        Event::TreasuryEmpty { player, shortfall } => {
+            format!("Player {} cannot pay: {shortfall} gold short", player.0)
         }
         Event::CombatStarted {
             attacker: _,
@@ -460,7 +483,10 @@ mod tests {
             researched_techs: Vec::new(),
             science_per_turn: 0,
             gold_per_turn: 0,
+            unit_support: Default::default(),
             research_turns_left: None,
+            government: None,
+            government_name: None,
             civilization: None,
             civ_adjective: None,
             civ_name: None,

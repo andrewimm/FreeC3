@@ -2,6 +2,7 @@ Mod = { name = "Civ3 Base Rules", version = "0.1.0" }
 
 require_mod_file("geography.lua")
 require_mod_file("civilizations.lua")
+require_mod_file("government.lua")
 require_mod_file("units.lua")
 require_mod_file("techs.lua")
 require_mod_file("buildings.lua")

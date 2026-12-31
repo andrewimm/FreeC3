@@ -167,11 +167,7 @@ mod tests {
         });
         let world = Rc::new(RefCell::new(world));
         engine.lua.set_app_data(world);
-        register(&engine.lua).unwrap();
-        crate::scripting::api_action::register(&engine.lua).unwrap();
-        crate::scripting::api_tech::register(&engine.lua).unwrap();
-        crate::scripting::api_building::register(&engine.lua).unwrap();
-        crate::scripting::api_civilization::register(&engine.lua).unwrap();
+        crate::scripting::register_apis(&engine.lua).unwrap();
         engine
     }
 

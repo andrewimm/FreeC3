@@ -206,6 +206,24 @@ pub enum Event {
         city_id: CityId,
         building_id: String,
     },
+    /// A city has lost a building, and why.
+    BuildingRemoved {
+        city_id: CityId,
+        building_id: String,
+        reason: String,
+    },
+    /// A unit was dismissed, by its owner or by the rules.
+    UnitDisbanded {
+        unit_id: UnitId,
+        at: TileCoord,
+        reason: String,
+    },
+    /// A player could not pay what the turn cost: `shortfall` is the gold that
+    /// was missing.
+    TreasuryEmpty {
+        player: PlayerId,
+        shortfall: i32,
+    },
     DestinationSet {
         unit_id: UnitId,
         destination: TileCoord,
@@ -340,6 +358,16 @@ pub struct ProductionOption {
     pub cost: i32,
 }
 
+/// What it costs a player to keep units, as the rules worked it out: how many
+/// units count, how many of them the player's cities keep for nothing, and the
+/// gold the rest cost each turn.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UnitSupport {
+    pub units: i32,
+    pub free: i32,
+    pub cost: i32,
+}
+
 /// Snapshot of a single tile as seen by a player.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TileSnapshot {
@@ -421,8 +449,14 @@ pub struct PlayerView {
     pub researching_name: Option<String>,
     pub researched_techs: Vec<String>,
     pub science_per_turn: i32,
+    /// What a turn adds to the treasury: commerce, less the maintenance of
+    /// buildings and the support of units
     pub gold_per_turn: i32,
+    pub unit_support: UnitSupport,
     pub research_turns_left: Option<i32>,
+    /// The id of the player's government and its name, if it has one
+    pub government: Option<String>,
+    pub government_name: Option<String>,
     pub civilization: Option<String>,
     pub civ_adjective: Option<String>,
     pub civ_name: Option<String>,

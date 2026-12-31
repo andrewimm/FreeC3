@@ -24,6 +24,10 @@ pub struct UnitStore {
     pub alive: Vec<bool>,
     free_list: Vec<u32>,
     count: usize,
+    /// Counts the units that have come and gone, for whoever keeps something
+    /// that is worked out from the units there are
+    #[serde(skip)]
+    revision: u64,
 
     // Identity
     pub unit_type: Vec<UnitTypeId>,
@@ -67,6 +71,7 @@ impl UnitStore {
             alive: Vec::new(),
             free_list: Vec::new(),
             count: 0,
+            revision: 0,
             unit_type: Vec::new(),
             owner: Vec::new(),
             position: Vec::new(),
@@ -88,6 +93,11 @@ impl UnitStore {
     /// Returns the number of living units.
     pub fn count(&self) -> usize {
         self.count
+    }
+
+    /// A number that changes whenever a unit is spawned or destroyed.
+    pub fn revision(&self) -> u64 {
+        self.revision
     }
 
     /// Spawns a new unit, reusing a free-list slot if available.
@@ -140,6 +150,7 @@ impl UnitStore {
             i
         };
         self.count += 1;
+        self.revision += 1;
         GenId {
             index: idx as u32,
             generation: self.generation[idx],
@@ -156,6 +167,7 @@ impl UnitStore {
         self.generation[idx] += 1;
         self.free_list.push(id.index);
         self.count -= 1;
+        self.revision += 1;
         true
     }
 
