@@ -100,6 +100,64 @@ impl UnitStore {
         self.revision
     }
 
+    /// Adds a slot that holds no unit, and returns its index.
+    fn push_slot(&mut self) -> usize {
+        let i = self.generation.len();
+        self.generation.push(0);
+        self.alive.push(false);
+        self.unit_type.push(UnitTypeId::default());
+        self.owner.push(PlayerId(0));
+        self.position.push(TileCoord { x: 0, y: 0 });
+        self.movement.push(0);
+        self.max_movement.push(0);
+        self.hp.push(0);
+        self.max_hp.push(0);
+        self.fortified.push(false);
+        self.has_moved.push(false);
+        self.skipped.push(false);
+        self.current_action.push(None);
+        self.action_turns_left.push(0);
+        self.destination.push(None);
+        self.direction.push(Direction::default());
+        self.dynamic.grow(i + 1);
+        i
+    }
+
+    /// Puts a new unit into a slot that holds none, with the stats of the
+    /// `template` unit type and nothing left of the unit that was there before.
+    fn occupy(
+        &mut self,
+        i: usize,
+        unit_type_id: UnitTypeId,
+        owner: PlayerId,
+        position: TileCoord,
+        template: &UnitType,
+    ) -> UnitId {
+        let scaled_movement = template.movement * MOVEMENT_SCALE;
+        self.alive[i] = true;
+        self.unit_type[i] = unit_type_id;
+        self.owner[i] = owner;
+        self.position[i] = position;
+        self.movement[i] = scaled_movement;
+        self.max_movement[i] = scaled_movement;
+        self.hp[i] = template.max_hp;
+        self.max_hp[i] = template.max_hp;
+        self.fortified[i] = false;
+        self.has_moved[i] = false;
+        self.skipped[i] = false;
+        self.current_action[i] = None;
+        self.action_turns_left[i] = 0;
+        self.destination[i] = None;
+        self.direction[i] = Direction::default();
+        self.dynamic.reset(i);
+        self.count += 1;
+        self.revision += 1;
+        GenId {
+            index: i as u32,
+            generation: self.generation[i],
+        }
+    }
+
     /// Spawns a new unit, reusing a free-list slot if available.
     /// Copies stats from the `template` unit type.
     pub fn spawn(
@@ -109,52 +167,73 @@ impl UnitStore {
         position: TileCoord,
         template: &UnitType,
     ) -> UnitId {
-        let scaled_movement = template.movement * MOVEMENT_SCALE;
-        let idx = if let Some(free_idx) = self.free_list.pop() {
-            let i = free_idx as usize;
-            self.alive[i] = true;
-            self.unit_type[i] = unit_type_id;
-            self.owner[i] = owner;
-            self.position[i] = position;
-            self.movement[i] = scaled_movement;
-            self.max_movement[i] = scaled_movement;
-            self.hp[i] = template.max_hp;
-            self.max_hp[i] = template.max_hp;
-            self.fortified[i] = false;
-            self.has_moved[i] = false;
-            self.skipped[i] = false;
-            self.current_action[i] = None;
-            self.action_turns_left[i] = 0;
-            self.destination[i] = None;
-            self.direction[i] = Direction::default();
-            i
-        } else {
-            let i = self.generation.len();
-            self.generation.push(0);
-            self.alive.push(true);
-            self.unit_type.push(unit_type_id);
-            self.owner.push(owner);
-            self.position.push(position);
-            self.movement.push(scaled_movement);
-            self.max_movement.push(scaled_movement);
-            self.hp.push(template.max_hp);
-            self.max_hp.push(template.max_hp);
-            self.fortified.push(false);
-            self.has_moved.push(false);
-            self.skipped.push(false);
-            self.current_action.push(None);
-            self.action_turns_left.push(0);
-            self.destination.push(None);
-            self.direction.push(Direction::default());
-            self.dynamic.grow(i + 1);
-            i
+        let i = match self.free_list.pop() {
+            Some(free) => free as usize,
+            None => self.push_slot(),
         };
-        self.count += 1;
-        self.revision += 1;
-        GenId {
-            index: idx as u32,
-            generation: self.generation[idx],
+        self.occupy(i, unit_type_id, owner, position, template)
+    }
+
+    /// Spawns a unit under a handle of the caller's choosing, as a saved game
+    /// does to give every unit the handle it had. The slots below it that do not
+    /// exist yet are made, and hold nothing until `set_free_slots` says in which
+    /// order they are to be filled. Returns false, and spawns nothing, if the slot
+    /// holds a unit.
+    pub fn spawn_at(
+        &mut self,
+        id: UnitId,
+        unit_type_id: UnitTypeId,
+        owner: PlayerId,
+        position: TileCoord,
+        template: &UnitType,
+    ) -> bool {
+        let i = id.index as usize;
+        while self.generation.len() <= i {
+            self.push_slot();
         }
+        if self.alive[i] {
+            return false;
+        }
+        self.free_list.retain(|&free| free != id.index);
+        self.generation[i] = id.generation;
+        self.occupy(i, unit_type_id, owner, position, template);
+        true
+    }
+
+    /// The slots that hold no unit, each with the generation that the next unit
+    /// in it gets. `spawn` fills the last of them first.
+    pub fn free_slots(&self) -> Vec<UnitId> {
+        let slot = |&index: &u32| GenId {
+            index,
+            generation: self.generation[index as usize],
+        };
+        self.free_list.iter().map(slot).collect()
+    }
+
+    /// Says which slots are free, with what generations and in what order: the
+    /// counterpart of `free_slots`. Empty slots that the list leaves out are
+    /// filled after those it names. Returns false, and changes nothing, if the
+    /// list names a slot twice or one that holds a unit.
+    pub fn set_free_slots(&mut self, slots: &[UnitId]) -> bool {
+        let named = |index: u32| slots.iter().filter(|slot| slot.index == index).count();
+        let taken = |slot: &UnitId| self.alive.get(slot.index as usize) == Some(&true);
+        if slots
+            .iter()
+            .any(|slot| named(slot.index) > 1 || taken(slot))
+        {
+            return false;
+        }
+        for slot in slots {
+            while self.generation.len() <= slot.index as usize {
+                self.push_slot();
+            }
+            self.generation[slot.index as usize] = slot.generation;
+        }
+        let unnamed = (0..self.alive.len() as u32)
+            .filter(|&index| !self.alive[index as usize] && named(index) == 0);
+        self.free_list = unnamed.rev().collect();
+        self.free_list.extend(slots.iter().map(|slot| slot.index));
+        true
     }
 
     /// Destroys a unit by its handle. Returns `true` if the unit was alive

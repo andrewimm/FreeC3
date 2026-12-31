@@ -40,9 +40,7 @@ pub fn register(lua: &Lua) -> LuaResult<()> {
         lua.create_function(|lua, (min, max): (i64, i64)| {
             let world = shared_world(lua)?;
             let mut world = world.borrow_mut();
-            let value = world.rng.gen_range(min..=max);
-            world.rng_calls += 1;
-            Ok(value)
+            Ok(world.rng.gen_range(min..=max))
         })?,
     )?;
 
@@ -167,21 +165,20 @@ mod tests {
     }
 
     #[test]
-    fn test_engine_random_increments_rng_calls() {
+    fn test_engine_random_draws_from_the_rng_of_the_world() {
         let engine = setup();
-        engine
-            .lua
-            .load("Engine.random(1, 10); Engine.random(1, 10); Engine.random(1, 10)")
-            .exec()
-            .unwrap();
-
         let world = engine
             .lua
             .app_data_ref::<Rc<RefCell<World>>>()
             .unwrap()
             .clone();
-        let world = world.borrow();
-        assert_eq!(world.rng_calls, 3);
+        let before = world.borrow().rng_position();
+        engine
+            .lua
+            .load("Engine.random(1, 10); Engine.random(1, 10); Engine.random(1, 10)")
+            .exec()
+            .unwrap();
+        assert!(world.borrow().rng_position() > before);
     }
 
     #[test]

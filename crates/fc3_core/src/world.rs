@@ -56,8 +56,9 @@ pub struct Player {
     pub unit_support: UnitSupport,
 }
 
-/// All game state in one struct.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+/// All game state in one struct. `Engine::save_game` writes it out as a
+/// `SavedGame`, and `Engine::load_game` builds it again from one.
+#[derive(Debug, Clone)]
 pub struct World {
     pub tiles: TileStore,
     pub units: UnitStore,
@@ -67,49 +68,39 @@ pub struct World {
     pub tech_registry: TechRegistry,
     pub building_registry: BuildingRegistry,
     pub civilization_registry: CivRegistry,
-    #[serde(default)]
     pub government_registry: GovernmentRegistry,
     pub players: Vec<Player>,
     pub turn: u32,
     pub current_player: PlayerId,
-    #[serde(skip, default = "default_rng")]
     pub rng: ChaCha8Rng,
-    /// The seed used to create this world's RNG, stored for serialization.
+    /// The seed that the RNG was made from. With how far the RNG has run, it
+    /// says all there is to say about the RNG.
     pub rng_seed: u64,
-    /// Number of RNG calls made, for deterministic reconstruction.
-    pub rng_calls: u64,
     /// Pending events queued by Lua API functions during action on_complete.
-    #[serde(skip, default)]
     pub pending_events: Vec<Event>,
     /// Pending city IDs that need post-processing (reassign tiles, hooks).
-    #[serde(skip, default)]
     pub pending_city_ids: Vec<CityId>,
     /// Set when something changed that the support of units may hang on, and
     /// cleared when the engine has asked the rules again
-    #[serde(skip)]
     pub unit_support_stale: bool,
     /// Tiles of which the rules have changed anything, and cities they have changed, since the engine last brought what it
     /// derives from them up to date (`Engine::settle_changes`).
-    #[serde(skip, default)]
     pub changed_tiles: Vec<TileCoord>,
-    #[serde(skip, default)]
     pub changed_cities: Vec<CityId>,
 }
 
-fn default_rng() -> ChaCha8Rng {
-    ChaCha8Rng::seed_from_u64(0)
-}
-
 impl World {
-    /// Reconstructs the RNG from the stored seed and replays `rng_calls`
-    /// draws to restore the exact RNG state. Must be called after
-    /// deserialization.
-    pub fn restore_rng(&mut self) {
-        use rand::RngCore;
-        self.rng = ChaCha8Rng::seed_from_u64(self.rng_seed);
-        for _ in 0..self.rng_calls {
-            self.rng.next_u64();
-        }
+    /// How far the RNG has run since it was seeded, in the words it has given
+    /// out. A saved game holds this beside the seed.
+    pub fn rng_position(&self) -> u64 {
+        self.rng.get_word_pos() as u64
+    }
+
+    /// Puts the RNG where it was after `position` words from `seed`.
+    pub fn restore_rng(&mut self, seed: u64, position: u64) {
+        self.rng_seed = seed;
+        self.rng = ChaCha8Rng::seed_from_u64(seed);
+        self.rng.set_word_pos(position.into());
     }
 
     fn tile_snapshot(&self, idx: usize, visibility: Visibility) -> TileSnapshot {
@@ -401,6 +392,13 @@ impl World {
             config.width,
             config.height,
         );
+        Self::blank(config)
+    }
+
+    /// A world of flat grassland, whatever its size: what a saved game is
+    /// loaded into. A game may have been played on a map that `new` turns down,
+    /// since generated maps are not held to the same rule.
+    pub(crate) fn blank(config: &WorldConfig) -> Self {
         let tiles = TileStore::new(
             config.width,
             config.height,
@@ -445,7 +443,6 @@ impl World {
             current_player: PlayerId(0),
             rng: ChaCha8Rng::seed_from_u64(config.seed),
             rng_seed: config.seed,
-            rng_calls: 0,
             pending_events: Vec::new(),
             pending_city_ids: Vec::new(),
             unit_support_stale: false,
@@ -485,52 +482,23 @@ mod tests {
     }
 
     #[test]
-    fn test_world_serialization_roundtrip() {
-        use crate::tile::Terrain;
-        use crate::types::{TileCoord, UnitTypeId};
-        use crate::unit_type::UnitType;
+    fn test_rng_goes_on_from_a_restored_position() {
+        use rand::Rng;
 
         let mut world = World::new(&test_config());
+        for _ in 0..5 {
+            world.rng.gen_range(0..1000);
+        }
+        let (seed, position) = (world.rng_seed, world.rng_position());
+        let expected: Vec<u32> = (0..8).map(|_| world.rng.gen_range(0..1000)).collect();
 
-        // Set some terrain
-        let idx = world.tiles.idx(3, 3);
-        world.tiles.terrain[idx] = Terrain::Mountain;
-
-        // Register a unit type and spawn a unit
-        let warrior = UnitType {
-            id: UnitTypeId(0),
-            name: "warrior".to_string(),
-            attack: 1,
-            defense: 1,
-            movement: 1,
-            max_hp: 3,
-            cost: 10,
-            category: "melee".to_string(),
-            traits: vec![],
-            actions: vec![],
-            replaces: None,
-            requires_civ: None,
-            art_ini: None,
-        };
-        let wid = world.unit_types.register(warrior.clone());
-        let uid = world
-            .units
-            .spawn(wid, PlayerId(0), TileCoord { x: 5, y: 5 }, &warrior);
-
-        // Serialize
-        let json = serde_json::to_string(&world).unwrap();
-        let mut back: World = serde_json::from_str(&json).unwrap();
-        back.restore_rng();
-
-        // Verify
-        let back_idx = back.tiles.idx(3, 3);
-        assert_eq!(back.tiles.terrain[back_idx], Terrain::Mountain);
-        assert_eq!(back.units.count(), 1);
-        let unit_idx = back.units.get(uid).unwrap();
-        assert_eq!(back.units.position[unit_idx], TileCoord { x: 5, y: 5 });
-        assert_eq!(back.players.len(), 2);
-        assert_eq!(back.players[0].name, "Player 0");
-        assert_eq!(back.unit_types.get_by_name("warrior").unwrap().attack, 1);
+        let mut other = World::new(&WorldConfig {
+            seed: 7,
+            ..test_config()
+        });
+        other.restore_rng(seed, position);
+        let drawn: Vec<u32> = (0..8).map(|_| other.rng.gen_range(0..1000)).collect();
+        assert_eq!(drawn, expected);
     }
 
     #[test]

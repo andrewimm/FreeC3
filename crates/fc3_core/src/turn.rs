@@ -27,6 +27,21 @@ impl TurnStateMachine {
         }
     }
 
+    /// A turn state machine in the middle of a game: in the given turn, with
+    /// the given player to move. None if the player is not in the order.
+    pub fn resume(
+        player_order: Vec<PlayerId>,
+        current: PlayerId,
+        turn_number: u32,
+    ) -> Option<Self> {
+        let current_index = player_order.iter().position(|&player| player == current)?;
+        Some(TurnStateMachine {
+            player_order,
+            current_index,
+            turn_number,
+        })
+    }
+
     /// Returns the player whose turn it currently is.
     pub fn current_player(&self) -> PlayerId {
         self.player_order[self.current_index]

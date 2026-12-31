@@ -94,54 +94,125 @@ impl CityStore {
         self.count
     }
 
-    /// Spawns a new city, reusing a free-list slot if available.
-    pub fn spawn(&mut self, name: String, owner: PlayerId, position: TileCoord) -> CityId {
-        let idx = if let Some(free_idx) = self.free_list.pop() {
-            let i = free_idx as usize;
-            self.alive[i] = true;
-            self.name[i] = name;
-            self.owner[i] = owner;
-            self.position[i] = position;
-            self.population[i] = 1;
-            self.food_stockpile[i] = 0;
-            self.food_per_turn[i] = 0;
-            self.growth_threshold[i] = 0;
-            self.shield_stockpile[i] = 0;
-            self.shields_per_turn[i] = 0;
-            self.commerce_per_turn[i] = 0;
-            self.producing[i] = None;
-            self.production_cost[i] = 0;
-            self.worked_tiles[i] = Vec::new();
-            self.idle_citizens[i] = 0;
-            self.buildings[i] = Vec::new();
-            i
-        } else {
-            let i = self.generation.len();
-            self.generation.push(0);
-            self.alive.push(true);
-            self.name.push(name);
-            self.owner.push(owner);
-            self.position.push(position);
-            self.population.push(1);
-            self.food_stockpile.push(0);
-            self.food_per_turn.push(0);
-            self.growth_threshold.push(0);
-            self.shield_stockpile.push(0);
-            self.shields_per_turn.push(0);
-            self.commerce_per_turn.push(0);
-            self.producing.push(None);
-            self.production_cost.push(0);
-            self.worked_tiles.push(Vec::new());
-            self.idle_citizens.push(0);
-            self.buildings.push(Vec::new());
-            self.dynamic.grow(i + 1);
-            i
-        };
+    /// Adds a slot that holds no city, and returns its index.
+    fn push_slot(&mut self) -> usize {
+        let i = self.generation.len();
+        self.generation.push(0);
+        self.alive.push(false);
+        self.name.push(String::new());
+        self.owner.push(PlayerId(0));
+        self.position.push(TileCoord { x: 0, y: 0 });
+        self.population.push(0);
+        self.food_stockpile.push(0);
+        self.food_per_turn.push(0);
+        self.growth_threshold.push(0);
+        self.shield_stockpile.push(0);
+        self.shields_per_turn.push(0);
+        self.commerce_per_turn.push(0);
+        self.producing.push(None);
+        self.production_cost.push(0);
+        self.worked_tiles.push(Vec::new());
+        self.idle_citizens.push(0);
+        self.buildings.push(Vec::new());
+        self.dynamic.grow(i + 1);
+        i
+    }
+
+    /// Puts a new city of one citizen into a slot that holds none, with nothing
+    /// left of the city that was there before.
+    fn occupy(&mut self, i: usize, name: String, owner: PlayerId, position: TileCoord) -> CityId {
+        self.alive[i] = true;
+        self.name[i] = name;
+        self.owner[i] = owner;
+        self.position[i] = position;
+        self.population[i] = 1;
+        self.food_stockpile[i] = 0;
+        self.food_per_turn[i] = 0;
+        self.growth_threshold[i] = 0;
+        self.shield_stockpile[i] = 0;
+        self.shields_per_turn[i] = 0;
+        self.commerce_per_turn[i] = 0;
+        self.producing[i] = None;
+        self.production_cost[i] = 0;
+        self.worked_tiles[i] = Vec::new();
+        self.idle_citizens[i] = 0;
+        self.buildings[i] = Vec::new();
+        self.dynamic.reset(i);
         self.count += 1;
         GenId {
-            index: idx as u32,
-            generation: self.generation[idx],
+            index: i as u32,
+            generation: self.generation[i],
         }
+    }
+
+    /// Spawns a new city, reusing a free-list slot if available.
+    pub fn spawn(&mut self, name: String, owner: PlayerId, position: TileCoord) -> CityId {
+        let i = match self.free_list.pop() {
+            Some(free) => free as usize,
+            None => self.push_slot(),
+        };
+        self.occupy(i, name, owner, position)
+    }
+
+    /// Spawns a city under a handle of the caller's choosing, as a saved game
+    /// does to give every city the handle it had. The slots below it that do not
+    /// exist yet are made, and hold nothing until `set_free_slots` says in which
+    /// order they are to be filled. Returns false, and spawns nothing, if the slot
+    /// holds a city.
+    pub fn spawn_at(
+        &mut self,
+        id: CityId,
+        name: String,
+        owner: PlayerId,
+        position: TileCoord,
+    ) -> bool {
+        let i = id.index as usize;
+        while self.generation.len() <= i {
+            self.push_slot();
+        }
+        if self.alive[i] {
+            return false;
+        }
+        self.free_list.retain(|&free| free != id.index);
+        self.generation[i] = id.generation;
+        self.occupy(i, name, owner, position);
+        true
+    }
+
+    /// The slots that hold no city, each with the generation that the next city
+    /// in it gets. `spawn` fills the last of them first.
+    pub fn free_slots(&self) -> Vec<CityId> {
+        let slot = |&index: &u32| GenId {
+            index,
+            generation: self.generation[index as usize],
+        };
+        self.free_list.iter().map(slot).collect()
+    }
+
+    /// Says which slots are free, with what generations and in what order: the
+    /// counterpart of `free_slots`. Empty slots that the list leaves out are
+    /// filled after those it names. Returns false, and changes nothing, if the
+    /// list names a slot twice or one that holds a city.
+    pub fn set_free_slots(&mut self, slots: &[CityId]) -> bool {
+        let named = |index: u32| slots.iter().filter(|slot| slot.index == index).count();
+        let taken = |slot: &CityId| self.alive.get(slot.index as usize) == Some(&true);
+        if slots
+            .iter()
+            .any(|slot| named(slot.index) > 1 || taken(slot))
+        {
+            return false;
+        }
+        for slot in slots {
+            while self.generation.len() <= slot.index as usize {
+                self.push_slot();
+            }
+            self.generation[slot.index as usize] = slot.generation;
+        }
+        let unnamed = (0..self.alive.len() as u32)
+            .filter(|&index| !self.alive[index as usize] && named(index) == 0);
+        self.free_list = unnamed.rev().collect();
+        self.free_list.extend(slots.iter().map(|slot| slot.index));
+        true
     }
 
     /// Destroys a city by its handle. Returns `true` if the city was alive

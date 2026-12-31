@@ -2,6 +2,7 @@ mod action;
 mod city;
 mod combat;
 mod movement;
+mod save;
 mod treasury;
 mod visibility;
 
@@ -124,9 +125,48 @@ pub struct Engine {
     /// The revision of the unit store that the players' unit support was last
     /// worked out for
     units_supported: Cell<Option<u64>>,
+    /// The mods of the game, as the game was given them
+    mod_paths: Vec<String>,
 }
 
 impl Engine {
+    /// An engine around a world, with the scripting API and the mods loaded: what
+    /// a new game and a loaded one both start from. The turn order is the players
+    /// of the world, the first of them to move.
+    fn boot(
+        world: World,
+        mod_paths: &[String],
+        max_turns: Option<u32>,
+    ) -> Result<Self, mlua::Error> {
+        let player_order: Vec<PlayerId> = world.players.iter().map(|p| p.id).collect();
+        let turn_state = TurnStateMachine::new(player_order);
+        let world = Rc::new(RefCell::new(world));
+
+        let scripts = ScriptEngine::new()?;
+        scripts.lua.set_app_data(Rc::clone(&world));
+        crate::scripting::register_apis(&scripts.lua)?;
+        for mod_path in mod_paths {
+            let path = Path::new(mod_path);
+            if path.is_absolute() {
+                scripts.load_mod(path)?;
+            } else {
+                let resolved = ScriptEngine::find_mod_dir(mod_path);
+                scripts.load_mod(&resolved)?;
+            }
+        }
+
+        Ok(Engine {
+            world,
+            scripts,
+            turn_state,
+            event_log: Vec::new(),
+            max_turns,
+            movement_cache: RefCell::default(),
+            units_supported: Cell::new(None),
+            mod_paths: mod_paths.to_vec(),
+        })
+    }
+
     /// Creates a new game from the given configuration.
     /// Initializes the world, script engine, all Lua APIs, loads mods,
     /// spawns starting units, initializes fog of war, and fires on_game_start.
@@ -138,31 +178,14 @@ impl Engine {
             // Full game mode: generate terrain
             World::new_with_terrain(&config.world)
         };
-        let player_order: Vec<PlayerId> = world.players.iter().map(|p| p.id).collect();
-        let turn_state = TurnStateMachine::new(player_order.clone());
-
-        let world = Rc::new(RefCell::new(world));
-
-        let scripts = ScriptEngine::new()?;
-        scripts.lua.set_app_data(Rc::clone(&world));
-
-        crate::scripting::register_apis(&scripts.lua)?;
-
-        // Load mods
-        for mod_path in &config.mod_paths {
-            let path = Path::new(mod_path);
-            if path.is_absolute() {
-                scripts.load_mod(path)?;
-            } else {
-                let resolved = ScriptEngine::find_mod_dir(mod_path);
-                scripts.load_mod(&resolved)?;
-            }
-        }
+        let engine = Self::boot(world, &config.mod_paths, config.max_turns)?;
+        let player_order: Vec<PlayerId> =
+            engine.world.borrow().players.iter().map(|p| p.id).collect();
 
         // Assign civilizations to players (after mods define civs)
         {
             use rand::seq::SliceRandom;
-            let mut w = world.borrow_mut();
+            let mut w = engine.world.borrow_mut();
             let w = &mut *w;
             let mut civs: Vec<_> = w.civilization_registry.all().iter().collect();
             civs.shuffle(&mut w.rng);
@@ -171,16 +194,6 @@ impl Engine {
                 player.name = civ.ruler_name.clone();
             }
         }
-
-        let engine = Engine {
-            world,
-            scripts,
-            turn_state,
-            event_log: Vec::new(),
-            max_turns: config.max_turns,
-            movement_cache: RefCell::default(),
-            units_supported: Cell::new(None),
-        };
 
         // Spawn starting units if configured
         if !config.units_per_player.is_empty() {

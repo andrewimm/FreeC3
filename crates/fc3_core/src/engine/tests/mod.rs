@@ -5,6 +5,7 @@ mod combat_tests;
 mod core_tests;
 mod destination_tests;
 mod movement_zoc_tests;
+mod save_tests;
 mod tech_tests;
 mod treasury_tests;
 mod worker_tests;

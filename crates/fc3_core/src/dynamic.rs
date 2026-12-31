@@ -155,6 +155,32 @@ impl DynamicColumns {
         Ok(())
     }
 
+    /// Puts every column of an entity back to its default: for a slot that a new
+    /// entity takes over from a dead one.
+    pub fn reset(&mut self, entity_idx: usize) {
+        if entity_idx >= self.len {
+            return;
+        }
+        for def in self.schema.values() {
+            match def.default {
+                AttrValue::Int(d) => self.int_cols[def.col_index][entity_idx] = d,
+                AttrValue::Float(d) => self.float_cols[def.col_index][entity_idx] = d,
+                AttrValue::Bool(d) => self.bool_cols[def.col_index][entity_idx] = d,
+            }
+        }
+    }
+
+    /// The columns by name, in the order of their names, each with its default.
+    pub fn columns(&self) -> Vec<(&str, &AttrValue)> {
+        let mut columns: Vec<(&str, &AttrValue)> = self
+            .schema
+            .iter()
+            .map(|(name, def)| (name.as_str(), &def.default))
+            .collect();
+        columns.sort_unstable_by_key(|&(name, _)| name);
+        columns
+    }
+
     /// Extends all columns to `new_len` entries, filling with defaults.
     pub fn grow(&mut self, new_len: usize) {
         if new_len <= self.len {
