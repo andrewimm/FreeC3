@@ -46,7 +46,8 @@ pub struct TileInstance {
     pub color: [f32; 3],
     pub border_color: [f32; 3],
     pub border_mask: f32,
-    pub base_alpha: f32, // 1.0 = fill the diamond with `color`; 0.0 = grid and borders only
+    pub base_alpha: f32, // 1.0 = fill the diamond with `color`; 0.0 = grid and borders only;
+                         // the opacity when drawn as a highlight
 }
 
 impl TileInstance {

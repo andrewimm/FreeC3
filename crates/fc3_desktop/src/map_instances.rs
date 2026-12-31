@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 
 use fc3_core::id::UnitId;
-use fc3_core::protocol::{PlayerView, TileSnapshot};
+use fc3_core::protocol::PlayerView;
 use fc3_core::tile::Visibility;
 use fc3_core::types::{PlayerId, TileCoord};
 
@@ -20,8 +20,7 @@ use crate::junctions::{build_junction_instances, known_tiles, MapShape};
 use crate::renderer::UnitDrawBatch;
 use crate::{terrain_atlas, unit_atlas};
 
-/// Highlights tinting flat-colored tiles.
-#[derive(Default, PartialEq)]
+/// Highlights tinting tiles of the map.
 pub struct TileOverlays {
     /// Combat flashes with their intensity (0-1).
     pub flash_tiles: Vec<(TileCoord, f32)>,
@@ -30,6 +29,8 @@ pub struct TileOverlays {
     /// Pulsing alpha for selection highlight (0.0 to 1.0 sine wave).
     pub selection_pulse: f32,
 }
+
+const HOVER_ALPHA: f32 = 0.15;
 
 /// The map surface as GPU instances, before wrapping: one list per render pass.
 pub struct MapInstances {
@@ -41,7 +42,6 @@ pub struct MapInstances {
 
 pub fn build_map_instances(
     view: &PlayerView,
-    overlays: Option<&TileOverlays>,
     terrain_atlas: &terrain_atlas::TerrainAtlas,
 ) -> MapInstances {
     // Without terrain sheets there are no sprites: tiles are flat-colored diamonds
@@ -85,10 +85,6 @@ pub fn build_map_instances(
 
         if let Some(owner) = tile.owner {
             color = ownership_tint(color, owner);
-        }
-
-        if let Some(overlays) = overlays {
-            color = overlay_tint(color, tile, overlays);
         }
 
         if !textured && tile.visibility == Visibility::Revealed {
@@ -136,24 +132,39 @@ pub fn build_map_instances(
     }
 }
 
-fn overlay_tint(mut color: Srgb, tile: &TileSnapshot, overlays: &TileOverlays) -> Srgb {
-    for (flash_tile, intensity) in &overlays.flash_tiles {
-        if tile.coord == *flash_tile {
-            color = color.mix(Srgb([1.0, 0.3, 0.2]), *intensity);
-        }
-    }
+/// Build translucent diamonds over the highlighted tiles, in drawing order. They tint
+/// whatever the tile is drawn with: terrain art or a flat color.
+pub fn build_highlight_instances(view: &PlayerView, overlays: &TileOverlays) -> Vec<TileInstance> {
+    let flashes = overlays
+        .flash_tiles
+        .iter()
+        .map(|&(tile, intensity)| (tile, Srgb([1.0, 0.3, 0.2]), intensity));
+    let hover = overlays
+        .hovered_tile
+        .map(|tile| (tile, Srgb::WHITE, HOVER_ALPHA));
+    // Pulsing yellow-white tint
+    let selection = overlays
+        .selected_tile
+        .map(|tile| (tile, Srgb([1.0, 0.95, 0.4]), overlays.selection_pulse * 0.4));
 
-    // Hover highlight: brighten the tile slightly
-    if overlays.hovered_tile == Some(tile.coord) && tile.visibility != Visibility::Unseen {
-        color = color.brighten(0.15);
-    }
-
-    // Selection highlight: pulsing yellow-white tint
-    if overlays.selected_tile == Some(tile.coord) && tile.visibility != Visibility::Unseen {
-        color = color.mix(Srgb([1.0, 0.95, 0.4]), overlays.selection_pulse * 0.4);
-    }
-
-    color
+    // Tiles the player knows nothing about stay black
+    let is_known = |coord: TileCoord| {
+        view.visible_tiles
+            .iter()
+            .any(|t| t.coord == coord && t.visibility != Visibility::Unseen)
+    };
+    flashes
+        .chain(hover)
+        .chain(selection)
+        .filter(|&(tile, _, _)| is_known(tile))
+        .map(|(tile, color, alpha)| TileInstance {
+            position: [tile.x as f32, tile.y as f32],
+            color: color.to_linear(),
+            border_color: [0.0; 3],
+            border_mask: 0.0,
+            base_alpha: alpha,
+        })
+        .collect()
 }
 
 pub fn build_unit_instances(
@@ -391,4 +402,34 @@ pub fn apply_wrap_city(instances: &[CityInstance], offsets: &[f32]) -> Vec<CityI
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::game::GameState;
+
+    #[test]
+    fn test_highlights_tint_known_tiles_only() {
+        let mut game = GameState::new(false);
+        let view = game.view();
+        let known = view.visible_tiles[0].coord;
+        let unknown = (0..view.map_width)
+            .map(|x| TileCoord { x, y: known.y })
+            .find(|coord| view.visible_tiles.iter().all(|t| t.coord != *coord))
+            .expect("most of the map is unknown at the start");
+
+        let overlays = TileOverlays {
+            flash_tiles: vec![(known, 0.75), (unknown, 0.75)],
+            hovered_tile: Some(unknown),
+            selected_tile: Some(known),
+            selection_pulse: 0.5,
+        };
+        let highlights = build_highlight_instances(&view, &overlays);
+        let alphas: Vec<f32> = highlights.iter().map(|h| h.base_alpha).collect();
+        assert_eq!(alphas, [0.75, 0.2]);
+        for highlight in &highlights {
+            assert_eq!(highlight.position, [known.x as f32, known.y as f32]);
+        }
+    }
 }

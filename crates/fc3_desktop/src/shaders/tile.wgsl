@@ -65,6 +65,12 @@ fn vs_main(
     return out;
 }
 
+// Highlight: a plain translucent diamond over a tile that is already drawn.
+@fragment
+fn fs_highlight(in: VertexOutput) -> @location(0) vec4<f32> {
+    return vec4<f32>(in.color, in.base_alpha);
+}
+
 @fragment
 fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     var color = vec4<f32>(in.color, in.base_alpha);

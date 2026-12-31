@@ -52,7 +52,7 @@ use instances::{
 use junctions::apply_wrap_junction;
 use map_instances::{
     apply_wrap_city, apply_wrap_path_line, apply_wrap_tile, build_city_instances,
-    build_map_instances, build_unit_instances, TileOverlays,
+    build_highlight_instances, build_map_instances, build_unit_instances, TileOverlays,
 };
 use minimap::{
     build_minimap_tiles, build_minimap_viewport_indicator, minimap_iso_extent,
@@ -93,30 +93,21 @@ struct RenderState {
 struct MapKey {
     state_version: u64,
     wrap_offsets: Vec<f32>,
-    /// None with terrain art, where the tile tints do not show.
-    overlays: Option<TileOverlays>,
 }
 
 impl RenderState {
     /// Upload the map surface and the cities, unless the buffers already hold them.
-    fn upload_map(
-        &mut self,
-        view: &PlayerView,
-        state_version: u64,
-        wrap_offsets: &[f32],
-        overlays: TileOverlays,
-    ) {
+    fn upload_map(&mut self, view: &PlayerView, state_version: u64, wrap_offsets: &[f32]) {
         let renderer = &mut self.renderer;
         let key = MapKey {
             state_version,
             wrap_offsets: wrap_offsets.to_vec(),
-            overlays: (!renderer.terrain_atlas.has_terrain()).then_some(overlays),
         };
         if self.uploaded_map.as_ref() == Some(&key) {
             return;
         }
 
-        let map = build_map_instances(view, key.overlays.as_ref(), &renderer.terrain_atlas);
+        let map = build_map_instances(view, &renderer.terrain_atlas);
         renderer.upload_junctions(&apply_wrap_junction(
             &map.junctions,
             wrap_offsets,
@@ -486,7 +477,10 @@ fn render_overworld(game: &mut GameState, rs: &mut RenderState) {
         selection_pulse,
     };
 
-    rs.upload_map(&view, game.state_version, &wrap_offsets, overlays);
+    rs.upload_map(&view, game.state_version, &wrap_offsets);
+    let highlights = build_highlight_instances(&view, &overlays);
+    rs.renderer
+        .upload_highlights(&apply_wrap_tile(&highlights, &wrap_offsets));
     let path_line_instances = apply_wrap_path_line(&path_lines, &wrap_offsets);
 
     // Build selection circle instance for the selected unit's tile
@@ -914,12 +908,8 @@ fn render_overworld_and_menu(game: &mut GameState, rs: &mut RenderState, selecte
     let view = game.view();
     let wrap_offsets = game.camera.wrap_offsets();
 
-    rs.upload_map(
-        &view,
-        game.state_version,
-        &wrap_offsets,
-        TileOverlays::default(),
-    );
+    rs.upload_map(&view, game.state_version, &wrap_offsets);
+    rs.renderer.upload_highlights(&[]);
     let (unit_instances, unit_batches) = build_unit_instances(
         &view,
         &game.animations,
@@ -1084,6 +1074,7 @@ fn render_city_view(game: &mut GameState, rs: &mut RenderState) {
     rs.renderer.upload_junctions(&[]);
     rs.renderer.upload_features(&[]);
     rs.renderer.upload_tiles(&[]);
+    rs.renderer.upload_highlights(&[]);
     rs.renderer.upload_borders(&[]);
     rs.renderer.upload_path_lines(&[]);
     rs.renderer.upload_selection_circles(&[]);

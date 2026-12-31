@@ -120,11 +120,12 @@ pub struct Renderer {
 
     // Pipelines
     // Map surface, in draw order: base terrain (junction sprites), terrain features
-    // (sprites on tiles), grid, territory borders (sprites on tiles), then fog of war
-    // (junction sprites again, multiply-blended).
+    // (sprites on tiles), grid, tile highlights, territory borders (sprites on tiles),
+    // then fog of war (junction sprites again, multiply-blended).
     pub terrain_pipeline: wgpu::RenderPipeline,
     pub sprite_pipeline: wgpu::RenderPipeline,
     pub tile_pipeline: wgpu::RenderPipeline,
+    pub highlight_pipeline: wgpu::RenderPipeline,
     pub fog_pipeline: wgpu::RenderPipeline,
     pub unit_pipeline: wgpu::RenderPipeline,
     pub city_pipeline: wgpu::RenderPipeline,
@@ -157,6 +158,7 @@ pub struct Renderer {
     junctions: InstanceBuffer,
     features: InstanceBuffer,
     tiles: InstanceBuffer,
+    highlights: InstanceBuffer,
     borders: InstanceBuffer,
     units: InstanceBuffer,
     pub unit_batches: Vec<UnitDrawBatch>,
@@ -394,11 +396,21 @@ impl Renderer {
             &[&camera_layout, &atlas_layout],
             SpriteInstance::desc(),
         );
+        let tile_shader = world_shader("tile", include_str!("shaders/tile.wgsl"));
         let tile_pipeline = pipeline(
             "tile",
-            &world_shader("tile", include_str!("shaders/tile.wgsl")),
+            &tile_shader,
             &[&camera_layout],
             TileInstance::desc(),
+        );
+        let highlight_pipeline = create_pipeline(
+            &device,
+            surface_format,
+            "highlight",
+            &tile_shader,
+            &[&camera_layout],
+            TileInstance::desc(),
+            ("fs_highlight", Some(wgpu::BlendState::ALPHA_BLENDING)),
         );
         let unit_pipeline = pipeline(
             "unit",
@@ -460,6 +472,7 @@ impl Renderer {
             unit_atlas,
             terrain_pipeline,
             tile_pipeline,
+            highlight_pipeline,
             fog_pipeline,
             unit_pipeline,
             city_pipeline,
@@ -477,6 +490,7 @@ impl Renderer {
             junctions: InstanceBuffer::default(),
             features: InstanceBuffer::default(),
             tiles: InstanceBuffer::default(),
+            highlights: InstanceBuffer::default(),
             borders: InstanceBuffer::default(),
             units: InstanceBuffer::default(),
             unit_batches: Vec::new(),
@@ -543,6 +557,12 @@ impl Renderer {
     pub fn upload_tiles(&mut self, instances: &[TileInstance]) {
         self.tiles
             .upload(&self.device, &self.queue, "tile_instances", instances);
+    }
+
+    /// Translucent tints over tiles.
+    pub fn upload_highlights(&mut self, instances: &[TileInstance]) {
+        self.highlights
+            .upload(&self.device, &self.queue, "highlight_instances", instances);
     }
 
     pub fn upload_units(&mut self, instances: &[UnitInstance], batches: Vec<UnitDrawBatch>) {
@@ -721,6 +741,10 @@ impl Renderer {
             // Pass 1c: Grid lines (and, without the border art, solid territory borders)
             self.tiles
                 .draw(&mut render_pass, &self.tile_pipeline, &camera_group);
+
+            // Pass 1c': Hover, selection and combat highlights on tiles
+            self.highlights
+                .draw(&mut render_pass, &self.highlight_pipeline, &camera_group);
 
             // Pass 1d: Territory borders
             self.borders
