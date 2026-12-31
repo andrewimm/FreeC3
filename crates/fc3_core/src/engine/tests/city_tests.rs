@@ -2315,7 +2315,7 @@ fn test_rules_are_told_when_a_city_produces_a_unit() {
         UnitType.define({
             name = "militia",
             cost = 1,
-            category = "melee",
+            class = "land",
             on_produced = function(ctx)
                 table.insert(TOLD, "type")
                 Unit.set(ctx.unit_id, "hp", 7)

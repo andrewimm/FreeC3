@@ -5,6 +5,9 @@ use crate::scripting::api_unit;
 use crate::types::UnitTypeId;
 use crate::unit_type::UnitType;
 
+/// The class of a unit type whose definition names none.
+const DEFAULT_CLASS: &str = "land";
+
 /// Reads an optional array of strings from a definition table. A missing field, or one
 /// that is not a table, is an empty list.
 fn string_list(table: &Table, key: &str) -> LuaResult<Vec<String>> {
@@ -36,7 +39,9 @@ pub fn register(lua: &Lua) -> LuaResult<()> {
             let movement: i32 = table.get("movement").unwrap_or(1);
             let max_hp: i32 = table.get("max_hp").unwrap_or(1);
             let cost: i32 = table.get("cost").unwrap_or(0);
-            let category: String = table.get("category").unwrap_or_default();
+            let class: String = table
+                .get::<Option<String>>("class")?
+                .unwrap_or_else(|| DEFAULT_CLASS.to_string());
 
             let traits = string_list(&table, "traits")?;
             let actions = string_list(&table, "actions")?;
@@ -76,7 +81,7 @@ pub fn register(lua: &Lua) -> LuaResult<()> {
                     movement,
                     max_hp,
                     cost,
-                    category,
+                    class,
                     traits,
                     actions,
                     replaces,
@@ -131,7 +136,7 @@ pub fn register(lua: &Lua) -> LuaResult<()> {
                 "movement" => Value::Integer(ut.movement as i64),
                 "max_hp" => Value::Integer(ut.max_hp as i64),
                 "cost" => Value::Integer(ut.cost as i64),
-                "category" => Value::String(lua.create_string(&ut.category)?),
+                "class" => Value::String(lua.create_string(&ut.class)?),
                 "art_ini" => match &ut.art_ini {
                     Some(s) => Value::String(lua.create_string(s)?),
                     None => Value::Nil,
@@ -185,7 +190,7 @@ mod tests {
                     movement = 1,
                     max_hp = 3,
                     cost = 10,
-                    category = "melee",
+                    class = "land",
                 })
                 "#,
             )
@@ -204,7 +209,24 @@ mod tests {
         assert_eq!(ut.movement, 1);
         assert_eq!(ut.max_hp, 3);
         assert_eq!(ut.cost, 10);
-        assert_eq!(ut.category, "melee");
+        assert_eq!(ut.class, "land");
+    }
+
+    #[test]
+    fn test_a_unit_type_has_the_class_it_names_and_is_of_the_land_otherwise() {
+        let engine = setup();
+        let classes: (String, String) = engine
+            .lua
+            .load(
+                r#"
+                UnitType.define({ name = "galley", class = "sea" })
+                UnitType.define({ name = "warrior" })
+                return UnitType.get("galley", "class"), UnitType.get("warrior", "class")
+                "#,
+            )
+            .eval()
+            .unwrap();
+        assert_eq!(classes, ("sea".to_string(), "land".to_string()));
     }
 
     #[test]
@@ -214,8 +236,8 @@ mod tests {
             .lua
             .load(
                 r#"
-                UnitType.define({ name = "warrior", attack = 1, defense = 1, movement = 1, max_hp = 3, cost = 10, category = "melee" })
-                UnitType.define({ name = "settler", attack = 0, defense = 0, movement = 1, max_hp = 1, cost = 30, category = "civilian" })
+                UnitType.define({ name = "warrior", attack = 1, defense = 1, movement = 1, max_hp = 3, cost = 10, class = "land" })
+                UnitType.define({ name = "settler", attack = 0, defense = 0, movement = 1, max_hp = 1, cost = 30, class = "land" })
                 "#,
             )
             .exec()
@@ -245,7 +267,7 @@ mod tests {
                     movement = 1,
                     max_hp = 1,
                     cost = 30,
-                    category = "civilian",
+                    class = "land",
                     traits = {"found_city", "no_combat"},
                 })
                 "#,
@@ -270,7 +292,7 @@ mod tests {
             .lua
             .load(
                 r#"
-                return UnitType.define({ name = "warrior", category = "melee" })
+                return UnitType.define({ name = "warrior", class = "land" })
                 "#,
             )
             .eval()
@@ -405,7 +427,7 @@ mod tests {
                 r#"
                 UnitType.define({
                     name = "galley",
-                    category = "naval",
+                    class = "sea",
                     can_produce = function(ctx)
                         if not ctx.by_the_sea then
                             ctx.blocked = true
@@ -470,7 +492,7 @@ mod tests {
                 r#"
                 UnitType.define({
                     name = "warrior",
-                    category = "melee",
+                    class = "land",
                 })
                 "#,
             )

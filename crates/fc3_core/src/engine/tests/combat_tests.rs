@@ -200,7 +200,7 @@ fn test_combat_unequal_units_swordsman_vs_warrior() {
                         movement = 1,
                         max_hp = 3,
                         cost = 20,
-                        category = "melee",
+                        class = "land",
                     })"#,
             )
             .exec()

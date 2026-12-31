@@ -203,7 +203,7 @@ mod tests {
                 movement: 1,
                 max_hp: 3,
                 cost: 10,
-                category: "melee".to_string(),
+                class: "land".to_string(),
                 traits: vec![],
                 actions: vec![],
                 replaces: None,

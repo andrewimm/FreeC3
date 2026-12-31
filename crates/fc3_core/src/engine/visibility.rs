@@ -99,15 +99,15 @@ impl Engine {
     /// How many tiles a unit of this type sees from this terrain, from the
     /// `on_calculate_unit_sight` hook.
     fn unit_sight(&self, unit_type: UnitTypeId, terrain: Terrain) -> i32 {
-        let (name, category) = {
+        let (name, class) = {
             let world = self.world.borrow();
             let unit_type = world.unit_types.get(unit_type);
-            unit_type.map_or_else(Default::default, |t| (t.name.clone(), t.category.clone()))
+            unit_type.map_or_else(Default::default, |t| (t.name.clone(), t.class.clone()))
         };
         let ask = || -> mlua::Result<i32> {
             let ctx = self.scripts.lua.create_table()?;
             ctx.set("unit_type", name)?;
-            ctx.set("unit_category", category)?;
+            ctx.set("unit_class", class)?;
             ctx.set("terrain", terrain_to_str(terrain))?;
             ctx.set("range", DEFAULT_SIGHT)?;
             self.scripts

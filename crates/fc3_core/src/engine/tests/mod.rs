@@ -196,7 +196,7 @@ fn test_config_no_wrap() -> GameConfig {
     }
 }
 
-// ── Helpers for unit category / trait tests ─────────────────────
+// ── Helpers for unit class / trait tests ─────────────────────
 
 fn spawn_unit_by_name(engine: &Engine, name: &str, owner: PlayerId, pos: TileCoord) -> GenId {
     let mut world = engine.world.borrow_mut();

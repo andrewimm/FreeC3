@@ -396,7 +396,7 @@ pub struct FringeTile {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct UnitSnapshot {
     pub id: UnitId,
-    /// What kind of unit it is: the name, the category, the strengths and the art
+    /// What kind of unit it is: the name, the class, the strengths and the art
     /// of its type. Shared with the other units of the type, not copied.
     pub unit_type: Arc<UnitType>,
     pub owner: PlayerId,

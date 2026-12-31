@@ -7,7 +7,7 @@ UnitType.define({
     movement = 1,
     max_hp = 3,
     cost = 10,
-    category = "melee",
+    class = "land",
     art_ini = "Art/Units/warrior/Warrior.INI",
 })
 
@@ -18,7 +18,7 @@ UnitType.define({
     movement = 1,
     max_hp = 3,
     cost = 20,
-    category = "melee",
+    class = "land",
     art_ini = "Art/Units/Spearman/Spearman.INI",
     can_produce = function(ctx)
         if not Tech.has_researched(ctx.player_id, "bronze_working") then
@@ -36,7 +36,7 @@ UnitType.define({
     movement = 1,
     max_hp = 3,
     cost = 30,
-    category = "melee",
+    class = "land",
     art_ini = "Art/Units/Swordsman/Swordsman.INI",
     -- TODO: requires Iron Working tech + iron strategic resource
 })
@@ -48,7 +48,7 @@ UnitType.define({
     movement = 2,
     max_hp = 2,
     cost = 15,
-    category = "melee",
+    class = "land",
     traits = {"ignore_terrain_cost"},
     art_ini = "Art/Units/Scout/Scout.INI",
 })
@@ -60,7 +60,7 @@ UnitType.define({
     movement = 3,
     max_hp = 2,
     cost = 30,
-    category = "naval",
+    class = "sea",
     art_ini = "Art/Units/Galley/Galley.INI",
     can_produce = function(ctx)
         if not is_coastal(ctx.x, ctx.y) then
@@ -82,7 +82,7 @@ UnitType.define({
     movement = 1,
     max_hp = 1,
     cost = 30,
-    category = "civilian",
+    class = "land",
     actions = {"build_city"},
     art_ini = "Art/Units/Settler/settler.INI",
     can_produce = function(ctx)
@@ -109,7 +109,7 @@ UnitType.define({
     movement = 1,
     max_hp = 1,
     cost = 15,
-    category = "civilian",
+    class = "land",
     actions = {"build_road", "build_mine", "build_irrigation"},
     art_ini = "Art/Units/Worker/Worker.INI",
 })

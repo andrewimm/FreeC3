@@ -15,7 +15,9 @@ pub struct UnitType {
     pub movement: i32,
     pub max_hp: i32,
     pub cost: i32,
-    pub category: String,
+    /// Where a unit of the type lives: "land", "sea" or "air" in the base rules.
+    /// The engine hands it to the rules and reads nothing into it.
+    pub class: String,
     pub traits: Vec<String>,
     pub actions: Vec<String>,
     pub replaces: Option<UnitTypeId>,
@@ -93,7 +95,7 @@ mod tests {
             movement: 1,
             max_hp: 3,
             cost: 10,
-            category: "melee".to_string(),
+            class: "land".to_string(),
             traits: vec![],
             actions: vec![],
             replaces: None,
@@ -111,7 +113,7 @@ mod tests {
             movement: 1,
             max_hp: 1,
             cost: 30,
-            category: "civilian".to_string(),
+            class: "land".to_string(),
             traits: vec!["found_city".to_string()],
             actions: vec![],
             replaces: None,

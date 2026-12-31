@@ -325,7 +325,7 @@ impl Engine {
         from: TileCoord,
         to: TileCoord,
     ) -> i32 {
-        let (terrain, vegetation, road_level, category) = {
+        let (terrain, vegetation, road_level, class) = {
             let world = self.world.borrow();
             let tile_idx = world.tiles.idx(to.x, to.y);
             (
@@ -335,7 +335,7 @@ impl Engine {
                 world
                     .unit_types
                     .get(unit_type_id)
-                    .map(|ut| ut.category.clone())
+                    .map(|ut| ut.class.clone())
                     .unwrap_or_default(),
             )
         };
@@ -353,7 +353,7 @@ impl Engine {
             ctx.set("terrain", terrain_to_str(terrain))?;
             ctx.set("vegetation", vegetation_to_str(vegetation))?;
             ctx.set("road_level", road_level)?;
-            ctx.set("unit_category", category)?;
+            ctx.set("unit_class", class)?;
             ctx.set("cost", default_cost)?;
             ctx.set("blocked", false)?;
             let ctx = self.scripts.fire_hook("on_calculate_movement_cost", ctx)?;
@@ -580,22 +580,24 @@ impl Engine {
     }
 
     /// Asks the rules a yes-or-no question about a unit: fires `hook` with the
-    /// unit and its category, and reads `answer` from the context afterwards. The
-    /// answer is yes unless a rule says otherwise.
+    /// unit, the class of its type and the type's strength in attack, and reads
+    /// `answer` from the context afterwards. The answer is yes unless a rule says
+    /// otherwise.
     fn unit_rule(&self, hook: &str, answer: &str, unit_id: UnitId) -> bool {
-        let category = {
+        let (class, attack) = {
             let world = self.world.borrow();
             world
                 .units
                 .get(unit_id)
                 .and_then(|idx| world.unit_types.get(world.units.unit_type[idx]))
-                .map(|unit_type| unit_type.category.clone())
+                .map(|unit_type| (unit_type.class.clone(), unit_type.attack))
                 .unwrap_or_default()
         };
         let ask = || -> mlua::Result<bool> {
             let ctx = self.scripts.lua.create_table()?;
             ctx.set("unit_id", unit_id_to_lua(unit_id))?;
-            ctx.set("unit_category", category)?;
+            ctx.set("unit_class", class)?;
+            ctx.set("unit_attack", attack)?;
             ctx.set(answer, true)?;
             self.scripts.fire_hook(hook, ctx)?.get(answer)
         };

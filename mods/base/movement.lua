@@ -1,5 +1,5 @@
 -- Movement cost calculation for the base mod.
--- Registers a hook that sets movement cost based on terrain type and unit category.
+-- Registers a hook that sets movement cost based on terrain type and unit class.
 --
 -- Movement costs use integer-thirds: 1 movement point = 3 internal units.
 -- Road = 1 (1/3 of a movement point), Grassland = 3, Hill/Forest = 6.
@@ -19,7 +19,7 @@ end
 register_hook("on_calculate_movement_cost", function(ctx)
     local terrain = ctx.terrain
     local road_level = ctx.road_level or 0
-    local category = ctx.unit_category or "melee"
+    local class = ctx.unit_class or "land"
     local is_water = terrain == "ocean" or terrain == "coast"
 
     -- Ice is impassable for all unit types
@@ -27,15 +27,15 @@ register_hook("on_calculate_movement_cost", function(ctx)
         return block(ctx)
     end
 
-    -- Naval units: can only move on ocean/coast
-    if category == "naval" then
+    -- Ships: can only move on ocean/coast
+    if class == "sea" then
         if not is_water then
             return block(ctx)
         end
         return allow(ctx, road_level > 0 and 1 or 3)
     end
 
-    -- Land/civilian units: cannot enter ocean or coast
+    -- Land units: cannot enter ocean or coast
     if is_water then
         return block(ctx)
     end

@@ -426,7 +426,7 @@ mod tests {
 
         let warrior = Arc::new(UnitType {
             name: "Warrior".to_string(),
-            category: "melee".to_string(),
+            class: "land".to_string(),
             attack: 1,
             defense: 1,
             ..UnitType::default()
