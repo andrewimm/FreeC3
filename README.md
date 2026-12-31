@@ -25,7 +25,7 @@ An open-source, moddable game engine for Civilization 3. Built in Rust with Lua 
 
 **AI** — Simple agent that explores, founds cities, produces units, and fights. Used for headless testing and as the desktop spectator opponent. Stress-tested over 10,000 games with zero panics.
 
-**Desktop client** — wgpu-based isometric renderer with camera pan/zoom, terrain and unit sprite rendering (from Civ3 .PCX/.FLIC assets), fog of war visualization, city view, tech tree dialog, unit selection, and stack cycling. Currently runs in AI-vs-AI spectator mode.
+**Desktop client** — wgpu-based isometric renderer with camera pan/zoom, terrain and unit sprite rendering (from Civ3 .PCX/.FLIC assets), fog of war visualization, city view, tech tree dialog, unit selection, and stack cycling. `AUTOPLAY=1` switches it to AI-vs-AI spectator mode.
 
 **Headless client** — CLI runner for AI-vs-AI games with ASCII map output, batch mode, deterministic replay via saved command logs.
 
@@ -78,7 +78,7 @@ An open-source, moddable game engine for Civilization 3. Built in Rust with Lua 
 
 ```
 crates/
-  fc3_core/          Core engine library (~13k LOC, 468 tests)
+  fc3_core/          Core engine library (~13k LOC, 415 tests)
   fc3_desktop/       Desktop client (wgpu + winit, isometric renderer)
   fc3_headless/      CLI client (AI-vs-AI runner, ASCII output)
   fc3_pcx/           Civ3 .PCX image format loader
@@ -91,13 +91,13 @@ mods/
 
 ### Desktop client
 
-Renders an isometric map with unit sprites, fog of war, cities, and UI overlays. Currently runs AI-vs-AI in spectator mode.
+Renders an isometric map with unit sprites, fog of war, cities, and UI overlays.
 
 ```bash
-cargo run -p fc3_desktop
+cargo run -p fc3_desktop -- --resource-dir "/path/to/Civilization III"
 ```
 
-Requires Civ3 asset files for full sprite rendering. Falls back to colored rectangles without them.
+Sprites come from a Civilization III install (the directory containing `Art/`), given with `--resource-dir` or the `RESOURCE_DIR` environment variable. Without one, the client falls back to flat-colored tiles. Set `AUTOPLAY=1` to watch an AI-vs-AI game instead of playing.
 
 ### Headless client
 
@@ -137,7 +137,7 @@ cargo run -p fc3_headless -- --replay game.json --verbose
 ### Tests
 
 ```bash
-# All tests (468 across the workspace)
+# All tests (476 across the workspace)
 cargo test --workspace
 
 # Core engine tests only (fastest feedback loop)
