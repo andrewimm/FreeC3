@@ -136,7 +136,6 @@ pub fn register(lua: &Lua) -> LuaResult<()> {
                     unit_id: uid,
                     reason,
                 });
-            world.pending_consumed_units.push(uid);
             Ok(true)
         })?,
     )?;

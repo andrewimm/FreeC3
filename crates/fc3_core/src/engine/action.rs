@@ -169,12 +169,6 @@ impl Engine {
         // Update visibility
         self.update_visibility(player);
 
-        // Clear consumed units list (already handled)
-        {
-            let mut world = self.world.borrow_mut();
-            world.pending_consumed_units.clear();
-        }
-
         // Emit ActionCompleted
         events.push(Event::ActionCompleted {
             unit_id,

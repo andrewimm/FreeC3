@@ -946,7 +946,6 @@ fn render_overworld_and_menu(game: &mut GameState, rs: &mut RenderState, selecte
     rs.renderer.upload_dialog_nine_slices(&[]);
     rs.renderer.upload_advisor_rects(&[]);
     rs.renderer.ui_chrome_buffer = None;
-    rs.renderer.ui_chrome_count = 0;
     rs.renderer.ui_chrome_batches.clear();
 
     let minimap_x = width as f32 - MINIMAP_W - MINIMAP_MARGIN;
@@ -1101,7 +1100,6 @@ fn render_city_view(game: &mut GameState, rs: &mut RenderState) {
     rs.renderer.upload_dialog_nine_slices(&[]);
     rs.renderer.upload_advisor_rects(&[]);
     rs.renderer.ui_chrome_buffer = None;
-    rs.renderer.ui_chrome_count = 0;
     rs.renderer.ui_chrome_batches.clear();
 
     // Build text overlays

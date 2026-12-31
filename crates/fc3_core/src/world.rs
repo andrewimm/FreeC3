@@ -72,9 +72,6 @@ pub struct World {
     /// Pending city IDs that need post-processing (reassign tiles, hooks).
     #[serde(skip, default)]
     pub pending_city_ids: Vec<CityId>,
-    /// Pending unit IDs that were consumed by Lua during action on_complete.
-    #[serde(skip, default)]
-    pub pending_consumed_units: Vec<UnitId>,
 }
 
 fn default_rng() -> ChaCha8Rng {
@@ -419,7 +416,6 @@ impl World {
             rng_calls: 0,
             pending_events: Vec::new(),
             pending_city_ids: Vec::new(),
-            pending_consumed_units: Vec::new(),
         }
     }
 }

@@ -149,7 +149,6 @@ pub struct Renderer {
     pub box_right_atlas: Option<UIAtlas>,
     pub box_right_size: [f32; 2], // pixel dimensions
     pub ui_chrome_buffer: Option<wgpu::Buffer>,
-    pub ui_chrome_count: u32,
     // Which atlas each chrome instance uses: (atlas_index, start, count)
     // 0 = box_left, 1 = box_right
     pub ui_chrome_batches: Vec<(u32, u32, u32)>,
@@ -474,7 +473,6 @@ impl Renderer {
             box_right_atlas,
             box_right_size,
             ui_chrome_buffer: None,
-            ui_chrome_count: 0,
             ui_chrome_batches: Vec::new(),
             junctions: InstanceBuffer::default(),
             features: InstanceBuffer::default(),
@@ -588,7 +586,6 @@ impl Renderer {
                 viewport: [vw, vh],
             });
         }
-        self.ui_chrome_count = instances.len() as u32;
         write_instances(
             &self.device,
             &self.queue,
