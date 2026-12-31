@@ -359,7 +359,7 @@ fn load_flic_atlas(
 
 /// Resolve a relative path against a base directory, matching each path component
 /// case-insensitively. Returns None if any component can't be matched.
-fn resolve_case_insensitive(base: &Path, relative: &str) -> Option<PathBuf> {
+pub(crate) fn resolve_case_insensitive(base: &Path, relative: &str) -> Option<PathBuf> {
     Path::new(relative)
         .components()
         .try_fold(base.to_path_buf(), |dir, component| {

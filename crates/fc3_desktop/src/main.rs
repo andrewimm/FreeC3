@@ -31,6 +31,7 @@ mod map_instances;
 mod menu;
 mod minimap;
 mod renderer;
+mod reticle;
 mod screen;
 mod tech_dialog;
 mod terrain_atlas;
@@ -477,20 +478,29 @@ fn render_overworld(game: &mut GameState, rs: &mut RenderState) {
         .upload_highlights(&apply_wrap_tile(&highlights, &wrap_offsets));
     let path_line_instances = apply_wrap_path_line(&path_lines, &wrap_offsets);
 
-    // Build selection circle instance for the selected unit's tile
-    let selection_circle_instances: Vec<SelectionCircleInstance> = if let Some(tile) = selected_tile
-    {
-        wrap_offsets
-            .iter()
-            .map(|off| SelectionCircleInstance {
-                position: [tile.x as f32 + off, tile.y as f32],
+    // Mark the selected unit where it is drawn, which while it walks is between tiles:
+    // with the reticle from the art, or else with a circle
+    let marked: Vec<[f32; 2]> = selected_tile
+        .zip(game.input.selected_unit)
+        .map(|(tile, unit)| game.animations.visual_position(unit, tile))
+        .map(|at| wrap_offsets.iter().map(|off| [at.x + off, at.y]).collect())
+        .unwrap_or_default();
+    let mut selection_circle_instances: Vec<SelectionCircleInstance> = Vec::new();
+    let mut reticle_instances: Vec<SpriteInstance> = Vec::new();
+    match rs.renderer.reticle_frames() {
+        Some(frames) => {
+            let clock = game.animations.clock();
+            reticle_instances.extend(marked.iter().map(|&at| frames.instance(at, clock)));
+        }
+        None => {
+            let circle = |&position| SelectionCircleInstance {
+                position,
                 alpha: selection_pulse,
                 _pad: 0.0,
-            })
-            .collect()
-    } else {
-        Vec::new()
-    };
+            };
+            selection_circle_instances.extend(marked.iter().map(circle));
+        }
+    }
 
     let (unit_instances, unit_batches) = build_unit_instances(
         &view,
@@ -775,6 +785,7 @@ fn render_overworld(game: &mut GameState, rs: &mut RenderState) {
     rs.renderer.upload_path_lines(&path_line_instances);
     rs.renderer
         .upload_selection_circles(&selection_circle_instances);
+    rs.renderer.upload_reticles(&reticle_instances);
     rs.renderer.upload_units(&unit_instances, unit_batches);
 
     // Upload dialog 9-slice quads and advisor portrait
@@ -927,6 +938,7 @@ fn render_overworld_and_menu(game: &mut GameState, rs: &mut RenderState, selecte
 
     rs.renderer.upload_path_lines(&[]);
     rs.renderer.upload_selection_circles(&[]);
+    rs.renderer.upload_reticles(&[]);
     rs.renderer.upload_units(&unit_instances, unit_batches);
 
     rs.renderer.upload_ui_rects(&[]);
@@ -1079,6 +1091,7 @@ fn render_city_view(game: &mut GameState, rs: &mut RenderState) {
     rs.renderer.upload_borders(&[]);
     rs.renderer.upload_path_lines(&[]);
     rs.renderer.upload_selection_circles(&[]);
+    rs.renderer.upload_reticles(&[]);
     rs.renderer.upload_units(&[], Vec::new());
     rs.renderer.upload_cities(&[]);
 

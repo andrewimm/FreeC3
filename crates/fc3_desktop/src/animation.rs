@@ -305,6 +305,11 @@ impl AnimationState {
         any_active
     }
 
+    /// Seconds on the clock that the looping animations run by.
+    pub fn clock(&self) -> f32 {
+        self.anim_time
+    }
+
     /// Returns the current idle animation frame for a unit, desynchronized per unit.
     /// `frames_per_dir` is the total frame count for this unit type's animation.
     pub fn idle_frame(&self, unit_id: UnitId, frames_per_dir: u32) -> u32 {

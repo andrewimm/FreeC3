@@ -11,6 +11,7 @@ use crate::instances::{
     CityInstance, JunctionInstance, PathLineInstance, SelectionCircleInstance, SpriteInstance,
     TileInstance, UIRectInstance, UITexturedRectInstance, UnitInstance,
 };
+use crate::reticle::{ReticleAtlas, ReticleFrames};
 use crate::terrain_atlas::TerrainAtlas;
 use crate::text::{TextLayer, TextState};
 use crate::ui_atlas::UIAtlas;
@@ -168,6 +169,9 @@ pub struct Renderer {
     minimap_overlay: InstanceBuffer,
     path_lines: InstanceBuffer,
     selection_circles: InstanceBuffer,
+    /// The selection reticle of the Civ3 install, when there is one
+    reticle: Option<ReticleAtlas>,
+    reticles: InstanceBuffer,
     ui_rects: InstanceBuffer,
     modal_rects: InstanceBuffer,
     ui_textured_rects: InstanceBuffer,
@@ -285,6 +289,8 @@ impl Renderer {
             Some(dir) => CityAtlas::from_resource_dir(&device, &queue, &atlas_layout, dir),
             None => CityAtlas::fallback(&device, &queue, &atlas_layout),
         };
+        let reticle = resource_dir
+            .and_then(|dir| ReticleAtlas::from_resource_dir(&device, &queue, &atlas_layout, dir));
         // Filled in by `load_unit_art` once the mods have said which units exist
         let unit_atlas = UnitAtlasSet::fallback(&device, &queue, &atlas_layout);
 
@@ -501,6 +507,8 @@ impl Renderer {
             minimap_overlay: InstanceBuffer::default(),
             path_lines: InstanceBuffer::default(),
             selection_circles: InstanceBuffer::default(),
+            reticle,
+            reticles: InstanceBuffer::default(),
             ui_rects: InstanceBuffer::default(),
             modal_rects: InstanceBuffer::default(),
             ui_textured_rects: InstanceBuffer::default(),
@@ -670,6 +678,17 @@ impl Renderer {
         );
     }
 
+    /// The frames of the selection reticle, or `None` without the art for one: the
+    /// selection is then marked with a circle.
+    pub fn reticle_frames(&self) -> Option<ReticleFrames> {
+        self.reticle.as_ref().map(|reticle| reticle.frames)
+    }
+
+    pub fn upload_reticles(&mut self, instances: &[SpriteInstance]) {
+        self.reticles
+            .upload(&self.device, &self.queue, "reticle_instances", instances);
+    }
+
     pub fn upload_minimap_tiles(&mut self, instances: &[TileInstance]) {
         self.minimap_tiles.upload(
             &self.device,
@@ -770,12 +789,19 @@ impl Renderer {
             self.path_lines
                 .draw(&mut render_pass, &self.path_line_pipeline, &camera_group);
 
-            // Pass 2.6: Selection circle (on top of tiles/path lines, below units)
+            // Pass 2.6: Selection circle or reticle (on top of tiles/path lines, below units)
             self.selection_circles.draw(
                 &mut render_pass,
                 &self.selection_circle_pipeline,
                 &camera_group,
             );
+            if let Some(reticle) = &self.reticle {
+                self.reticles.draw(
+                    &mut render_pass,
+                    &self.sprite_pipeline,
+                    &[&self.camera_bind_group, &reticle.bind_group],
+                );
+            }
 
             // Pass 3: Units (batched by unit type for per-type textures)
             if let Some(ref buf) = self.units.buffer {

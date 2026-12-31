@@ -48,4 +48,6 @@ If a task seems to require breaking one of these, stop and raise it.
 
 Civ3's terrain sheets and `FogOfWar.pcx` hold junction sprites: the corners of each diamond are the centers of four tiles, so they are drawn half a tile off the game grid and chosen by the four tiles at their corners (`junctions.rs`). Everything else sits on the game grid. Hills, mountains, forests, ice and territory borders are atlas sprites placed on a tile (`features.rs`, `borders.rs`); they can be taller than the tile, so they stand on the diamond's bottom corner and are drawn back to front. Before writing lookup code for a sprite sheet, look at the sheet.
 
+The reticle under the selected unit is not on a sheet: it is the animation `Art/Animations/Cursor/Cursor.flc` (`reticle.rs`), and without art a plain circle stands in. In Civ3's animations the palette indices 224–239 have no color of their own: they are white haze, more solid as the index rises, used for smoke and soft edges.
+
 Check rendering changes by looking at the running client. The default map (`SEED` in `main.rs`) has no mountains near the start; seed 56 starts beside a large range of them, and seed 103 beside snow-capped ones. On Wayland it runs inside a headless compositor (`WLR_BACKENDS=headless sway`) and can be captured there with `grim`; `tools/wlinput.py` sends it keyboard and mouse input.
