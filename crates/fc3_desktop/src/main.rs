@@ -294,6 +294,16 @@ impl GameState {
         Rc::clone(commands)
     }
 
+    /// Whether the viewing player currently sees what happens on a tile.
+    fn sees_tile(&self, tile: TileCoord) -> bool {
+        let world = self.engine.world().borrow();
+        self.debug_reveal
+            || world
+                .tiles
+                .get_visibility(self.viewing_player, tile.x, tile.y)
+                == Visibility::Visible
+    }
+
     /// Submit a command to the engine. Every command goes through here, so that nothing
     /// cached from the state before it is used again.
     fn submit(&mut self, player: PlayerId, command: Command) -> CommandResult {
@@ -2363,46 +2373,28 @@ impl DesktopApp {
             let available = game.engine.available_commands(current);
             let agent_idx = current.0 as usize;
             let cmd = game.agents[agent_idx].decide(&view, &available);
-            let is_end_turn = matches!(cmd, Command::EndTurn);
 
             let result = game.submit(current, cmd);
 
             // Queue animations for events visible to the human player
-            let human_view = if game.debug_reveal {
-                game.engine.debug_view(human)
-            } else {
-                game.engine.player_view(human)
-            };
             for event in &result.events {
                 match event {
                     Event::UnitMoved {
                         unit_id, from, to, ..
                     } => {
                         // Only animate if human can see either the from or to tile
-                        let visible = human_view.visible_tiles.iter().any(|t| {
-                            (t.coord == *from || t.coord == *to)
-                                && t.visibility == Visibility::Visible
-                        });
-                        if visible {
+                        if game.sees_tile(*from) || game.sees_tile(*to) {
                             let ut = lookup_unit_type_name(&game.engine, *unit_id);
                             game.animations.start_move(*unit_id, *from, *to, &ut);
                         }
                     }
                     Event::CombatStarted { tile, .. } => {
-                        let visible = human_view
-                            .visible_tiles
-                            .iter()
-                            .any(|t| t.coord == *tile && t.visibility == Visibility::Visible);
-                        if visible {
+                        if game.sees_tile(*tile) {
                             game.animations.start_combat_flash(*tile);
                         }
                     }
                     Event::UnitDestroyed { at, .. } => {
-                        let visible = human_view
-                            .visible_tiles
-                            .iter()
-                            .any(|t| t.coord == *at && t.visibility == Visibility::Visible);
-                        if visible {
+                        if game.sees_tile(*at) {
                             game.animations.start_combat_flash(*at);
                         }
                     }
@@ -2413,10 +2405,6 @@ impl DesktopApp {
             if game.engine.is_game_over().is_some() {
                 game.game_over = true;
                 break;
-            }
-
-            if !is_end_turn {
-                continue;
             }
         }
     }
