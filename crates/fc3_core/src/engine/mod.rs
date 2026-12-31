@@ -81,7 +81,7 @@ pub struct Engine {
     turn_state: TurnStateMachine,
     pub event_log: Vec<(u32, PlayerId, Command)>,
     max_turns: Option<u32>,
-    movement_cache: MovementCostCache,
+    movement_cache: RefCell<MovementCostCache>,
 }
 
 impl Engine {
@@ -160,7 +160,7 @@ impl Engine {
             turn_state,
             event_log: Vec::new(),
             max_turns: config.max_turns,
-            movement_cache: MovementCostCache::new(),
+            movement_cache: RefCell::default(),
         };
 
         // Spawn starting units if configured
@@ -305,8 +305,6 @@ impl Engine {
         unit_id: crate::id::UnitId,
         destination: crate::types::TileCoord,
     ) -> Option<crate::pathfinding::PathResult> {
-        use crate::scripting::api_unit::unit_id_to_lua;
-
         let (from, unit_type_id) = {
             let world = self.world.borrow();
             let idx = world.units.get(unit_id)?;
@@ -316,8 +314,7 @@ impl Engine {
             (world.units.position[idx], world.units.unit_type[idx])
         };
 
-        let unit_id_lua = unit_id_to_lua(unit_id);
-        self.find_unit_path(player, unit_id_lua, unit_type_id, from, destination, true)
+        self.find_unit_path(player, unit_id, unit_type_id, from, destination)
     }
 
     /// Returns the list of available commands for the given player.
@@ -640,7 +637,7 @@ impl Engine {
                 }
 
                 // Invalidate movement cost cache at turn start
-                self.movement_cache.invalidate();
+                self.movement_cache.get_mut().invalidate();
 
                 // Fire on_turn_start hook
                 self.fire_hook_simple(

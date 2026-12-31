@@ -160,6 +160,13 @@ impl TileStore {
         player.0 as usize * (self.width * self.height) as usize + tile_idx
     }
 
+    /// Returns the visibility of every tile for a given player, by tile index.
+    pub fn player_visibility(&self, player: PlayerId) -> &[Visibility] {
+        let len = (self.width * self.height) as usize;
+        let start = player.0 as usize * len;
+        &self.visibility[start..start + len]
+    }
+
     /// Gets the visibility of a tile for a given player.
     pub fn get_visibility(&self, player: PlayerId, x: u32, y: u32) -> Visibility {
         self.visibility[self.vis_idx(player, x, y)]
