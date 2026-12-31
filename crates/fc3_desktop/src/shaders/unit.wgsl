@@ -1,8 +1,21 @@
 // Unit instanced rendering shader — isometric projection
 // Renders textured unit sprites from a FLIC atlas, with SDF fallback
 
+// The atlas is not an sRGB texture: its bytes come as they are stored, because not
+// all of them are colors. A pixel whose alpha is TEAM_ALPHA is drawn in a color of
+// the unit's owner, and its red is the index of that color in the owner's row of
+// the team palettes.
 @group(1) @binding(0) var unit_texture: texture_2d<f32>;
 @group(1) @binding(1) var unit_sampler: sampler;
+@group(2) @binding(0) var team_palettes: texture_2d<f32>;
+
+const TEAM_ALPHA: f32 = 254.0;
+
+fn srgb_to_linear(color: vec3<f32>) -> vec3<f32> {
+    let low = color / 12.92;
+    let high = pow((color + vec3<f32>(0.055)) / 1.055, vec3<f32>(2.4));
+    return select(high, low, color <= vec3<f32>(0.04045));
+}
 
 struct UnitInstance {
     @location(0) position: vec2<f32>,  // tile center
@@ -13,6 +26,7 @@ struct UnitInstance {
     @location(5) offset: vec2<f32>,    // stacking offset
     @location(6) atlas_rect: vec4<f32>, // [u, v, w, h]; z==0 means SDF fallback
     @location(7) sprite_size: vec2<f32>, // iso-space [width, height]
+    @location(8) palette: f32,         // the owner's row in the team palettes
 };
 
 struct VertexOutput {
@@ -24,6 +38,7 @@ struct VertexOutput {
     @location(4) atlas_rect: vec4<f32>,
     @location(5) stack_count: f32,
     @location(6) sprite_size: vec2<f32>,
+    @location(7) @interpolate(flat) palette: f32,
 };
 
 var<private> QUAD_VERTICES: array<vec2<f32>, 6> = array<vec2<f32>, 6>(
@@ -86,6 +101,7 @@ fn vs_main(
     out.atlas_rect = instance.atlas_rect;
     out.stack_count = instance.stack_count;
     out.sprite_size = instance.sprite_size;
+    out.palette = instance.palette;
     return out;
 }
 
@@ -148,7 +164,13 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
             discard;
         }
 
-        return texel;
+        if abs(texel.a * 255.0 - TEAM_ALPHA) < 0.5 {
+            let index = i32(round(texel.r * 255.0));
+            let row = i32(round(in.palette));
+            return vec4<f32>(textureLoad(team_palettes, vec2<i32>(index, row), 0).rgb, 1.0);
+        }
+
+        return vec4<f32>(srgb_to_linear(texel.rgb), texel.a);
     }
 
     // SDF fallback

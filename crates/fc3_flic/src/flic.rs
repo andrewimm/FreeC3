@@ -93,7 +93,19 @@ enum Colors {
     Sprite,
     /// Every index is the color the palette gives it
     Opaque,
+    /// A sprite of a unit: as `Sprite`, but the first indices are not colors of the
+    /// sprite's own. They stand for the colors of whoever owns the unit
+    Team,
 }
+
+/// How many palette indices, from the first on, stand for colors of a unit's owner.
+/// The first 16 are shades of the owner's color, from light to dark. The other 48
+/// come in pairs: a color mixed with the owner's, and the same color plain.
+pub const TEAM_COLORS: usize = 64;
+
+/// The alpha of a pixel that `read_flic_team` leaves for the owner's color. No other
+/// pixel of a sprite has it: haze and shadow have their own steps of alpha.
+pub const TEAM_ALPHA: u8 = 254;
 
 /// Read a FLIC animation from a byte buffer, as a sprite: some palette indices stand
 /// for haze, for shadow or for nothing at all.
@@ -105,6 +117,15 @@ pub fn read_flic(data: &[u8]) -> Result<FlicAnimation, FlicError> {
 /// every palette index is a color of its own.
 pub fn read_flic_opaque(data: &[u8]) -> Result<FlicAnimation, FlicError> {
     decode(data, Colors::Opaque)
+}
+
+/// Read the FLIC animation of a unit, as `read_flic` does, but leave the pixels that
+/// take the color of the unit's owner to whoever draws the sprite. Such a pixel
+/// comes back as `[index, 0, 0, TEAM_ALPHA]`, with `index` below `TEAM_COLORS`: the
+/// entry to look up in the owner's colors. The file's own colors for these indices
+/// are those of a stand-in owner, and are not used.
+pub fn read_flic_team(data: &[u8]) -> Result<FlicAnimation, FlicError> {
+    decode(data, Colors::Team)
 }
 
 fn decode(data: &[u8], colors: Colors) -> Result<FlicAnimation, FlicError> {
@@ -166,6 +187,7 @@ fn decode(data: &[u8], colors: Colors) -> Result<FlicAnimation, FlicError> {
         match colors {
             Colors::Sprite => write_rgba(&picture, &sprite_colors(&palette), rgba_frame),
             Colors::Opaque => write_rgba(&picture, &palette, rgba_frame),
+            Colors::Team => write_rgba(&picture, &team_colors(&palette), rgba_frame),
         }
     }
 
@@ -400,6 +422,16 @@ fn sprite_colors(palette: &Palette) -> Palette {
     colors
 }
 
+/// The colors of a unit's sprite: those of any sprite, with the indices that stand
+/// for the owner's colors marked as such.
+fn team_colors(palette: &Palette) -> Palette {
+    let mut colors = sprite_colors(palette);
+    for (index, color) in colors[..TEAM_COLORS].iter_mut().enumerate() {
+        *color = [index as u8, 0, 0, TEAM_ALPHA];
+    }
+    colors
+}
+
 /// Convert an indexed frame to RGBA.
 fn write_rgba(indexed: &[u8], colors: &Palette, rgba: &mut [u8]) {
     for (pixel, &index) in rgba.chunks_exact_mut(4).zip(indexed) {
@@ -512,6 +544,28 @@ mod tests {
         assert_eq!(colors[224], [255, 255, 255, 15]);
         assert_eq!(colors[231], [255, 255, 255, 127]);
         assert_eq!(colors[239], [255, 255, 255, 255]);
+    }
+
+    #[test]
+    fn test_team_indices_are_left_to_be_colored_and_no_others() {
+        // 4x1: indices 0, 63, 64 and the background
+        let mut data = header(4, 1, 1, 1);
+        let picture = chunk(CHUNK_LITERAL, &[0, 63, 64, 255]);
+        data.extend(frame(&[two_colors(), picture]));
+        data.extend(frame(&[]));
+
+        let team = read_flic_team(&data).unwrap();
+        let plain = read_flic(&data).unwrap();
+
+        let marked = |index| [index, 0, 0, TEAM_ALPHA];
+        assert_eq!(pixels(&team)[..4], [marked(0), marked(63), UNSET, [0; 4]]);
+        assert_eq!(pixels(&plain)[..4], [UNSET, UNSET, UNSET, [0; 4]]);
+    }
+
+    #[test]
+    fn test_team_alpha_is_no_alpha_of_haze_or_shadow() {
+        let colors = sprite_colors(&[[9, 9, 9, 255]; 256]);
+        assert!(colors.iter().all(|color| color[3] != TEAM_ALPHA));
     }
 
     #[test]

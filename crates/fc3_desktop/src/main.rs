@@ -33,6 +33,7 @@ mod minimap;
 mod renderer;
 mod reticle;
 mod screen;
+mod team_colors;
 mod tech_dialog;
 mod terrain_atlas;
 mod text;

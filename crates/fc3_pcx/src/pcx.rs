@@ -4,6 +4,9 @@ use crate::error::PcxError;
 const PCX_HEADER_SIZE: usize = 128;
 const PCX_SIGNATURE: u8 = 0x0A;
 
+/// The 256 colors of a PCX image, as red, green and blue.
+pub type PcxPalette = [[u8; 3]; 256];
+
 /// Represents a PCX image in RGBA8 format
 pub struct PcxImage {
     pub width: u16,
@@ -89,14 +92,8 @@ pub fn read_pcx_with_transparency(
         return Err(PcxError::InvalidDimensions);
     }
 
-    // Check for 256-color palette marker at the end of the file
-    if data.len() < PCX_HEADER_SIZE + 769 || data[data.len() - 769] != 0x0C {
-        return Err(PcxError::InvalidPalette);
-    }
-
-    // Extract palette (256 entries, 3 bytes each for RGB) and resolve each
-    // index to its RGBA value once
-    let palette_offset = data.len() - 768;
+    // Resolve each palette index to its RGBA value once
+    let palette_offset = palette_offset(data)?;
     let mut colors = [[0u8; 4]; 256];
     for (index, rgb) in data[palette_offset..].chunks_exact(3).enumerate() {
         if !is_transparent(index as u8) {
@@ -116,6 +113,27 @@ pub fn read_pcx_with_transparency(
     )?;
 
     Ok(image)
+}
+
+/// Where the 256-color palette starts: it is the last 768 bytes of the file, three
+/// for each color, after a byte that marks it.
+fn palette_offset(data: &[u8]) -> Result<usize, PcxError> {
+    if data.len() < PCX_HEADER_SIZE + 769 || data[data.len() - 769] != 0x0C {
+        return Err(PcxError::InvalidPalette);
+    }
+    Ok(data.len() - 768)
+}
+
+/// Reads the palette of a PCX image and leaves its pixels alone. Some files are kept
+/// for their palette only, and hold a single pixel.
+pub fn read_pcx_palette(data: &[u8]) -> Result<PcxPalette, PcxError> {
+    PcxHeader::from_bytes(data)?;
+    let mut palette = [[0u8; 3]; 256];
+    let colors = data[palette_offset(data)?..].chunks_exact(3);
+    for (entry, rgb) in palette.iter_mut().zip(colors) {
+        entry.copy_from_slice(rgb);
+    }
+    Ok(palette)
 }
 
 /// Decode PCX RLE-encoded data to RGBA8
@@ -226,6 +244,35 @@ mod tests {
         let file = pcx_file(2, 1, 2, &[70, 0xC1, 255]);
         let image = read_pcx_with_transparency(&file, |i| i == 70).unwrap();
         assert_eq!(image.data, [[0; 4], [255; 4]].concat());
+    }
+
+    #[test]
+    fn test_palette_is_read_without_the_pixels() {
+        // The pixel data is cut short: only the palette is asked for
+        let file = pcx_file(2, 1, 2, &[0xC2]);
+        let palette = read_pcx_palette(&file).unwrap();
+        assert_eq!(palette[0], [0, 0, 0]);
+        assert_eq!(palette[63], [63, 63, 63]);
+        assert_eq!(palette[255], [255, 255, 255]);
+    }
+
+    #[test]
+    fn test_palette_of_a_file_without_one_is_an_error() {
+        let mut file = pcx_file(2, 1, 2, &[1, 2]);
+        let marker = file.len() - 769;
+        file[marker] = 0;
+        assert!(matches!(
+            read_pcx_palette(&file),
+            Err(PcxError::InvalidPalette)
+        ));
+        assert!(matches!(
+            read_pcx_palette(&file[..200]),
+            Err(PcxError::InvalidPalette)
+        ));
+        assert!(matches!(
+            read_pcx_palette(&[0; 40]),
+            Err(PcxError::InvalidHeader)
+        ));
     }
 
     #[test]

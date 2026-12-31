@@ -12,6 +12,7 @@ use crate::instances::{
     TileInstance, UIRectInstance, UITexturedRectInstance, UnitInstance,
 };
 use crate::reticle::{ReticleAtlas, ReticleFrames};
+use crate::team_colors::TeamPalettes;
 use crate::terrain_atlas::TerrainAtlas;
 use crate::text::{TextLayer, TextState};
 use crate::ui_atlas::UIAtlas;
@@ -119,6 +120,10 @@ pub struct Renderer {
 
     // Unit sprite atlases (per unit type)
     pub unit_atlas: UnitAtlasSet,
+    /// The team palettes for the unit shader, and the row of each player in them
+    /// when the install has palettes
+    team_bind_group: wgpu::BindGroup,
+    team_rows: Option<Vec<u32>>,
 
     // Pipelines
     // Map surface, in draw order: base terrain (junction sprites), terrain features
@@ -293,6 +298,12 @@ impl Renderer {
             .and_then(|dir| ReticleAtlas::from_resource_dir(&device, &queue, &atlas_layout, dir));
         // Filled in by `load_unit_art` once the mods have said which units exist
         let unit_atlas = UnitAtlasSet::fallback(&device, &queue, &atlas_layout);
+        // The colors of each player's units, when the install has them
+        let team_palettes = resource_dir.and_then(TeamPalettes::from_resource_dir);
+        let team_layout = create_team_layout(&device);
+        let team_bind_group =
+            create_team_bind_group(&device, &queue, &team_layout, team_palettes.as_ref());
+        let team_rows = team_palettes.map(|palettes| palettes.player_rows());
 
         let art_dir = resource_dir.map(|dir| dir.join("Art"));
         let load_single = |file: &str| {
@@ -423,7 +434,7 @@ impl Renderer {
         let unit_pipeline = pipeline(
             "unit",
             &world_shader("unit", include_str!("shaders/unit.wgsl")),
-            &[&camera_layout, &atlas_layout],
+            &[&camera_layout, &atlas_layout, &team_layout],
             UnitInstance::desc(),
         );
         let city_pipeline = pipeline(
@@ -478,6 +489,8 @@ impl Renderer {
             sprite_pipeline,
             city_atlas,
             unit_atlas,
+            team_bind_group,
+            team_rows,
             terrain_pipeline,
             tile_pipeline,
             highlight_pipeline,
@@ -540,6 +553,7 @@ impl Renderer {
             &self.atlas_layout,
             resource_dir,
             unit_art,
+            self.team_rows.clone(),
         );
     }
 
@@ -807,6 +821,7 @@ impl Renderer {
             if let Some(ref buf) = self.units.buffer {
                 render_pass.set_pipeline(&self.unit_pipeline);
                 render_pass.set_bind_group(0, &self.camera_bind_group, &[]);
+                render_pass.set_bind_group(2, &self.team_bind_group, &[]);
                 render_pass.set_vertex_buffer(0, buf.slice(..));
                 for batch in &self.unit_batches {
                     let bg = self
@@ -1014,6 +1029,35 @@ pub fn create_atlas_bind_group(
     height: u32,
     rgba_data: &[u8],
 ) -> wgpu::BindGroup {
+    let format = wgpu::TextureFormat::Rgba8UnormSrgb;
+    let view = upload_texture(device, queue, label, format, (width, height), rgba_data);
+    atlas_bind_group(device, layout, label, &view)
+}
+
+/// The same for an image whose bytes are not all colors: the shader gets them as they
+/// are stored, and makes of them what it knows them to be.
+pub fn create_raw_atlas_bind_group(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    layout: &wgpu::BindGroupLayout,
+    label: &str,
+    width: u32,
+    height: u32,
+    rgba_data: &[u8],
+) -> wgpu::BindGroup {
+    let format = wgpu::TextureFormat::Rgba8Unorm;
+    let view = upload_texture(device, queue, label, format, (width, height), rgba_data);
+    atlas_bind_group(device, layout, label, &view)
+}
+
+fn upload_texture(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    label: &str,
+    format: wgpu::TextureFormat,
+    (width, height): (u32, u32),
+    rgba_data: &[u8],
+) -> wgpu::TextureView {
     let texture_size = wgpu::Extent3d {
         width,
         height,
@@ -1026,7 +1070,7 @@ pub fn create_atlas_bind_group(
         mip_level_count: 1,
         sample_count: 1,
         dimension: wgpu::TextureDimension::D2,
-        format: wgpu::TextureFormat::Rgba8UnormSrgb,
+        format,
         usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
         view_formats: &[],
     });
@@ -1047,8 +1091,15 @@ pub fn create_atlas_bind_group(
         texture_size,
     );
 
-    let texture_view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+    texture.create_view(&wgpu::TextureViewDescriptor::default())
+}
 
+fn atlas_bind_group(
+    device: &wgpu::Device,
+    layout: &wgpu::BindGroupLayout,
+    label: &str,
+    texture_view: &wgpu::TextureView,
+) -> wgpu::BindGroup {
     let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
         label: Some(label),
         address_mode_u: wgpu::AddressMode::ClampToEdge,
@@ -1066,13 +1117,58 @@ pub fn create_atlas_bind_group(
         entries: &[
             wgpu::BindGroupEntry {
                 binding: 0,
-                resource: wgpu::BindingResource::TextureView(&texture_view),
+                resource: wgpu::BindingResource::TextureView(texture_view),
             },
             wgpu::BindGroupEntry {
                 binding: 1,
                 resource: wgpu::BindingResource::Sampler(&sampler),
             },
         ],
+    })
+}
+
+/// The layout of the team palettes: one texture that the unit shader reads texel by
+/// texel, a row for each set of colors.
+fn create_team_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
+    device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        label: Some("team_layout"),
+        entries: &[wgpu::BindGroupLayoutEntry {
+            binding: 0,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: wgpu::BindingType::Texture {
+                multisampled: false,
+                view_dimension: wgpu::TextureViewDimension::D2,
+                sample_type: wgpu::TextureSampleType::Float { filterable: false },
+            },
+            count: None,
+        }],
+    })
+}
+
+/// The team palettes as a texture. Without any, a single texel stands in: no sprite
+/// has a pixel that asks for one.
+fn create_team_bind_group(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    layout: &wgpu::BindGroupLayout,
+    palettes: Option<&TeamPalettes>,
+) -> wgpu::BindGroup {
+    let format = wgpu::TextureFormat::Rgba8UnormSrgb;
+    let label = "team_palettes";
+    let view = match palettes {
+        Some(palettes) => {
+            let size = (fc3_flic::TEAM_COLORS as u32, palettes.rows());
+            upload_texture(device, queue, label, format, size, &palettes.rgba())
+        }
+        None => upload_texture(device, queue, label, format, (1, 1), &[0, 0, 0, 255]),
+    };
+    device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some(label),
+        layout,
+        entries: &[wgpu::BindGroupEntry {
+            binding: 0,
+            resource: wgpu::BindingResource::TextureView(&view),
+        }],
     })
 }
 

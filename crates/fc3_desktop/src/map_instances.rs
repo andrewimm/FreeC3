@@ -313,6 +313,7 @@ pub fn build_unit_instances(
             offset: [0.0, 0.0],
             atlas_rect: sprite.atlas_rect,
             sprite_size: sprite.sprite_size,
+            palette: atlas.palette_row(unit.owner),
         };
 
         sprites.push(UnitSprite {
@@ -457,6 +458,7 @@ mod tests {
                 offset: [0.0; 2],
                 atlas_rect: [0.0; 4],
                 sprite_size: [0.0; 2],
+                palette: 0.0,
             },
         }
     }

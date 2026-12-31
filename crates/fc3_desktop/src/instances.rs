@@ -100,10 +100,11 @@ pub struct UnitInstance {
     pub offset: [f32; 2],
     pub atlas_rect: [f32; 4], // [u, v, w, h] in atlas UV space; [0,0,0,0] = SDF fallback
     pub sprite_size: [f32; 2], // iso-space [width, height] for pixel-perfect sizing
+    pub palette: f32,         // row of the owner's colors in the team palette texture
 }
 
 impl UnitInstance {
-    pub const ATTRIBS: [wgpu::VertexAttribute; 8] = wgpu::vertex_attr_array![
+    pub const ATTRIBS: [wgpu::VertexAttribute; 9] = wgpu::vertex_attr_array![
         0 => Float32x2,  // position
         1 => Float32x3,  // color
         2 => Float32,    // shape
@@ -112,6 +113,7 @@ impl UnitInstance {
         5 => Float32x2,  // offset
         6 => Float32x4,  // atlas_rect
         7 => Float32x2,  // sprite_size
+        8 => Float32,    // palette
     ];
 
     pub fn desc() -> wgpu::VertexBufferLayout<'static> {

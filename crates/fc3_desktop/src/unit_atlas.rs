@@ -2,7 +2,8 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use crate::ini::parse_ini;
-use crate::renderer::create_atlas_bind_group;
+use crate::renderer::create_raw_atlas_bind_group;
+use fc3_core::types::PlayerId;
 
 /// A single animation entry for a unit type (e.g. DEFAULT, RUN).
 ///
@@ -60,9 +61,16 @@ type UnitTypeAnims = HashMap<String, UnitAnimEntry>;
 ///
 /// Each unit type can have multiple animations (DEFAULT, RUN, etc.).
 /// Unit types without art fall back to a 1x1 transparent texture (SDF rendering).
+///
+/// The atlases are raw textures (`create_raw_atlas_bind_group`). With team palettes,
+/// the pixels that take the owner's color are marked for the unit shader instead of
+/// colored, and each unit instance names its owner's row in the palettes.
 pub struct UnitAtlasSet {
     entries: HashMap<String, UnitTypeAnims>,
     fallback_bind_group: wgpu::BindGroup,
+    /// The row of each player's colors in the team palettes, by player number.
+    /// Empty without palettes: sprites then keep the colors of their files
+    team_rows: Vec<u32>,
 }
 
 /// Info needed to look up sprite data for a given unit type.
@@ -80,7 +88,7 @@ impl UnitAtlasSet {
     ) -> Self {
         UnitAtlasSet {
             entries: HashMap::new(),
-            fallback_bind_group: create_atlas_bind_group(
+            fallback_bind_group: create_raw_atlas_bind_group(
                 device,
                 queue,
                 layout,
@@ -89,6 +97,15 @@ impl UnitAtlasSet {
                 1,
                 &[0, 0, 0, 0],
             ),
+            team_rows: Vec::new(),
+        }
+    }
+
+    /// The row of a player's colors in the team palettes, for the unit shader.
+    pub fn palette_row(&self, player: PlayerId) -> f32 {
+        match self.team_rows.len() {
+            0 => 0.0,
+            rows => self.team_rows[usize::from(player.0) % rows] as f32,
         }
     }
 
@@ -96,17 +113,25 @@ impl UnitAtlasSet {
     ///
     /// `unit_art` is a list of (unit_type_name, art_ini_path) pairs where art_ini_path
     /// is relative to resource_dir (e.g. "Art/Units/warrior/Warrior.INI").
+    /// `team_rows` gives each player's row in the team palettes, when there are any.
     pub fn from_resource_dir(
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         layout: &wgpu::BindGroupLayout,
         resource_dir: &Path,
         unit_art: &[(String, String)],
+        team_rows: Option<Vec<u32>>,
     ) -> Self {
         let mut set = Self::fallback(device, queue, layout);
+        set.team_rows = team_rows.unwrap_or_default();
+        let colors = match set.team_rows.is_empty() {
+            true => UnitColors::OfTheFile,
+            false => UnitColors::OfTheOwner,
+        };
 
         for (unit_type_name, art_ini_rel) in unit_art {
-            match load_unit_from_ini(device, queue, layout, resource_dir, art_ini_rel) {
+            let gpu = (device, queue, layout);
+            match load_unit_from_ini(gpu, resource_dir, art_ini_rel, colors) {
                 Some(type_anims) => {
                     log::info!(
                         "Loaded unit sprites for '{}': animations {:?}",
@@ -208,13 +233,24 @@ impl UnitAtlasSet {
     }
 }
 
+/// Whose colors the sprites of units are loaded with.
+#[derive(Clone, Copy)]
+enum UnitColors {
+    /// Those of the stand-in owner that the animations are drawn for
+    OfTheFile,
+    /// Left open: the unit shader takes them from the team palettes
+    OfTheOwner,
+}
+
+/// What it takes to make a texture.
+type Gpu<'a> = (&'a wgpu::Device, &'a wgpu::Queue, &'a wgpu::BindGroupLayout);
+
 /// Load a unit type's animations from an INI file (DEFAULT, RUN, etc.).
 fn load_unit_from_ini(
-    device: &wgpu::Device,
-    queue: &wgpu::Queue,
-    layout: &wgpu::BindGroupLayout,
+    gpu: Gpu,
     resource_dir: &Path,
     art_ini_rel: &str,
+    colors: UnitColors,
 ) -> Option<UnitTypeAnims> {
     // Resolve the INI file path case-insensitively
     let ini_path = resolve_case_insensitive(resource_dir, art_ini_rel)?;
@@ -244,7 +280,7 @@ fn load_unit_from_ini(
             None => continue,
         };
 
-        if let Some(mut entry) = load_flic_atlas(device, queue, layout, &flc_path) {
+        if let Some(mut entry) = load_flic_atlas(gpu, &flc_path, colors) {
             // Fill in cycle_duration from [Timing] section
             if let Some(timing_section) = timing {
                 if let Some(duration_str) = timing_section.get(anim_name.as_str()) {
@@ -276,10 +312,9 @@ fn load_unit_from_ini(
 
 /// Load a FLIC file and create a GPU atlas entry from it.
 fn load_flic_atlas(
-    device: &wgpu::Device,
-    queue: &wgpu::Queue,
-    layout: &wgpu::BindGroupLayout,
+    (device, queue, layout): Gpu,
     flc_path: &Path,
+    colors: UnitColors,
 ) -> Option<UnitAnimEntry> {
     let file_data = match std::fs::read(flc_path) {
         Ok(data) => data,
@@ -289,7 +324,11 @@ fn load_flic_atlas(
         }
     };
 
-    let flic = match fc3_flic::read_flic(&file_data) {
+    let decoded = match colors {
+        UnitColors::OfTheFile => fc3_flic::read_flic(&file_data),
+        UnitColors::OfTheOwner => fc3_flic::read_flic_team(&file_data),
+    };
+    let flic = match decoded {
         Ok(f) => f,
         Err(e) => {
             log::warn!("Failed to decode FLIC {}: {:?}", flc_path.display(), e);
@@ -335,7 +374,7 @@ fn load_flic_atlas(
         }
     }
 
-    let bind_group = create_atlas_bind_group(
+    let bind_group = create_raw_atlas_bind_group(
         device,
         queue,
         layout,
