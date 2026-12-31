@@ -118,36 +118,31 @@ impl TileStore {
         x_ok && y_ok
     }
 
+    /// Returns the tile at (x + dx, y + dy), wrapped around the map where it
+    /// wraps, or None if that is off the map.
+    pub fn offset(&self, x: u32, y: u32, dx: i32, dy: i32) -> Option<TileCoord> {
+        let shift = |pos: u32, delta: i32, size: u32, wraps: bool| {
+            let (shifted, size) = (pos as i64 + delta as i64, size as i64);
+            if (0..size).contains(&shifted) {
+                Some(shifted as u32)
+            } else {
+                wraps.then(|| shifted.rem_euclid(size) as u32)
+            }
+        };
+        Some(TileCoord {
+            x: shift(x, dx, self.width, self.wrap_x)?,
+            y: shift(y, dy, self.height, self.wrap_y)?,
+        })
+    }
+
     /// Returns the valid neighboring tile coordinates (8-directional adjacency).
     pub fn neighbors(&self, x: u32, y: u32) -> Vec<TileCoord> {
         let mut result = Vec::with_capacity(8);
-        for dy in [-1i64, 0, 1] {
-            for dx in [-1i64, 0, 1] {
-                if dx == 0 && dy == 0 {
-                    continue;
+        for dy in -1..=1 {
+            for dx in -1..=1 {
+                if dx != 0 || dy != 0 {
+                    result.extend(self.offset(x, y, dx, dy));
                 }
-                let ny = y as i64 + dy;
-                let actual_y = if self.wrap_y {
-                    ny.rem_euclid(self.height as i64) as u32
-                } else {
-                    if ny < 0 || ny >= self.height as i64 {
-                        continue;
-                    }
-                    ny as u32
-                };
-                let nx = x as i64 + dx;
-                let actual_x = if self.wrap_x {
-                    nx.rem_euclid(self.width as i64) as u32
-                } else {
-                    if nx < 0 || nx >= self.width as i64 {
-                        continue;
-                    }
-                    nx as u32
-                };
-                result.push(TileCoord {
-                    x: actual_x,
-                    y: actual_y,
-                });
             }
         }
         result
@@ -165,6 +160,13 @@ impl TileStore {
         let len = (self.width * self.height) as usize;
         let start = player.0 as usize * len;
         &self.visibility[start..start + len]
+    }
+
+    /// Mutable counterpart of `player_visibility`.
+    pub fn player_visibility_mut(&mut self, player: PlayerId) -> &mut [Visibility] {
+        let len = (self.width * self.height) as usize;
+        let start = player.0 as usize * len;
+        &mut self.visibility[start..start + len]
     }
 
     /// Gets the visibility of a tile for a given player.

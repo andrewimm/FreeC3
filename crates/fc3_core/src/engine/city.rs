@@ -3,7 +3,7 @@ use mlua::Table;
 use crate::id::CityId;
 use crate::protocol::{CommandResult, Event, GameError};
 use crate::scripting::api_city::city_id_to_lua;
-use crate::tile::Terrain;
+use crate::tile::{Terrain, TileStore};
 use crate::types::{PlayerId, TileCoord};
 
 use super::{blocked_reason, Engine};
@@ -31,103 +31,16 @@ impl Engine {
     }
 
     /// Returns the tiles within a city's workable radius (Chebyshev distance 2, 21-tile "fat cross").
-    /// Static method that takes a TileStore reference.
-    // TODO: Refine to match actual Civ3 fat cross shape (exclude the 4 outermost corners)
-    pub fn city_radius_static(
-        tiles: &crate::tile::TileStore,
-        center: crate::types::TileCoord,
-    ) -> Vec<crate::types::TileCoord> {
-        let mut result = Vec::new();
-        let width = tiles.width as i64;
-        let height = tiles.height as i64;
-        let wrap_x = tiles.wrap_x;
-        let wrap_y = tiles.wrap_y;
-
-        for dy in -2i64..=2 {
-            for dx in -2i64..=2 {
+    pub fn city_radius_static(tiles: &TileStore, center: TileCoord) -> Vec<TileCoord> {
+        let mut result = Vec::with_capacity(21);
+        for dy in -2i32..=2 {
+            for dx in -2i32..=2 {
                 // Skip the 4 outermost corners to get the 21-tile fat cross
                 if dx.abs() == 2 && dy.abs() == 2 {
                     continue;
                 }
-                let ny = center.y as i64 + dy;
-                let actual_y = if wrap_y {
-                    ny.rem_euclid(height) as u32
-                } else {
-                    if ny < 0 || ny >= height {
-                        continue;
-                    }
-                    ny as u32
-                };
-                let nx = center.x as i64 + dx;
-                let actual_x = if wrap_x {
-                    nx.rem_euclid(width) as u32
-                } else {
-                    if nx < 0 || nx >= width {
-                        continue;
-                    }
-                    nx as u32
-                };
-                result.push(crate::types::TileCoord {
-                    x: actual_x,
-                    y: actual_y,
-                });
+                result.extend(tiles.offset(center.x, center.y, dx, dy));
             }
-        }
-        result
-    }
-
-    /// Returns only the outermost (border) tiles of the fat cross city radius.
-    /// These are the 12 tiles at Chebyshev distance 2 from center, excluding the
-    /// 4 corner tiles (where both |dx|==2 and |dy|==2).
-    pub(super) fn city_border_tiles_static(
-        tiles: &crate::tile::TileStore,
-        center: crate::types::TileCoord,
-    ) -> Vec<crate::types::TileCoord> {
-        let mut result = Vec::new();
-        let width = tiles.width as i64;
-        let height = tiles.height as i64;
-        let wrap_x = tiles.wrap_x;
-        let wrap_y = tiles.wrap_y;
-
-        // Border tiles are those at max(|dx|,|dy|) == 2 within the fat cross
-        let offsets: [(i64, i64); 12] = [
-            (-1, -2),
-            (0, -2),
-            (1, -2),
-            (-2, -1),
-            (2, -1),
-            (-2, 0),
-            (2, 0),
-            (-2, 1),
-            (2, 1),
-            (-1, 2),
-            (0, 2),
-            (1, 2),
-        ];
-
-        for (dx, dy) in offsets {
-            let ny = center.y as i64 + dy;
-            let actual_y = if wrap_y {
-                ny.rem_euclid(height) as u32
-            } else {
-                if ny < 0 || ny >= height {
-                    continue;
-                }
-                ny as u32
-            };
-            let nx = center.x as i64 + dx;
-            let actual_x = if wrap_x {
-                nx.rem_euclid(width) as u32
-            } else {
-                if nx < 0 || nx >= width {
-                    continue;
-                }
-                nx as u32
-            };
-            result.push(crate::types::TileCoord {
-                x: actual_x,
-                y: actual_y,
-            });
         }
         result
     }
