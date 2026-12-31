@@ -1136,7 +1136,10 @@ fn render_city_view(game: &mut GameState, rs: &mut RenderState) {
     };
 
     let info_lines = vec![
-        format!("{} -- Pop: {}", city.name, pop),
+        match city.idle_citizens.unwrap_or(0) {
+            0 => format!("{} -- Pop: {}", city.name, pop),
+            idle => format!("{} -- Pop: {} ({} idle)", city.name, pop, idle),
+        },
         String::new(),
         format!(
             "Food:     +{}/turn   {}/{}",
@@ -1151,15 +1154,17 @@ fn render_city_view(game: &mut GameState, rs: &mut RenderState) {
         producing_line,
         String::new(),
         "[Escape] Close".to_string(),
+        "Click a tile to take its citizen off or put an idle one on; the city, to let the rules choose"
+            .to_string(),
+        cvd.message.clone().unwrap_or_default(),
     ];
 
     let mut labels = Vec::new();
 
     // Yield annotations on tiles (top half)
+    let layout = city_view::CityMapLayout::top_half(city_pos, [width_f, height_f], &game.camera);
     for &(coord, f, s, c) in &cvd.tile_yields {
-        let (tile_ix, tile_iy) = logical_to_iso(coord.x as f32 + 0.5, coord.y as f32 + 0.5);
-        let screen_x = (tile_ix - city_iso_x) * city_zoom + width_f / 2.0;
-        let screen_y = (tile_iy - city_iso_y) * city_zoom + half_h / 2.0;
+        let [screen_x, screen_y] = layout.screen_of(coord);
 
         if screen_x < -50.0
             || screen_x > width_f + 50.0
@@ -1184,8 +1189,9 @@ fn render_city_view(game: &mut GameState, rs: &mut RenderState) {
     // Info panel (bottom half)
     for (i, line) in info_lines.into_iter().enumerate() {
         let color = match i {
-            0 => [255, 255, 100], // City name in yellow
-            6 => [100, 200, 255], // Producing line in cyan (clickable)
+            0 => [255, 255, 100],  // City name in yellow
+            6 => [100, 200, 255],  // Producing line in cyan (clickable)
+            10 => [255, 140, 120], // Why an order was refused
             _ => [220, 220, 220],
         };
         labels.push(Label::new(

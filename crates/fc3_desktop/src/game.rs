@@ -20,7 +20,7 @@ use fc3_core::world::WorldConfig;
 
 use crate::animation::AnimationState;
 use crate::camera::Camera;
-use crate::city_view::CityViewData;
+use crate::city_view::{self, CityMapLayout, CityViewData};
 use crate::input::{InputState, DOUBLE_CLICK_MS};
 use crate::instances::PathLineInstance;
 use crate::menu;
@@ -425,8 +425,27 @@ impl GameState {
             return;
         }
 
-        // Check click on "Producing:" line (line index 6 in info panel)
+        // A click on the map in the top half is an order to the citizens
         let half_h = h / 2.0;
+        if sy < half_h {
+            let Some(data) = &self.city_view_data else {
+                return;
+            };
+            let layout = CityMapLayout::top_half(data.city.position, [w, h], &self.camera);
+            let tiles = data.tile_snapshots.iter().map(|tile| tile.coord);
+            let Some(tile) = layout.tile_at([sx, sy], tiles) else {
+                return;
+            };
+            let command = city_view::citizen_command(&data.city, tile);
+            let result = self.submit(self.viewing_player, command);
+            self.load_city_view(city_id);
+            if let Some(data) = &mut self.city_view_data {
+                data.message = result.errors.first().map(|error| error.to_string());
+            }
+            return;
+        }
+
+        // Check click on "Producing:" line (line index 6 in info panel)
         let panel_start_y = half_h + 20.0;
         let line_height = 24.0;
         let producing_line_y = panel_start_y + 6.0 * line_height;
@@ -552,6 +571,7 @@ impl GameState {
             city: city.clone(),
             tile_yields,
             tile_snapshots,
+            message: None,
         });
         true
     }
