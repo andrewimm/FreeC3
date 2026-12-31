@@ -59,8 +59,7 @@ use map_instances::{
     build_highlight_instances, build_map_instances, build_unit_instances, TileOverlays,
 };
 use minimap::{
-    build_minimap_tiles, build_minimap_viewport_indicator, minimap_iso_extent,
-    minimap_visible_extent,
+    build_minimap_tiles, build_minimap_viewport_indicator, minimap_backdrop, MinimapWindow,
 };
 use renderer::Renderer;
 use screen::UIScreen;
@@ -80,6 +79,10 @@ const AI_STEP_INTERVAL: f32 = 0.1; // seconds between AI actions
 const MINIMAP_W: f32 = 200.0;
 const MINIMAP_H: f32 = 125.0;
 const MINIMAP_MARGIN: f32 = 10.0;
+/// The inside of the frame of `box left`, from the sheet's top left corner: where the
+/// minimap goes when that art is there. The frame's corners are rounded, and this
+/// keeps clear of them.
+const MINIMAP_IN_BOX: [f32; 4] = [27.0, 14.0, 225.0, 101.0];
 /// How much of its light a tile in shade loses.
 const SHADE: f32 = 0.45;
 
@@ -89,8 +92,9 @@ struct RenderState {
     /// What the renderer's map surface and city buffers hold, if it is still the map.
     uploaded_map: Option<MapKey>,
     /// What the renderer's minimap tile buffer holds, if it is still the minimap: the
-    /// state version, and the iso center and extent of its tiles.
-    uploaded_minimap: Option<(u64, (f32, f32, f32, f32))>,
+    /// state version and the size of the box it was laid out for, and the window its
+    /// tiles are placed in.
+    uploaded_minimap: Option<(u64, [f32; 2], MinimapWindow)>,
     title: String,
 }
 
@@ -165,50 +169,49 @@ impl RenderState {
         self.uploaded_map = Some(key);
     }
 
-    /// Upload the minimap with its left edge at `x`. Returns its rectangle on screen.
+    /// Where the minimap goes on the map screen: inside the frame in the bottom left
+    /// corner when the install has one, and otherwise in that corner on its own.
+    fn minimap_rect(&self) -> [f32; 4] {
+        let screen_height = self.renderer.config.height as f32;
+        match self.renderer.box_left_size() {
+            Some([_, box_height]) => {
+                let [x, y, width, height] = MINIMAP_IN_BOX;
+                [x, screen_height - box_height + y, width, height]
+            }
+            None => [
+                MINIMAP_MARGIN,
+                screen_height - MINIMAP_H - MINIMAP_MARGIN,
+                MINIMAP_W,
+                MINIMAP_H,
+            ],
+        }
+    }
+
+    /// Upload the minimap, to be drawn in `rect` on screen.
     fn upload_minimap(
         &mut self,
         view: &PlayerView,
         state_version: u64,
         camera: &Camera,
-        x: f32,
-    ) -> [f32; 4] {
-        let map_height = view.map_height as f32;
-        let (center_x, center_y, iso_w, iso_h) = match self.uploaded_minimap {
-            Some((version, extent)) if version == state_version => extent,
+        rect: [f32; 4],
+    ) {
+        let box_size = [rect[2], rect[3]];
+        let window = match self.uploaded_minimap {
+            Some((version, size, window)) if version == state_version && size == box_size => window,
             _ => {
+                let window = MinimapWindow::new(view, box_size);
                 self.renderer
-                    .upload_minimap_tiles(&build_minimap_tiles(view));
-                // Zoom into the revealed area when it's smaller than the full map
-                let map_width = view.map_width as f32;
-                let extent = minimap_visible_extent(view, map_width, map_height, view.wrap_y)
-                    .unwrap_or_else(|| minimap_iso_extent(map_width, map_height, view.wrap_y));
-                self.uploaded_minimap = Some((state_version, extent));
-                extent
+                    .upload_minimap_tiles(&build_minimap_tiles(view, &window));
+                self.renderer
+                    .upload_minimap_backdrop(&[minimap_backdrop(box_size)]);
+                self.renderer
+                    .update_minimap_camera(&window.camera(box_size));
+                self.uploaded_minimap = Some((state_version, box_size, window));
+                window
             }
         };
-
-        let zoom = (MINIMAP_W / iso_w).min(MINIMAP_H / iso_h);
-        self.renderer.update_minimap_camera(&CameraUniform {
-            center: [center_x, center_y],
-            zoom,
-            aspect: MINIMAP_W / MINIMAP_H,
-            viewport_w: MINIMAP_W,
-            viewport_h: MINIMAP_H,
-            map_height,
-            wrap_y: if view.wrap_y { 1.0 } else { 0.0 },
-        });
-        let viewport_indicator = build_minimap_viewport_indicator(
-            camera,
-            [center_x, center_y],
-            zoom,
-            MINIMAP_W,
-            MINIMAP_H,
-        );
-        self.renderer.upload_minimap_overlay(&viewport_indicator);
-
-        let y = self.renderer.config.height as f32 - MINIMAP_H - MINIMAP_MARGIN;
-        [x, y, MINIMAP_W, MINIMAP_H]
+        self.renderer
+            .upload_minimap_overlay(&build_minimap_viewport_indicator(camera, &window, box_size));
     }
 
     /// Set the window title, if it is a new one.
@@ -867,7 +870,8 @@ fn render_overworld(game: &mut GameState, rs: &mut RenderState) {
     rs.renderer.upload_menu_buttons(&menu_instances);
     rs.renderer.upload_city_screen(&[], [0.0; 2]);
 
-    let minimap_rect = rs.upload_minimap(&view, game.state_version, &game.camera, MINIMAP_MARGIN);
+    let minimap_rect = rs.minimap_rect();
+    rs.upload_minimap(&view, game.state_version, &game.camera, minimap_rect);
 
     let hud_text = if game_over {
         let w = winner.map(|p| p.0).unwrap_or(0);
@@ -994,8 +998,13 @@ fn render_overworld_and_menu(game: &mut GameState, rs: &mut RenderState, selecte
     rs.renderer.ui_chrome_buffer = None;
     rs.renderer.ui_chrome_batches.clear();
 
-    let minimap_x = width as f32 - MINIMAP_W - MINIMAP_MARGIN;
-    let minimap_rect = rs.upload_minimap(&view, game.state_version, &game.camera, minimap_x);
+    let minimap_rect = [
+        width as f32 - MINIMAP_W - MINIMAP_MARGIN,
+        height as f32 - MINIMAP_H - MINIMAP_MARGIN,
+        MINIMAP_W,
+        MINIMAP_H,
+    ];
+    rs.upload_minimap(&view, game.state_version, &game.camera, minimap_rect);
 
     let width_f = width as f32;
     let height_f = height as f32;
@@ -1084,6 +1093,7 @@ fn render_city_screen(game: &mut GameState, rs: &mut RenderState) {
     rs.uploaded_minimap = None;
     rs.renderer.upload_minimap_tiles(&[]);
     rs.renderer.upload_minimap_overlay(&[]);
+    rs.renderer.upload_minimap_backdrop(&[]);
     rs.renderer.upload_ui_rects(&[]);
     rs.renderer.upload_menu_buttons(&[]);
     rs.renderer.upload_ui_textured_rects(&[]);
@@ -1205,6 +1215,7 @@ fn render_city_view(game: &mut GameState, rs: &mut RenderState) {
     rs.renderer.update_minimap_camera(&city_camera);
     rs.renderer.upload_minimap_tiles(&tile_instances);
     rs.renderer.upload_minimap_overlay(&[]);
+    rs.renderer.upload_minimap_backdrop(&[]);
 
     // Clear main tile/unit/city/path buffers
     rs.renderer.upload_junctions(&[]);

@@ -173,6 +173,7 @@ pub struct Renderer {
     units: InstanceBuffer,
     pub unit_batches: Vec<UnitDrawBatch>,
     cities: InstanceBuffer,
+    minimap_backdrop: InstanceBuffer,
     minimap_tiles: InstanceBuffer,
     minimap_overlay: InstanceBuffer,
     path_lines: InstanceBuffer,
@@ -532,6 +533,7 @@ impl Renderer {
             units: InstanceBuffer::default(),
             unit_batches: Vec::new(),
             cities: InstanceBuffer::default(),
+            minimap_backdrop: InstanceBuffer::default(),
             minimap_tiles: InstanceBuffer::default(),
             minimap_overlay: InstanceBuffer::default(),
             path_lines: InstanceBuffer::default(),
@@ -637,6 +639,14 @@ impl Renderer {
     pub fn upload_modal_rects(&mut self, instances: &[UIRectInstance]) {
         self.modal_rects
             .upload(&self.device, &self.queue, "modal_rect_instances", instances);
+    }
+
+    /// The size in pixels of the frame in the bottom left corner, if the install has
+    /// its art.
+    pub fn box_left_size(&self) -> Option<[f32; 2]> {
+        self.box_left_atlas
+            .as_ref()
+            .map(|atlas| [atlas.width as f32, atlas.height as f32])
     }
 
     /// Upload UI chrome instances (box left, box right) for the current frame.
@@ -771,6 +781,16 @@ impl Renderer {
             &self.device,
             &self.queue,
             "minimap_tile_instances",
+            instances,
+        );
+    }
+
+    /// Upload what lies under the minimap's tiles, in pixels of its rectangle.
+    pub fn upload_minimap_backdrop(&mut self, instances: &[UIRectInstance]) {
+        self.minimap_backdrop.upload(
+            &self.device,
+            &self.queue,
+            "minimap_backdrop_instances",
             instances,
         );
     }
@@ -935,6 +955,8 @@ impl Renderer {
             // Pass 3.7: Minimap (renders on top of left chrome box)
             if let Some(rect) = minimap_rect.filter(|_| self.minimap_tiles.count > 0) {
                 render_pass.set_viewport(rect[0], rect[1], rect[2], rect[3], 0.0, 1.0);
+                self.minimap_backdrop
+                    .draw(&mut render_pass, &self.ui_rect_pipeline, &[]);
                 self.minimap_tiles.draw(
                     &mut render_pass,
                     &self.tile_pipeline,
