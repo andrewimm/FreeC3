@@ -1,8 +1,10 @@
 use rand::Rng;
 use rand_chacha::ChaCha8Rng;
 
+use crate::city::ProductionItem;
 use crate::id::UnitId;
 use crate::protocol::{AvailableCommand, Command, PlayerView, TileSnapshot, UnitSnapshot};
+use crate::tile::{Terrain, Vegetation, Visibility};
 use crate::types::TileCoord;
 
 /// Trait for AI agents that can decide on commands.
@@ -21,7 +23,7 @@ impl SimpleAgent {
     }
 
     /// Find the unit snapshot for a given ID.
-    fn find_unit<'a>(&self, view: &'a PlayerView, uid: UnitId) -> Option<&'a UnitSnapshot> {
+    fn find_unit(view: &PlayerView, uid: UnitId) -> Option<&UnitSnapshot> {
         view.known_units.iter().find(|u| u.id == uid)
     }
 
@@ -44,9 +46,8 @@ impl SimpleAgent {
         }
     }
 
-    /// Pick the best adjacent destination toward a target (for retreat/fallback).
-    fn move_toward_adjacent(
-        &self,
+    /// Pick the destination closest to a target.
+    fn move_toward(
         destinations: &[TileCoord],
         target: TileCoord,
         wrap: Option<u32>,
@@ -59,7 +60,6 @@ impl SimpleAgent {
 
     /// Pick the best move destination away from a threat.
     fn move_away(
-        &self,
         destinations: &[TileCoord],
         threat: TileCoord,
         wrap: Option<u32>,
@@ -70,82 +70,50 @@ impl SimpleAgent {
             .copied()
     }
 
-    /// Check if the player already has a settler unit.
-    fn has_settler_unit(view: &PlayerView) -> bool {
+    /// Whether the player has a unit of the named type.
+    fn has_unit(view: &PlayerView, unit_type: &str) -> bool {
         view.known_units
             .iter()
-            .any(|u| u.owner == view.player && u.unit_type_name == "settler")
+            .any(|u| u.owner == view.player && u.unit_type_name == unit_type)
     }
 
-    /// Check if the player already has a worker unit.
-    fn has_worker_unit(view: &PlayerView) -> bool {
-        view.known_units
-            .iter()
-            .any(|u| u.owner == view.player && u.unit_type_name == "worker")
+    /// Whether a land unit can stand on this terrain.
+    fn is_passable_land(terrain: Terrain) -> bool {
+        !matches!(terrain, Terrain::Ocean | Terrain::Mountain | Terrain::Coast)
     }
 
-    /// Find a distant exploration goal — the nearest tile that is revealed but not
-    /// visible (or any tile the AI hasn't seen near visible boundaries).
+    /// Picks where a unit with nothing better to do should head.
     fn pick_exploration_goal(&mut self, view: &PlayerView, unit_pos: TileCoord) -> TileCoord {
         let wrap = Self::wrap_width(view);
-
-        // Find revealed-but-not-visible tiles on passable terrain (fog boundary)
-        let revealed_tiles: Vec<TileCoord> = view
+        let passable = view
             .visible_tiles
             .iter()
-            .filter(|t| t.visibility == crate::tile::Visibility::Revealed)
-            .filter(|t| {
-                !matches!(
-                    t.terrain,
-                    crate::tile::Terrain::Ocean
-                        | crate::tile::Terrain::Mountain
-                        | crate::tile::Terrain::Coast
-                )
-            })
-            .map(|t| t.coord)
-            .collect();
+            .filter(|t| Self::is_passable_land(t.terrain));
 
-        if !revealed_tiles.is_empty() {
-            // Pick the nearest revealed passable tile as our exploration target
-            if let Some(nearest) = revealed_tiles
-                .iter()
-                .min_by_key(|t| Self::distance(unit_pos, **t, wrap))
-            {
-                return *nearest;
-            }
+        // The nearest tile that has been revealed but is no longer in sight
+        let fogged = passable
+            .clone()
+            .filter(|t| t.visibility == Visibility::Revealed)
+            .min_by_key(|t| Self::distance(unit_pos, t.coord, wrap));
+        if let Some(tile) = fogged {
+            return tile.coord;
         }
 
         // No passable revealed tiles — pick a random passable visible tile
-        let passable_tiles: Vec<TileCoord> = view
-            .visible_tiles
-            .iter()
-            .filter(|t| {
-                !matches!(
-                    t.terrain,
-                    crate::tile::Terrain::Ocean
-                        | crate::tile::Terrain::Mountain
-                        | crate::tile::Terrain::Coast
-                )
-            })
-            .map(|t| t.coord)
-            .collect();
-
-        if !passable_tiles.is_empty() {
-            let idx = self.rng.gen_range(0..passable_tiles.len());
-            return passable_tiles[idx];
+        let passable: Vec<TileCoord> = passable.map(|t| t.coord).collect();
+        if !passable.is_empty() {
+            return passable[self.rng.gen_range(0..passable.len())];
         }
 
         // Absolute fallback: random tile on the map
-        let w = view.map_width;
-        let h = view.map_height;
         TileCoord {
-            x: self.rng.gen_range(0..w),
-            y: self.rng.gen_range(0..h),
+            x: self.rng.gen_range(0..view.map_width),
+            y: self.rng.gen_range(0..view.map_height),
         }
     }
 
     /// Find the best city founding location for a settler.
-    fn pick_city_site(&self, view: &PlayerView, settler_pos: TileCoord) -> Option<TileCoord> {
+    fn pick_city_site(view: &PlayerView, settler_pos: TileCoord) -> Option<TileCoord> {
         let wrap = Self::wrap_width(view);
         let width = view.map_width;
 
@@ -162,18 +130,12 @@ impl SimpleAgent {
         for tile_snap in &view.visible_tiles {
             let coord = tile_snap.coord;
 
-            // Must be passable land
-            if matches!(
-                tile_snap.terrain,
-                crate::tile::Terrain::Ocean
-                    | crate::tile::Terrain::Mountain
-                    | crate::tile::Terrain::Coast
-            ) {
+            if !Self::is_passable_land(tile_snap.terrain) {
                 continue;
             }
 
             // Must be > 4 tiles from any existing city
-            if self.has_nearby_city(view, coord, 4) {
+            if Self::has_nearby_city(view, coord, 4) {
                 continue;
             }
 
@@ -196,13 +158,13 @@ impl SimpleAgent {
     /// Rough food value of one tile.
     fn tile_food(tile: &TileSnapshot) -> i32 {
         let terrain = match tile.terrain {
-            crate::tile::Terrain::Grassland => 2,
-            crate::tile::Terrain::Plains => 1,
-            crate::tile::Terrain::Coast => 1,
+            Terrain::Grassland => 2,
+            Terrain::Plains => 1,
+            Terrain::Coast => 1,
             _ => 0,
         };
         // Forest yields less food than the ground under it
-        let forest = i32::from(tile.vegetation == crate::tile::Vegetation::Forest);
+        let forest = i32::from(tile.vegetation == Vegetation::Forest);
         terrain - forest
     }
 
@@ -226,7 +188,7 @@ impl SimpleAgent {
     }
 
     /// Check if there's a friendly city within a given distance of a position.
-    fn has_nearby_city(&self, view: &PlayerView, pos: TileCoord, max_dist: u32) -> bool {
+    fn has_nearby_city(view: &PlayerView, pos: TileCoord, max_dist: u32) -> bool {
         let wrap = Self::wrap_width(view);
         view.own_cities
             .iter()
@@ -234,339 +196,276 @@ impl SimpleAgent {
     }
 
     /// Count the player's military (non-civilian) units visible in the view.
-    fn count_military_units(&self, view: &PlayerView) -> usize {
+    fn count_military_units(view: &PlayerView) -> usize {
         view.known_units
             .iter()
-            .filter(|u| {
-                u.owner == view.player
-                    && u.unit_type_name != "settler"
-                    && u.unit_type_name != "worker"
-            })
+            .filter(|u| u.owner == view.player && !Self::is_civilian(u))
             .count()
     }
-}
 
-impl Agent for SimpleAgent {
-    fn decide(&mut self, view: &PlayerView, available: &[AvailableCommand]) -> Command {
-        let my_player = view.player;
-        let wrap = Self::wrap_width(view);
+    fn is_civilian(unit: &UnitSnapshot) -> bool {
+        unit.unit_type_name == "settler" || unit.unit_type_name == "worker"
+    }
 
-        // 0. Set research if needed: pick cheapest available tech
-        for cmd in available {
-            if let AvailableCommand::SetResearch { options } = cmd {
-                if !options.is_empty() {
-                    let cheapest = options.iter().min_by_key(|o| o.cost).unwrap();
-                    return Command::SetResearch {
-                        tech_id: cheapest.id.clone(),
-                    };
-                }
-            }
-        }
+    /// Research the cheapest available tech.
+    fn set_research(available: &[AvailableCommand]) -> Option<Command> {
+        available.iter().find_map(|cmd| {
+            let AvailableCommand::SetResearch { options } = cmd else {
+                return None;
+            };
+            let cheapest = options.iter().min_by_key(|o| o.cost)?;
+            Some(Command::SetResearch {
+                tech_id: cheapest.id.clone(),
+            })
+        })
+    }
 
-        // 1. Found cities: if we have a settler and no city within 4 tiles, found one
-        for cmd in available {
-            if let AvailableCommand::UnitAction {
+    /// Found a city with a settler that has no city within 4 tiles.
+    fn found_city(view: &PlayerView, available: &[AvailableCommand]) -> Option<Command> {
+        available.iter().find_map(|cmd| {
+            let AvailableCommand::UnitAction {
                 unit_id, action_id, ..
             } = cmd
-            {
-                if action_id == "build_city" {
-                    if let Some(unit) = self.find_unit(view, *unit_id) {
-                        if !self.has_nearby_city(view, unit.position, 4) {
-                            return Command::PerformAction {
-                                unit_id: *unit_id,
-                                action_id: "build_city".to_string(),
-                            };
-                        }
-                    }
-                }
+            else {
+                return None;
+            };
+            if action_id != "build_city" {
+                return None;
             }
-        }
+            let unit = Self::find_unit(view, *unit_id)?;
+            (!Self::has_nearby_city(view, unit.position, 4)).then(|| Command::PerformAction {
+                unit_id: *unit_id,
+                action_id: action_id.clone(),
+            })
+        })
+    }
 
-        // 2. Worker actions: build improvements when available
-        for cmd in available {
-            if let AvailableCommand::UnitAction {
+    /// Have a worker improve its tile.
+    fn improve_tile(available: &[AvailableCommand]) -> Option<Command> {
+        available.iter().find_map(|cmd| match cmd {
+            AvailableCommand::UnitAction {
                 unit_id, action_id, ..
-            } = cmd
+            } if matches!(
+                action_id.as_str(),
+                "build_mine" | "build_irrigation" | "build_road"
+            ) =>
             {
-                if action_id == "build_mine"
-                    || action_id == "build_irrigation"
-                    || action_id == "build_road"
-                {
-                    return Command::PerformAction {
+                Some(Command::PerformAction {
+                    unit_id: *unit_id,
+                    action_id: action_id.clone(),
+                })
+            }
+            _ => None,
+        })
+    }
+
+    /// Give an idle city something to produce.
+    fn set_production(view: &PlayerView, available: &[AvailableCommand]) -> Option<Command> {
+        available.iter().find_map(|cmd| {
+            let AvailableCommand::SetProduction { city_id, options } = cmd else {
+                return None;
+            };
+            let city = view.own_cities.iter().find(|c| c.id == *city_id);
+            if city.is_some_and(|c| c.producing.is_some()) {
+                return None;
+            }
+
+            // Warriors up to 3 military units, then a worker if there is none, then a
+            // settler if there are under 3 cities and none waiting, else warriors
+            let target_name = if Self::count_military_units(view) < 3 {
+                "warrior"
+            } else if !Self::has_unit(view, "worker") {
+                "worker"
+            } else if view.own_cities.len() < 3 && !Self::has_unit(view, "settler") {
+                "settler"
+            } else {
+                "warrior"
+            };
+
+            // Failing that, the cheapest building, then the first non-wealth option
+            let chosen = options
+                .iter()
+                .find(|o| o.name == target_name)
+                .or_else(|| {
+                    options
+                        .iter()
+                        .filter(|o| matches!(o.item, ProductionItem::Building { .. }))
+                        .min_by_key(|o| o.cost)
+                })
+                .or_else(|| options.iter().find(|o| o.name != "wealth"))?;
+
+            Some(Command::SetProduction {
+                city_id: *city_id,
+                item: chosen.item.clone(),
+            })
+        })
+    }
+
+    /// Attack the weakest adjacent enemy, or retreat from it if badly wounded.
+    fn attack(view: &PlayerView, available: &[AvailableCommand]) -> Option<Command> {
+        available.iter().find_map(|cmd| {
+            let AvailableCommand::Attack { unit_id, targets } = cmd else {
+                return None;
+            };
+            let unit = Self::find_unit(view, *unit_id)?;
+            if Self::is_civilian(unit) {
+                return None;
+            }
+
+            if unit.hp <= 1 {
+                if let Some(destination) = Self::retreat_from(view, available, unit, targets) {
+                    return Some(Command::MoveUnit {
                         unit_id: *unit_id,
-                        action_id: action_id.clone(),
-                    };
+                        destination,
+                    });
                 }
             }
-        }
 
-        // 3. Set production for idle cities
-        let has_settler = Self::has_settler_unit(view);
-        let has_worker = Self::has_worker_unit(view);
-        for cmd in available {
-            if let AvailableCommand::SetProduction { city_id, options } = cmd {
-                // Check if this city already has production set
-                let city = view.own_cities.iter().find(|c| c.id == *city_id);
-                let has_production = city.is_some_and(|c| c.producing.is_some());
-                if !has_production && !options.is_empty() {
-                    let military_count = self.count_military_units(view);
-                    let city_count = view.own_cities.len();
+            let weakest = targets
+                .iter()
+                .filter_map(|tid| Self::find_unit(view, *tid))
+                .min_by_key(|enemy| enemy.hp)?;
+            Some(Command::AttackUnit {
+                attacker: *unit_id,
+                defender: weakest.id,
+            })
+        })
+    }
 
-                    // Heuristic: warriors if < 3 military, worker if don't have one,
-                    // settlers if < 3 cities (but only if we don't already have a settler),
-                    // else warriors
-                    let target_name = if military_count < 3 {
-                        "warrior"
-                    } else if !has_worker {
-                        "worker"
-                    } else if city_count < 3 && !has_settler {
-                        "settler"
-                    } else {
-                        "warrior"
-                    };
-
-                    // Find the matching option, fall back to cheapest building,
-                    // then first non-wealth option
-                    let chosen = options
-                        .iter()
-                        .find(|o| o.name == target_name)
-                        .or_else(|| {
-                            // Pick cheapest available building if no preferred unit
-                            options
-                                .iter()
-                                .filter(|o| {
-                                    matches!(o.item, crate::city::ProductionItem::Building { .. })
-                                })
-                                .min_by_key(|o| o.cost)
-                        })
-                        .or_else(|| options.iter().find(|o| o.name != "wealth"));
-
-                    if let Some(option) = chosen {
-                        return Command::SetProduction {
-                            city_id: *city_id,
-                            item: option.item.clone(),
-                        };
-                    }
-                }
-            }
-        }
-
-        // 3. Collect all enemy units visible to us
-        let enemies: Vec<&UnitSnapshot> = view
-            .known_units
+    /// Where a unit can move to get away from the nearest of its attack targets.
+    fn retreat_from(
+        view: &PlayerView,
+        available: &[AvailableCommand],
+        unit: &UnitSnapshot,
+        targets: &[UnitId],
+    ) -> Option<TileCoord> {
+        let wrap = Self::wrap_width(view);
+        let destinations = available.iter().find_map(|cmd| match cmd {
+            AvailableCommand::Move {
+                unit_id,
+                valid_destinations,
+            } if *unit_id == unit.id => Some(valid_destinations),
+            _ => None,
+        })?;
+        let threat = targets
             .iter()
-            .filter(|u| u.owner != my_player)
-            .collect();
+            .filter_map(|tid| Self::find_unit(view, *tid))
+            .min_by_key(|enemy| Self::distance(unit.position, enemy.position, wrap))?;
+        Self::move_away(destinations, threat.position, wrap)
+    }
 
-        // 4. Attack: prioritize attacking (with self-preservation for wounded)
+    /// Move (or fortify) the first unit that has somewhere to go.
+    fn move_unit(&mut self, view: &PlayerView, available: &[AvailableCommand]) -> Option<Command> {
         for cmd in available {
-            match cmd {
-                AvailableCommand::Attack { unit_id, targets } => {
-                    let unit = match self.find_unit(view, *unit_id) {
-                        Some(u) => u,
-                        None => continue,
-                    };
+            let AvailableCommand::Move {
+                unit_id,
+                valid_destinations,
+            } = cmd
+            else {
+                continue;
+            };
+            let Some(unit) = Self::find_unit(view, *unit_id) else {
+                continue;
+            };
 
-                    // Don't attack with civilians
-                    if unit.unit_type_name == "settler" || unit.unit_type_name == "worker" {
-                        continue;
-                    }
-
-                    // Self-preservation: if HP <= 1 and there's a retreat path, flee instead
-                    if unit.hp <= 1 {
-                        if let Some(AvailableCommand::Move {
-                            unit_id: _,
-                            valid_destinations,
-                        }) = available.iter().find(|c| {
-                            matches!(c, AvailableCommand::Move { unit_id: m, .. } if *m == *unit_id)
-                        }) {
-                            if let Some(target_snap) = targets
-                                .iter()
-                                .filter_map(|tid| self.find_unit(view, *tid))
-                                .min_by_key(|e| {
-                                    Self::distance(unit.position, e.position, wrap)
-                                })
-                            {
-                                if let Some(retreat) = self.move_away(
-                                    valid_destinations,
-                                    target_snap.position,
-                                    wrap,
-                                ) {
-                                    return Command::MoveUnit {
-                                        unit_id: *unit_id,
-                                        destination: retreat,
-                                    };
-                                }
-                            }
-                        }
-                    }
-
-                    // Attack the weakest enemy (lowest HP)
-                    let weakest = targets
-                        .iter()
-                        .filter_map(|tid| self.find_unit(view, *tid).map(|s| (*tid, s)))
-                        .min_by_key(|(_, snap)| snap.hp);
-
-                    if let Some((target_id, _)) = weakest {
-                        return Command::AttackUnit {
-                            attacker: *unit_id,
-                            defender: target_id,
-                        };
-                    }
-                }
-                _ => continue,
-            }
-        }
-
-        // 5. Move: goal-based movement with pathfinding
-        for cmd in available {
-            match cmd {
-                AvailableCommand::Move {
-                    unit_id,
-                    valid_destinations,
-                } => {
-                    let unit = match self.find_unit(view, *unit_id) {
-                        Some(u) => u,
-                        None => continue,
-                    };
-
-                    // Workers: explore (no special goal-based movement)
-                    if unit.unit_type_name == "worker" {
-                        let goal = self.pick_exploration_goal(view, unit.position);
-                        if valid_destinations.contains(&goal) {
-                            return Command::MoveUnit {
-                                unit_id: *unit_id,
-                                destination: goal,
-                            };
-                        }
-                        if let Some(dest) =
-                            self.move_toward_adjacent(valid_destinations, goal, wrap)
-                        {
-                            return Command::MoveUnit {
-                                unit_id: *unit_id,
-                                destination: dest,
-                            };
-                        }
-                        continue;
-                    }
-
-                    // Settlers: move toward the best city site
-                    if unit.unit_type_name == "settler" {
-                        if let Some(site) = self.pick_city_site(view, unit.position) {
-                            if valid_destinations.contains(&site) {
-                                return Command::MoveUnit {
-                                    unit_id: *unit_id,
-                                    destination: site,
-                                };
-                            }
-                            if let Some(dest) =
-                                self.move_toward_adjacent(valid_destinations, site, wrap)
-                            {
-                                return Command::MoveUnit {
-                                    unit_id: *unit_id,
-                                    destination: dest,
-                                };
-                            }
-                        }
-                        // No good site found — pick any adjacent destination to keep moving
-                        if !valid_destinations.is_empty() {
-                            let goal = self.pick_exploration_goal(view, unit.position);
-                            if let Some(dest) =
-                                self.move_toward_adjacent(valid_destinations, goal, wrap)
-                            {
-                                return Command::MoveUnit {
-                                    unit_id: *unit_id,
-                                    destination: dest,
-                                };
-                            }
-                        }
-                        continue;
-                    }
-
-                    // Self-preservation: low HP and no enemies adjacent -> fortify
+            let destination = match unit.unit_type_name.as_str() {
+                "worker" => self.explore_step(view, unit, valid_destinations),
+                "settler" => self.settler_step(view, unit, valid_destinations),
+                _ => {
+                    // Badly wounded: dig in
                     if unit.hp <= 1
                         && !unit.fortified
                         && available.iter().any(|c| {
                             matches!(c, AvailableCommand::Fortify { unit_id: fid } if *fid == *unit_id)
                         })
                     {
-                        return Command::FortifyUnit { unit_id: *unit_id };
+                        return Some(Command::FortifyUnit { unit_id: *unit_id });
                     }
-
-                    // Chase visible enemies: move toward nearest enemy via adjacent step
-                    if let Some(nearest_enemy) = enemies
-                        .iter()
-                        .filter(|e| Self::distance(unit.position, e.position, wrap) <= 10)
-                        .min_by_key(|e| Self::distance(unit.position, e.position, wrap))
-                    {
-                        if valid_destinations.contains(&nearest_enemy.position) {
-                            return Command::MoveUnit {
-                                unit_id: *unit_id,
-                                destination: nearest_enemy.position,
-                            };
-                        }
-                        if let Some(dest) = self.move_toward_adjacent(
-                            valid_destinations,
-                            nearest_enemy.position,
-                            wrap,
-                        ) {
-                            return Command::MoveUnit {
-                                unit_id: *unit_id,
-                                destination: dest,
-                            };
-                        }
-                    }
-
-                    // Explore: move toward distant unseen/revealed tiles
-                    let goal = self.pick_exploration_goal(view, unit.position);
-                    if valid_destinations.contains(&goal) {
-                        return Command::MoveUnit {
-                            unit_id: *unit_id,
-                            destination: goal,
-                        };
-                    }
-                    if let Some(dest) = self.move_toward_adjacent(valid_destinations, goal, wrap) {
-                        return Command::MoveUnit {
-                            unit_id: *unit_id,
-                            destination: dest,
-                        };
-                    }
+                    Self::chase_step(view, unit, valid_destinations)
+                        .or_else(|| self.explore_step(view, unit, valid_destinations))
                 }
-                _ => continue,
+            };
+
+            if let Some(destination) = destination {
+                return Some(Command::MoveUnit {
+                    unit_id: *unit_id,
+                    destination,
+                });
             }
         }
+        None
+    }
 
-        // Fallback: set production for any idle city (may have been missed above)
-        for cmd in available {
-            if let AvailableCommand::SetProduction { city_id, options } = cmd {
-                let city = view.own_cities.iter().find(|c| c.id == *city_id);
-                if city.is_some_and(|c| c.producing.is_none()) {
-                    if let Some(option) = options.iter().find(|o| o.name != "wealth") {
-                        return Command::SetProduction {
-                            city_id: *city_id,
-                            item: option.item.clone(),
-                        };
-                    }
-                }
-            }
+    /// Head for the exploration goal.
+    fn explore_step(
+        &mut self,
+        view: &PlayerView,
+        unit: &UnitSnapshot,
+        destinations: &[TileCoord],
+    ) -> Option<TileCoord> {
+        let goal = self.pick_exploration_goal(view, unit.position);
+        Self::move_toward(destinations, goal, Self::wrap_width(view))
+    }
+
+    /// Head for the best city site, or explore if there is none.
+    fn settler_step(
+        &mut self,
+        view: &PlayerView,
+        unit: &UnitSnapshot,
+        destinations: &[TileCoord],
+    ) -> Option<TileCoord> {
+        let wrap = Self::wrap_width(view);
+        let toward_site = Self::pick_city_site(view, unit.position)
+            .and_then(|site| Self::move_toward(destinations, site, wrap));
+        // Exploring can draw from the RNG, so only do it if the unit can move at all
+        if toward_site.is_some() || destinations.is_empty() {
+            return toward_site;
         }
+        self.explore_step(view, unit, destinations)
+    }
 
-        // Skip any remaining units that haven't been handled yet
-        for cmd in available {
-            if let AvailableCommand::Skip { unit_id } = cmd {
-                return Command::SkipUnit { unit_id: *unit_id };
-            }
-        }
+    /// Head for the nearest visible enemy within 10 tiles.
+    fn chase_step(
+        view: &PlayerView,
+        unit: &UnitSnapshot,
+        destinations: &[TileCoord],
+    ) -> Option<TileCoord> {
+        let wrap = Self::wrap_width(view);
+        let enemy = view
+            .known_units
+            .iter()
+            .filter(|u| u.owner != view.player)
+            .min_by_key(|e| Self::distance(unit.position, e.position, wrap))
+            .filter(|e| Self::distance(unit.position, e.position, wrap) <= 10)?;
+        Self::move_toward(destinations, enemy.position, wrap)
+    }
 
-        // Nothing else to do
-        Command::EndTurn
+    /// Skip a unit that none of the other steps handled.
+    fn skip_unit(available: &[AvailableCommand]) -> Option<Command> {
+        available.iter().find_map(|cmd| match cmd {
+            AvailableCommand::Skip { unit_id } => Some(Command::SkipUnit { unit_id: *unit_id }),
+            _ => None,
+        })
+    }
+}
+
+impl Agent for SimpleAgent {
+    /// Returns the first command that one of these steps wants, in order of priority.
+    fn decide(&mut self, view: &PlayerView, available: &[AvailableCommand]) -> Command {
+        Self::set_research(available)
+            .or_else(|| Self::found_city(view, available))
+            .or_else(|| Self::improve_tile(available))
+            .or_else(|| Self::set_production(view, available))
+            .or_else(|| Self::attack(view, available))
+            .or_else(|| self.move_unit(view, available))
+            .or_else(|| Self::skip_unit(available))
+            .unwrap_or(Command::EndTurn)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::city::ProductionItem;
     use crate::engine::{Engine, GameConfig};
     use crate::types::PlayerId;
     use crate::world::WorldConfig;
