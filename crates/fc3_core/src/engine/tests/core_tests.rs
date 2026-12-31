@@ -1123,3 +1123,27 @@ fn test_city_sight_range_follows_the_sight_hook() {
     assert_eq!(seen(7, 5), crate::tile::Visibility::Visible);
     assert_eq!(seen(8, 5), crate::tile::Visibility::Unseen);
 }
+
+#[test]
+fn test_hill_raised_under_a_unit_lets_it_see_farther_at_once() {
+    let mut engine = Engine::new_game(&test_config()).unwrap();
+    let grassland = crate::tile::Terrain::Grassland;
+    engine.world.borrow_mut().tiles.terrain.fill(grassland);
+    let warrior = spawn_warrior(&engine, PlayerId(0), TileCoord { x: 2, y: 5 });
+    let rule = r#"register_hook("on_unit_fortified", function(ctx)
+            Tile.set(2, 5, "terrain", "hill")
+            return ctx
+        end)"#;
+    engine.scripts.lua.load(rule).exec().unwrap();
+    let seen = |engine: &Engine, x, y| {
+        let world = engine.world.borrow();
+        world.tiles.get_visibility(PlayerId(0), x, y)
+    };
+    assert_eq!(seen(&engine, 4, 5), crate::tile::Visibility::Unseen);
+
+    // The unit does not move: the land under it changes, and it sees from a hill
+    let fortify = Command::FortifyUnit { unit_id: warrior };
+    assert!(engine.submit_command(PlayerId(0), fortify).is_ok());
+
+    assert_eq!(seen(&engine, 4, 5), crate::tile::Visibility::Visible);
+}

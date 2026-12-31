@@ -383,7 +383,15 @@ impl Engine {
         from: TileCoord,
         to: TileCoord,
     ) -> i32 {
-        let tile_idx = self.world.borrow().tiles.idx(to.x, to.y);
+        let (tile_idx, unsettled) = {
+            let world = self.world.borrow();
+            (world.tiles.idx(to.x, to.y), !world.changed_tiles.is_empty())
+        };
+        // A tile that the rules changed a moment ago may be the one asked about, and
+        // the cache does not know of the change before it is settled
+        if unsettled {
+            return self.calculate_tile_cost(unit_id, unit_type_id, from, to);
+        }
         // The cache stays borrowed during the hook, which is safe: Lua cannot reach it
         self.movement_cache
             .borrow_mut()

@@ -10,7 +10,7 @@ use crate::id::{CityId, UnitId};
 use crate::protocol::{CitySnapshot, Event, FringeTile, PlayerView, TileSnapshot, UnitSnapshot};
 use crate::tech::TechRegistry;
 use crate::tile::{Terrain, TileStore, Visibility};
-use crate::types::PlayerId;
+use crate::types::{PlayerId, TileCoord};
 use crate::unit::UnitStore;
 use crate::unit_type::UnitTypeRegistry;
 
@@ -72,6 +72,11 @@ pub struct World {
     /// Pending city IDs that need post-processing (reassign tiles, hooks).
     #[serde(skip, default)]
     pub pending_city_ids: Vec<CityId>,
+    /// Tiles whose terrain, vegetation, road, rivers or improvement the rules have
+    /// changed since the engine last brought what it derives from them up to date
+    /// (`Engine::settle_changes`).
+    #[serde(skip, default)]
+    pub changed_tiles: Vec<TileCoord>,
 }
 
 fn default_rng() -> ChaCha8Rng {
@@ -416,6 +421,7 @@ impl World {
             rng_calls: 0,
             pending_events: Vec::new(),
             pending_city_ids: Vec::new(),
+            changed_tiles: Vec::new(),
         }
     }
 }

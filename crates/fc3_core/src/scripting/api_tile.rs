@@ -118,6 +118,10 @@ pub fn register(lua: &Lua) -> LuaResult<()> {
                 ),
                 _ => false,
             };
+            // Who owns a tile changes nothing about what it yields or costs to enter
+            if stored && attr != "owner" {
+                world.changed_tiles.push(TileCoord { x, y });
+            }
             Ok(stored)
         })?,
     )?;

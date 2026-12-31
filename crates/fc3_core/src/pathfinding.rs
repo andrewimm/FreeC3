@@ -31,8 +31,8 @@ use crate::types::{TileCoord, UnitTypeId};
 /// impassable; we convert to this constant at the boundary.
 pub const IMPASSABLE: i32 = i32::MAX;
 
-/// Caches per-turn movement costs by unit type and destination tile.
-/// Avoids redundant Lua hook calls during pathfinding.
+/// Caches movement costs by unit type and destination tile, which is all that the
+/// cost of a step may depend on. Avoids redundant Lua hook calls during pathfinding.
 #[derive(Default)]
 pub struct MovementCostCache {
     /// By unit type, then by tile index; `UNKNOWN` where no cost was asked for yet
@@ -47,7 +47,7 @@ impl MovementCostCache {
         Self::default()
     }
 
-    /// Clears all cached values. Called at turn start or when terrain changes.
+    /// Clears all cached values. Called at turn start and when the rules change a tile.
     pub fn invalidate(&mut self) {
         for costs in &mut self.costs {
             costs.clear();

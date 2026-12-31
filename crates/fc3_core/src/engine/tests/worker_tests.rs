@@ -477,3 +477,79 @@ fn test_tile_set_improvement_from_lua() {
         assert_eq!(world.tiles.improvement[idx], None);
     }
 }
+
+// ── What changes during a turn counts at once ──────────────────
+
+/// A map of grassland with a city of player 0 in the middle, and a unit for
+/// player 1 so that the game goes on.
+fn engine_with_city() -> (Engine, crate::id::CityId) {
+    let mut engine = Engine::new_game(&test_config()).unwrap();
+    let grassland = Terrain::Grassland;
+    engine.world.borrow_mut().tiles.terrain.fill(grassland);
+    let city_id = found_city(&mut engine, PlayerId(0), TileCoord { x: 5, y: 5 }, "");
+    spawn_warrior(&engine, PlayerId(1), TileCoord { x: 9, y: 9 });
+    (engine, city_id)
+}
+
+/// What player 0 is shown of their city.
+fn own_city(engine: &Engine, city_id: crate::id::CityId) -> crate::protocol::CitySnapshot {
+    let view = engine.player_view(PlayerId(0));
+    let city = view.own_cities.into_iter().find(|city| city.id == city_id);
+    city.unwrap()
+}
+
+fn run_lua(engine: &Engine, code: &str) {
+    engine.scripts.lua.load(code).exec().unwrap();
+}
+
+#[test]
+fn test_irrigation_feeds_the_city_from_the_turn_it_is_finished() {
+    let (mut engine, city_id) = engine_with_city();
+    let field = own_city(&engine, city_id).worked_tiles.unwrap()[1];
+    let worker = spawn_worker(&engine, PlayerId(0), field);
+    engine.update_visibility(PlayerId(0));
+    let action_id = "build_irrigation".to_string();
+    let irrigate = Command::PerformAction {
+        unit_id: worker,
+        action_id,
+    };
+    assert!(engine.submit_command(PlayerId(0), irrigate).is_ok());
+
+    let irrigated = |engine: &Engine| {
+        let world = engine.world.borrow();
+        world.tiles.improvement[world.tiles.idx(field.x, field.y)].is_some()
+    };
+    for _ in 0..10 {
+        if irrigated(&engine) {
+            break;
+        }
+        advance_one_round(&mut engine);
+    }
+    assert!(irrigated(&engine));
+
+    // The city is said to yield what its tiles yield now, the irrigated one among them
+    let tiles = engine.query_city_tile_yields(PlayerId(0), city_id).unwrap();
+    assert!(tiles.contains(&(field, 3, 1, 0)));
+    let food: i32 = tiles.iter().map(|tile| tile.1).sum();
+    assert_eq!(own_city(&engine, city_id).food_per_turn, Some(food));
+}
+
+#[test]
+fn test_road_is_cheaper_to_enter_from_the_moment_it_is_built() {
+    let (engine, _) = engine_with_city();
+    let (from, to) = (TileCoord { x: 1, y: 1 }, TileCoord { x: 2, y: 1 });
+    let warrior = spawn_warrior(&engine, PlayerId(0), from);
+    let warrior_type = {
+        let world = engine.world.borrow();
+        world.units.unit_type[world.units.get(warrior).unwrap()]
+    };
+    let cost = |engine: &Engine| engine.tile_cost(warrior, warrior_type, from, to);
+    assert_eq!(cost(&engine), 3);
+
+    run_lua(&engine, "Tile.set(2, 1, 'road_level', 1)");
+
+    // Both before the engine has taken note of the change and after
+    assert_eq!(cost(&engine), 1);
+    engine.settle_changes();
+    assert_eq!(cost(&engine), 1);
+}

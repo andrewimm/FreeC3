@@ -225,6 +225,36 @@ impl Engine {
         }
     }
 
+    /// Brings what the engine derives from tiles up to date with the tiles that the
+    /// rules changed since the last call: the cached movement costs, the worked
+    /// tiles and yields of every city with a changed tile in its radius, and what
+    /// each player sees. Called after every command and before a player's cities
+    /// are processed, so that a mine counts from the turn it is finished.
+    pub(super) fn settle_changes(&self) {
+        let tiles = std::mem::take(&mut self.world.borrow_mut().changed_tiles);
+        if tiles.is_empty() {
+            return;
+        }
+        self.movement_cache.borrow_mut().invalidate();
+        let cities: Vec<CityId> = {
+            let world = self.world.borrow();
+            let near = |&(_, idx): &(CityId, usize)| {
+                let radius = Self::city_radius_static(&world.tiles, world.cities.position[idx]);
+                tiles.iter().any(|tile| radius.contains(tile))
+            };
+            let cities = world.cities.iter_alive().filter(near);
+            cities.map(|(city_id, _)| city_id).collect()
+        };
+        for city_id in cities {
+            self.reassign_city_tiles(city_id);
+        }
+        // How far a unit sees may hang on the land it stands on
+        let players = self.world.borrow().players.len();
+        for player in 0..players {
+            self.update_visibility(PlayerId(player as u8));
+        }
+    }
+
     /// Builds the fields common to every `can_produce` context.
     fn production_context(&self, city_id: CityId, cost: i32) -> mlua::Result<Table> {
         let (name, pos, population, owner) = {

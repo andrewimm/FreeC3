@@ -464,7 +464,7 @@ impl Engine {
         let turn = self.turn_state.turn_number;
         self.event_log.push((turn, player, command.clone()));
 
-        match command {
+        let result = match command {
             Command::EndTurn => self.handle_end_turn(player),
             Command::MoveUnit {
                 unit_id,
@@ -482,7 +482,11 @@ impl Engine {
                 self.handle_perform_action(player, unit_id, action_id)
             }
             Command::SetResearch { tech_id } => self.handle_set_research(player, tech_id),
-        }
+        };
+        // Whatever the rules changed on the way, the next command and every view
+        // find cities and movement costs that agree with it
+        self.settle_changes();
+        result
     }
 
     fn handle_end_turn(&mut self, player: PlayerId) -> CommandResult {
@@ -585,6 +589,9 @@ impl Engine {
                 ],
             );
         }
+
+        // The player's cities are processed with the yields of the land as it is now
+        self.settle_changes();
 
         events.extend(self.process_city_food(player));
         events.extend(self.process_city_production(player));
