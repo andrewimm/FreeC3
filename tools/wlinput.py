@@ -7,7 +7,7 @@ wlr-virtual-pointer-unstable-v1), so it needs nothing beyond the stdlib.
 Usage: WAYLAND_DISPLAY=wayland-N wlinput.py ACTION...
   key:NAME            tap a key (w, enter, space, esc, grave, left, ...)
   hold:NAME:MS        hold a key for MS milliseconds
-  type:TEXT           tap each character of TEXT (a-z, 0-9, space)
+  type:TEXT           tap each character of TEXT (a-z, 0-9, space, - . / , ; ' =)
   move:X,Y            move the pointer (output pixels)
   click:X,Y[:right]   move and click (left by default)
   sleep:MS            wait
@@ -21,6 +21,7 @@ KEYS.update({c: 16 + i for i, c in enumerate('qwertyuiop')})
 KEYS.update({c: 30 + i for i, c in enumerate('asdfghjkl')})
 KEYS.update({c: 44 + i for i, c in enumerate('zxcvbnm')})
 KEYS[' '] = 57
+KEYS.update({'-': 12, '=': 13, ';': 39, "'": 40, ',': 51, '.': 52, '/': 53})
 BTN = {'left': 0x110, 'right': 0x111}
 KEYMAP = b'''xkb_keymap {
   xkb_keycodes { include "evdev+aliases(qwerty)" };
