@@ -525,18 +525,7 @@ impl Engine {
         // then deduct building maintenance
         {
             let mut world = self.world.borrow_mut();
-            let mut total_commerce = 0i32;
-            let mut total_maintenance = 0i32;
-            for (_, idx) in world.cities.iter_alive() {
-                if world.cities.owner[idx] == player {
-                    total_commerce += world.cities.commerce_per_turn[idx];
-                    for bid in &world.cities.buildings[idx] {
-                        if let Some(def) = world.building_registry.get(bid) {
-                            total_maintenance += def.maintenance;
-                        }
-                    }
-                }
-            }
+            let (total_commerce, total_maintenance) = world.commerce_and_maintenance(player);
             if let Some(p) = world.players.get_mut(player.0 as usize) {
                 p.gold += total_commerce - total_maintenance;
                 if p.researching.is_some() {

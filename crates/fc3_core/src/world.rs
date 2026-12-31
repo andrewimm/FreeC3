@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::action::ActionRegistry;
 use crate::building::BuildingRegistry;
-use crate::city::CityStore;
+use crate::city::{CityStore, ProductionItem};
 use crate::civilization::CivRegistry;
 use crate::id::{CityId, UnitId};
 use crate::protocol::{CitySnapshot, Event, FringeTile, PlayerView, TileSnapshot, UnitSnapshot};
@@ -93,163 +93,168 @@ impl World {
         }
     }
 
-    /// Builds the view of the world visible to the given player.
-    /// Only tiles with `Revealed` or `Visible` status are included.
-    /// Only units on `Visible` tiles are included.
-    pub fn build_player_view(&self, player: PlayerId) -> PlayerView {
-        let mut visible_tiles = Vec::new();
-        let mut known_units = Vec::new();
-
-        // Collect visible/revealed tiles
-        let total = (self.tiles.width * self.tiles.height) as usize;
-        for i in 0..total {
-            let coord = self.tiles.coords(i);
-            let vis = self.tiles.get_visibility(player, coord.x, coord.y);
-            if vis == Visibility::Unseen {
-                continue;
-            }
-            visible_tiles.push(TileSnapshot {
-                coord,
-                terrain: self.tiles.terrain[i],
-                vegetation: self.tiles.vegetation[i],
-                improvement: self.tiles.improvement[i],
-                road_level: self.tiles.road_level[i],
-                owner: self.tiles.owner[i],
-                visibility: vis,
-            });
+    fn tile_snapshot(&self, idx: usize, visibility: Visibility) -> TileSnapshot {
+        TileSnapshot {
+            coord: self.tiles.coords(idx),
+            terrain: self.tiles.terrain[idx],
+            vegetation: self.tiles.vegetation[idx],
+            improvement: self.tiles.improvement[idx],
+            road_level: self.tiles.road_level[idx],
+            owner: self.tiles.owner[idx],
+            visibility,
         }
+    }
 
-        // Collect fringe tiles: unseen neighbors of discovered tiles (terrain only)
-        let mut fringe_tiles = Vec::new();
-        {
-            let mut fringe_seen = std::collections::HashSet::new();
-            for snap in &visible_tiles {
-                for nbr in self.tiles.neighbors(snap.coord.x, snap.coord.y) {
-                    let vis = self.tiles.get_visibility(player, nbr.x, nbr.y);
-                    if vis == Visibility::Unseen && fringe_seen.insert((nbr.x, nbr.y)) {
-                        let idx = self.tiles.idx(nbr.x, nbr.y);
-                        fringe_tiles.push(FringeTile {
-                            coord: nbr,
-                            terrain: self.tiles.terrain[idx],
-                            vegetation: self.tiles.vegetation[idx],
-                        });
+    fn unit_snapshot(&self, id: UnitId, idx: usize) -> UnitSnapshot {
+        let unit_type = self.unit_types.get(self.units.unit_type[idx]);
+        let current_action = self.units.current_action[idx].clone();
+        let current_action_animation = current_action
+            .as_ref()
+            .and_then(|aid| self.action_registry.get(aid))
+            .and_then(|def| def.animation_name.clone());
+        UnitSnapshot {
+            id,
+            unit_type_name: unit_type.map(|ut| ut.name.clone()).unwrap_or_default(),
+            category: unit_type.map(|ut| ut.category.clone()).unwrap_or_default(),
+            owner: self.units.owner[idx],
+            position: self.units.position[idx],
+            hp: self.units.hp[idx],
+            max_hp: self.units.max_hp[idx],
+            attack: unit_type.map_or(0, |ut| ut.attack),
+            defense: unit_type.map_or(0, |ut| ut.defense),
+            movement: self.units.movement[idx],
+            max_movement: self.units.max_movement[idx],
+            fortified: self.units.fortified[idx],
+            skipped: self.units.skipped[idx],
+            current_action,
+            current_action_animation,
+            destination: self.units.destination[idx],
+            direction: self.units.direction[idx],
+            art_ini: unit_type.and_then(|ut| ut.art_ini.clone()),
+        }
+    }
+
+    /// What a city's owner knows about it.
+    fn own_city_snapshot(&self, id: CityId, idx: usize) -> CitySnapshot {
+        let producing = self.cities.producing[idx].as_ref();
+        let producing_name = producing.map(|item| match item {
+            ProductionItem::Unit { unit_type_id } => self
+                .unit_types
+                .get(*unit_type_id)
+                .map(|ut| ut.name.clone())
+                .unwrap_or_default(),
+            ProductionItem::Building { building_id } => self
+                .building_registry
+                .get(building_id)
+                .map(|b| b.name.clone())
+                .unwrap_or_default(),
+            ProductionItem::Wealth => "wealth".to_string(),
+        });
+        CitySnapshot {
+            food_stockpile: Some(self.cities.food_stockpile[idx]),
+            food_per_turn: Some(self.cities.food_per_turn[idx]),
+            shield_stockpile: Some(self.cities.shield_stockpile[idx]),
+            shields_per_turn: Some(self.cities.shields_per_turn[idx]),
+            commerce_per_turn: Some(self.cities.commerce_per_turn[idx]),
+            producing: producing_name,
+            worked_tiles: Some(self.cities.worked_tiles[idx].clone()),
+            production_cost: producing.map(|_| self.cities.production_cost[idx]),
+            food_growth_threshold: Some(10 + 2 * self.cities.population[idx]),
+            buildings: Some(self.cities.buildings[idx].clone()),
+            ..self.foreign_city_snapshot(id, idx)
+        }
+    }
+
+    /// What other players can know about a city.
+    fn foreign_city_snapshot(&self, id: CityId, idx: usize) -> CitySnapshot {
+        CitySnapshot {
+            id,
+            name: self.cities.name[idx].clone(),
+            owner: self.cities.owner[idx],
+            position: self.cities.position[idx],
+            population: self.cities.population[idx],
+            food_stockpile: None,
+            food_per_turn: None,
+            shield_stockpile: None,
+            shields_per_turn: None,
+            commerce_per_turn: None,
+            producing: None,
+            worked_tiles: None,
+            production_cost: None,
+            food_growth_threshold: None,
+            buildings: None,
+        }
+    }
+
+    /// Returns the commerce per turn of a player's cities and the maintenance of
+    /// their buildings.
+    pub fn commerce_and_maintenance(&self, player: PlayerId) -> (i32, i32) {
+        let mut commerce = 0;
+        let mut maintenance = 0;
+        for (_, idx) in self.cities.iter_alive() {
+            if self.cities.owner[idx] == player {
+                commerce += self.cities.commerce_per_turn[idx];
+                for bid in &self.cities.buildings[idx] {
+                    if let Some(def) = self.building_registry.get(bid) {
+                        maintenance += def.maintenance;
                     }
                 }
             }
         }
+        (commerce, maintenance)
+    }
 
-        // Collect units on Visible tiles
-        for (_uid, idx) in self.units.iter_alive() {
-            let pos = self.units.position[idx];
-            let vis = self.tiles.get_visibility(player, pos.x, pos.y);
-            if vis != Visibility::Visible {
-                continue;
-            }
-            let type_id = self.units.unit_type[idx];
-            let ut_ref = self.unit_types.get(type_id);
-            let type_name = ut_ref.map(|ut| ut.name.clone()).unwrap_or_default();
-            let category = ut_ref.map(|ut| ut.category.clone()).unwrap_or_default();
-            let art_ini = ut_ref.and_then(|ut| ut.art_ini.clone());
-            // Only expose destination for own units (fog of war)
-            let destination = if self.units.owner[idx] == player {
-                self.units.destination[idx]
-            } else {
-                None
-            };
-            let current_action_animation = self.units.current_action[idx]
-                .as_ref()
-                .and_then(|aid| self.action_registry.get(aid))
-                .and_then(|def| def.animation_name.clone());
-            known_units.push(UnitSnapshot {
-                id: _uid,
-                unit_type_name: type_name,
-                category,
-                owner: self.units.owner[idx],
-                position: pos,
-                hp: self.units.hp[idx],
-                max_hp: self.units.max_hp[idx],
-                attack: ut_ref.map(|ut| ut.attack).unwrap_or(0),
-                defense: ut_ref.map(|ut| ut.defense).unwrap_or(0),
-                movement: self.units.movement[idx],
-                max_movement: self.units.max_movement[idx],
-                fortified: self.units.fortified[idx],
-                skipped: self.units.skipped[idx],
-                current_action: self.units.current_action[idx].clone(),
-                current_action_animation,
-                destination,
-                direction: self.units.direction[idx],
-                art_ini,
-            });
-        }
+    /// Builds the view of the world visible to the given player.
+    /// Only tiles with `Revealed` or `Visible` status are included.
+    /// Only units on `Visible` tiles are included.
+    pub fn build_player_view(&self, player: PlayerId) -> PlayerView {
+        let visibility = self.tiles.player_visibility(player);
 
-        // Collect city data
-        let mut own_cities = Vec::new();
-        let mut known_cities = Vec::new();
+        let visible_tiles: Vec<TileSnapshot> = visibility
+            .iter()
+            .enumerate()
+            .filter(|(_, vis)| **vis != Visibility::Unseen)
+            .map(|(idx, vis)| self.tile_snapshot(idx, *vis))
+            .collect();
 
-        for (cid, idx) in self.cities.iter_alive() {
-            let pos = self.cities.position[idx];
-            let city_owner = self.cities.owner[idx];
-
-            if city_owner == player {
-                // Own city: full detail
-                let producing_name = self.cities.producing[idx].as_ref().map(|item| match item {
-                    crate::city::ProductionItem::Unit { unit_type_id } => self
-                        .unit_types
-                        .get(*unit_type_id)
-                        .map(|ut| ut.name.clone())
-                        .unwrap_or_default(),
-                    crate::city::ProductionItem::Building { building_id } => self
-                        .building_registry
-                        .get(building_id)
-                        .map(|b| b.name.clone())
-                        .unwrap_or_default(),
-                    crate::city::ProductionItem::Wealth => "wealth".to_string(),
-                });
-                let pop = self.cities.population[idx];
-                let prod_cost = if self.cities.producing[idx].is_some() {
-                    Some(self.cities.production_cost[idx])
-                } else {
-                    None
-                };
-                own_cities.push(CitySnapshot {
-                    id: cid,
-                    name: self.cities.name[idx].clone(),
-                    owner: city_owner,
-                    position: pos,
-                    population: pop,
-                    food_stockpile: Some(self.cities.food_stockpile[idx]),
-                    food_per_turn: Some(self.cities.food_per_turn[idx]),
-                    shield_stockpile: Some(self.cities.shield_stockpile[idx]),
-                    shields_per_turn: Some(self.cities.shields_per_turn[idx]),
-                    commerce_per_turn: Some(self.cities.commerce_per_turn[idx]),
-                    producing: producing_name,
-                    worked_tiles: Some(self.cities.worked_tiles[idx].clone()),
-                    production_cost: prod_cost,
-                    food_growth_threshold: Some(10 + 2 * pop),
-                    buildings: Some(self.cities.buildings[idx].clone()),
-                });
-            } else {
-                // Enemy city on visible tile: limited info
-                let vis = self.tiles.get_visibility(player, pos.x, pos.y);
-                if vis == Visibility::Visible || vis == Visibility::Revealed {
-                    known_cities.push(CitySnapshot {
-                        id: cid,
-                        name: self.cities.name[idx].clone(),
-                        owner: city_owner,
-                        position: pos,
-                        population: self.cities.population[idx],
-                        food_stockpile: None,
-                        food_per_turn: None,
-                        shield_stockpile: None,
-                        shields_per_turn: None,
-                        commerce_per_turn: None,
-                        producing: None,
-                        worked_tiles: None,
-                        production_cost: None,
-                        food_growth_threshold: None,
-                        buildings: None,
+        // Collect fringe tiles: unseen neighbors of discovered tiles (terrain only)
+        let mut fringe_tiles = Vec::new();
+        let mut in_fringe = vec![false; visibility.len()];
+        for snap in &visible_tiles {
+            for coord in self.tiles.neighbors(snap.coord.x, snap.coord.y) {
+                let idx = self.tiles.idx(coord.x, coord.y);
+                if visibility[idx] == Visibility::Unseen && !in_fringe[idx] {
+                    in_fringe[idx] = true;
+                    fringe_tiles.push(FringeTile {
+                        coord,
+                        terrain: self.tiles.terrain[idx],
+                        vegetation: self.tiles.vegetation[idx],
                     });
                 }
+            }
+        }
+
+        let mut known_units = Vec::new();
+        for (uid, idx) in self.units.iter_alive() {
+            let pos = self.units.position[idx];
+            if self.tiles.get_visibility(player, pos.x, pos.y) == Visibility::Visible {
+                let mut unit = self.unit_snapshot(uid, idx);
+                if unit.owner != player {
+                    // Where an enemy unit is headed is not for the player to know
+                    unit.destination = None;
+                }
+                known_units.push(unit);
+            }
+        }
+
+        let mut own_cities = Vec::new();
+        let mut known_cities = Vec::new();
+        for (cid, idx) in self.cities.iter_alive() {
+            let pos = self.cities.position[idx];
+            if self.cities.owner[idx] == player {
+                own_cities.push(self.own_city_snapshot(cid, idx));
+            } else if self.tiles.get_visibility(player, pos.x, pos.y) != Visibility::Unseen {
+                known_cities.push(self.foreign_city_snapshot(cid, idx));
             }
         }
 
@@ -266,51 +271,28 @@ impl World {
                     p.civilization.clone(),
                 )
             })
-            .unwrap_or((0, 0, 0, None, Vec::new(), None));
+            .unwrap_or_default();
 
         let civ_def = civilization
             .as_ref()
             .and_then(|cid| self.civilization_registry.get(cid));
-        let civ_adjective = civ_def.map(|def| def.adjective.clone());
-        let civ_name = civ_def.map(|def| def.name.clone());
-        let civ_noun = civ_def.map(|def| def.noun.clone());
-
-        let researching_name = researching
+        let tech_def = researching
             .as_ref()
-            .and_then(|tid| self.tech_registry.get(tid))
-            .map(|tdef| tdef.name.clone());
+            .and_then(|tid| self.tech_registry.get(tid));
 
-        // Calculate science per turn and gold per turn from owned cities
-        let mut science_per_turn = 0i32;
-        let mut total_commerce = 0i32;
-        let mut total_maintenance = 0i32;
-        for (_, idx) in self.cities.iter_alive() {
-            if self.cities.owner[idx] == player {
-                let commerce = self.cities.commerce_per_turn[idx];
-                science_per_turn += commerce;
-                total_commerce += commerce;
-                // Sum building maintenance
-                for bid in &self.cities.buildings[idx] {
-                    if let Some(bdef) = self.building_registry.get(bid) {
-                        total_maintenance += bdef.maintenance;
-                    }
-                }
+        // Science per turn is all of the commerce
+        let (science_per_turn, maintenance) = self.commerce_and_maintenance(player);
+        let gold_per_turn = science_per_turn - maintenance;
+
+        let research_turns_left = tech_def.map(|tdef| {
+            let remaining = tdef.cost - science;
+            if science_per_turn > 0 {
+                (remaining + science_per_turn - 1) / science_per_turn // ceil division
+            } else if remaining <= 0 {
+                0
+            } else {
+                -1 // infinite
             }
-        }
-        let gold_per_turn = total_commerce - total_maintenance;
-
-        // Calculate research turns left
-        let research_turns_left = researching.as_ref().and_then(|tech_id| {
-            self.tech_registry.get(tech_id).map(|tdef| {
-                let remaining = tdef.cost - science;
-                if science_per_turn > 0 {
-                    (remaining + science_per_turn - 1) / science_per_turn // ceil division
-                } else if remaining <= 0 {
-                    0
-                } else {
-                    -1 // infinite
-                }
-            })
         });
 
         PlayerView {
@@ -319,16 +301,16 @@ impl World {
             gold,
             science,
             culture,
-            researching,
-            researching_name,
+            researching_name: tech_def.map(|def| def.name.clone()),
             researched_techs,
             science_per_turn,
             gold_per_turn,
             research_turns_left,
+            civ_adjective: civ_def.map(|def| def.adjective.clone()),
+            civ_name: civ_def.map(|def| def.name.clone()),
+            civ_noun: civ_def.map(|def| def.noun.clone()),
+            researching,
             civilization,
-            civ_adjective,
-            civ_name,
-            civ_noun,
             map_width: self.tiles.width,
             map_height: self.tiles.height,
             wrap_x: self.tiles.wrap_x,
@@ -344,88 +326,24 @@ impl World {
     /// Builds a debug view with all tiles as Visible, all units shown, and all cities shown.
     /// Uses the given player for economy/research data.
     pub fn build_debug_view(&self, player: PlayerId) -> PlayerView {
-        let mut view = self.build_player_view(player);
-
-        // Include all tiles as Visible
-        let total = (self.tiles.width * self.tiles.height) as usize;
-        let mut all_tiles = Vec::with_capacity(total);
-        for i in 0..total {
-            let coord = self.tiles.coords(i);
-            all_tiles.push(TileSnapshot {
-                coord,
-                terrain: self.tiles.terrain[i],
-                vegetation: self.tiles.vegetation[i],
-                improvement: self.tiles.improvement[i],
-                road_level: self.tiles.road_level[i],
-                owner: self.tiles.owner[i],
-                visibility: Visibility::Visible,
-            });
+        PlayerView {
+            visible_tiles: (0..self.tiles.terrain.len())
+                .map(|idx| self.tile_snapshot(idx, Visibility::Visible))
+                .collect(),
+            fringe_tiles: Vec::new(), // No fringe when all tiles visible
+            known_units: self
+                .units
+                .iter_alive()
+                .map(|(uid, idx)| self.unit_snapshot(uid, idx))
+                .collect(),
+            known_cities: self
+                .cities
+                .iter_alive()
+                .filter(|&(_, idx)| self.cities.owner[idx] != player)
+                .map(|(cid, idx)| self.foreign_city_snapshot(cid, idx))
+                .collect(),
+            ..self.build_player_view(player)
         }
-        view.visible_tiles = all_tiles;
-        view.fringe_tiles = Vec::new(); // No fringe when all tiles visible
-
-        // Include all units
-        let mut all_units = Vec::new();
-        for (uid, idx) in self.units.iter_alive() {
-            let type_id = self.units.unit_type[idx];
-            let ut_ref = self.unit_types.get(type_id);
-            let type_name = ut_ref.map(|ut| ut.name.clone()).unwrap_or_default();
-            let category = ut_ref.map(|ut| ut.category.clone()).unwrap_or_default();
-            let art_ini = ut_ref.and_then(|ut| ut.art_ini.clone());
-            let current_action_animation = self.units.current_action[idx]
-                .as_ref()
-                .and_then(|aid| self.action_registry.get(aid))
-                .and_then(|def| def.animation_name.clone());
-            all_units.push(UnitSnapshot {
-                id: uid,
-                unit_type_name: type_name,
-                category,
-                owner: self.units.owner[idx],
-                position: self.units.position[idx],
-                hp: self.units.hp[idx],
-                max_hp: self.units.max_hp[idx],
-                attack: ut_ref.map(|ut| ut.attack).unwrap_or(0),
-                defense: ut_ref.map(|ut| ut.defense).unwrap_or(0),
-                movement: self.units.movement[idx],
-                max_movement: self.units.max_movement[idx],
-                fortified: self.units.fortified[idx],
-                skipped: self.units.skipped[idx],
-                current_action: self.units.current_action[idx].clone(),
-                current_action_animation,
-                destination: self.units.destination[idx],
-                direction: self.units.direction[idx],
-                art_ini,
-            });
-        }
-        view.known_units = all_units;
-
-        // Include all non-owned cities
-        let mut known_cities = Vec::new();
-        for (cid, idx) in self.cities.iter_alive() {
-            let city_owner = self.cities.owner[idx];
-            if city_owner != player {
-                known_cities.push(CitySnapshot {
-                    id: cid,
-                    name: self.cities.name[idx].clone(),
-                    owner: city_owner,
-                    position: self.cities.position[idx],
-                    population: self.cities.population[idx],
-                    food_stockpile: None,
-                    food_per_turn: None,
-                    shield_stockpile: None,
-                    shields_per_turn: None,
-                    commerce_per_turn: None,
-                    producing: None,
-                    worked_tiles: None,
-                    production_cost: None,
-                    food_growth_threshold: None,
-                    buildings: None,
-                });
-            }
-        }
-        view.known_cities = known_cities;
-
-        view
     }
 
     /// Creates a new world with noise-based terrain from the given configuration.
@@ -438,6 +356,34 @@ impl World {
             config.num_players,
             config.seed,
         );
+        Self::with_tiles(config, tiles)
+    }
+
+    /// Creates a new world with flat grassland from the given configuration.
+    ///
+    /// # Panics
+    ///
+    /// Panics if both `wrap_x` and `wrap_y` are true and `width % height != 0`.
+    pub fn new(config: &WorldConfig) -> Self {
+        assert!(
+            !(config.wrap_x && config.wrap_y) || config.width.is_multiple_of(config.height),
+            "Torus maps (wrap_x + wrap_y) require width ({}) to be a multiple of height ({})",
+            config.width,
+            config.height,
+        );
+        let tiles = TileStore::new(
+            config.width,
+            config.height,
+            config.wrap_x,
+            config.wrap_y,
+            Terrain::Grassland,
+            config.num_players,
+        );
+        Self::with_tiles(config, tiles)
+    }
+
+    /// Creates a new world on the given map, with nothing on it yet.
+    fn with_tiles(config: &WorldConfig, tiles: TileStore) -> Self {
         let players: Vec<Player> = (0..config.num_players)
             .map(|i| Player {
                 id: PlayerId(i),
@@ -454,60 +400,6 @@ impl World {
 
         World {
             tiles,
-            units: UnitStore::new(),
-            cities: CityStore::new(),
-            unit_types: UnitTypeRegistry::new(),
-            action_registry: ActionRegistry::new(),
-            tech_registry: TechRegistry::new(),
-            building_registry: BuildingRegistry::new(),
-            civilization_registry: CivRegistry::new(),
-            players,
-            turn: 1,
-            current_player: PlayerId(0),
-            rng: ChaCha8Rng::seed_from_u64(config.seed),
-            rng_seed: config.seed,
-            rng_calls: 0,
-            pending_events: Vec::new(),
-            pending_city_ids: Vec::new(),
-            pending_consumed_units: Vec::new(),
-        }
-    }
-
-    /// Creates a new world with flat grassland from the given configuration.
-    ///
-    /// # Panics
-    ///
-    /// Panics if both `wrap_x` and `wrap_y` are true and `width % height != 0`.
-    pub fn new(config: &WorldConfig) -> Self {
-        assert!(
-            !(config.wrap_x && config.wrap_y) || config.width.is_multiple_of(config.height),
-            "Torus maps (wrap_x + wrap_y) require width ({}) to be a multiple of height ({})",
-            config.width,
-            config.height,
-        );
-        let players: Vec<Player> = (0..config.num_players)
-            .map(|i| Player {
-                id: PlayerId(i),
-                name: format!("Player {}", i),
-                alive: true,
-                gold: 0,
-                science: 0,
-                culture: 0,
-                researching: None,
-                researched_techs: Vec::new(),
-                civilization: None,
-            })
-            .collect();
-
-        World {
-            tiles: TileStore::new(
-                config.width,
-                config.height,
-                config.wrap_x,
-                config.wrap_y,
-                Terrain::Grassland,
-                config.num_players,
-            ),
             units: UnitStore::new(),
             cities: CityStore::new(),
             unit_types: UnitTypeRegistry::new(),
