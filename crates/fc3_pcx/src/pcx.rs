@@ -21,38 +21,15 @@ impl PcxImage {
             data: vec![0; size],
         }
     }
-
-    /// Returns the image data as a slice
-    pub fn as_slice(&self) -> &[u8] {
-        &self.data
-    }
-
-    /// Returns the image data as a mutable slice
-    pub fn as_mut_slice(&mut self) -> &mut [u8] {
-        &mut self.data
-    }
 }
 
-/// PCX header structure
-#[allow(dead_code)]
-#[repr(C, packed)]
-#[derive(Debug)]
+/// The PCX header fields the decoder needs.
 struct PcxHeader {
-    manufacturer: u8,
-    version: u8,
-    encoding: u8,
-    bits_per_pixel: u8,
     x_min: u16,
     y_min: u16,
     x_max: u16,
     y_max: u16,
-    h_dpi: u16,
-    v_dpi: u16,
-    palette: [u8; 48],
-    reserved: u8,
-    color_planes: u8,
     bytes_per_line: u16,
-    palette_type: u16,
 }
 
 impl PcxHeader {
@@ -66,34 +43,19 @@ impl PcxHeader {
             return Err(PcxError::InvalidSignature);
         }
 
-        let header = PcxHeader {
-            manufacturer: bytes[0],
-            version: bytes[1],
-            encoding: bytes[2],
-            bits_per_pixel: bytes[3],
-            x_min: u16::from_le_bytes([bytes[4], bytes[5]]),
-            y_min: u16::from_le_bytes([bytes[6], bytes[7]]),
-            x_max: u16::from_le_bytes([bytes[8], bytes[9]]),
-            y_max: u16::from_le_bytes([bytes[10], bytes[11]]),
-            h_dpi: u16::from_le_bytes([bytes[12], bytes[13]]),
-            v_dpi: u16::from_le_bytes([bytes[14], bytes[15]]),
-            palette: {
-                let mut palette = [0u8; 48];
-                palette.copy_from_slice(&bytes[16..64]);
-                palette
-            },
-            reserved: bytes[64],
-            color_planes: bytes[65],
-            bytes_per_line: u16::from_le_bytes([bytes[66], bytes[67]]),
-            palette_type: u16::from_le_bytes([bytes[68], bytes[69]]),
-        };
-
-        // Validate header
-        if header.encoding != 1 {
+        // Only run-length encoding exists
+        if bytes[2] != 1 {
             return Err(PcxError::UnsupportedEncoding);
         }
 
-        Ok(header)
+        let word = |at: usize| u16::from_le_bytes([bytes[at], bytes[at + 1]]);
+        Ok(PcxHeader {
+            x_min: word(4),
+            y_min: word(6),
+            x_max: word(8),
+            y_max: word(10),
+            bytes_per_line: word(66),
+        })
     }
 
     /// Get image width
@@ -109,7 +71,7 @@ impl PcxHeader {
 
 /// Reads a PCX image from a byte buffer
 pub fn read_pcx(data: &[u8]) -> Result<PcxImage, PcxError> {
-    read_pcx_impl(data, |idx| idx >= 254)
+    read_pcx_with_transparency(data, |index| index >= 254)
 }
 
 /// Reads a PCX image, treating palette indices where `is_transparent(index)` returns true
@@ -118,16 +80,7 @@ pub fn read_pcx_with_transparency(
     data: &[u8],
     is_transparent: impl Fn(u8) -> bool,
 ) -> Result<PcxImage, PcxError> {
-    read_pcx_impl(data, is_transparent)
-}
-
-fn read_pcx_impl(data: &[u8], is_transparent: impl Fn(u8) -> bool) -> Result<PcxImage, PcxError> {
-    if data.len() < PCX_HEADER_SIZE {
-        return Err(PcxError::InvalidHeader);
-    }
-
-    // Parse header
-    let header = PcxHeader::from_bytes(&data[0..PCX_HEADER_SIZE])?;
+    let header = PcxHeader::from_bytes(data)?;
 
     let width = header.width();
     let height = header.height();
@@ -141,9 +94,15 @@ fn read_pcx_impl(data: &[u8], is_transparent: impl Fn(u8) -> bool) -> Result<Pcx
         return Err(PcxError::InvalidPalette);
     }
 
-    // Extract palette (256 entries, 3 bytes each for RGB)
+    // Extract palette (256 entries, 3 bytes each for RGB) and resolve each
+    // index to its RGBA value once
     let palette_offset = data.len() - 768;
-    let palette_data = &data[palette_offset..];
+    let mut colors = [[0u8; 4]; 256];
+    for (index, rgb) in data[palette_offset..].chunks_exact(3).enumerate() {
+        if !is_transparent(index as u8) {
+            colors[index] = [rgb[0], rgb[1], rgb[2], 255];
+        }
+    }
 
     // Create the output image
     let mut image = PcxImage::new(width, height);
@@ -151,12 +110,9 @@ fn read_pcx_impl(data: &[u8], is_transparent: impl Fn(u8) -> bool) -> Result<Pcx
     // Decode the image data
     decode_pcx_data(
         &data[PCX_HEADER_SIZE..palette_offset - 1],
-        palette_data,
+        &colors,
         &mut image,
         header.bytes_per_line,
-        width,
-        height,
-        &is_transparent,
     )?;
 
     Ok(image)
@@ -165,104 +121,39 @@ fn read_pcx_impl(data: &[u8], is_transparent: impl Fn(u8) -> bool) -> Result<Pcx
 /// Decode PCX RLE-encoded data to RGBA8
 fn decode_pcx_data(
     encoded_data: &[u8],
-    palette: &[u8],
+    colors: &[[u8; 4]; 256],
     image: &mut PcxImage,
     bytes_per_line: u16,
-    width: u16,
-    height: u16,
-    is_transparent: &dyn Fn(u8) -> bool,
 ) -> Result<(), PcxError> {
-    let mut data_index = 0;
+    let mut bytes = encoded_data.iter().copied();
     let mut output_index = 0;
 
     // Decode each scanline
-    for _ in 0..height {
+    for _ in 0..image.height {
         let mut line_index = 0;
 
         // Decode until we've read bytes_per_line or reached the end of the data
-        while line_index < bytes_per_line && data_index < encoded_data.len() {
-            let byte = encoded_data[data_index];
-            data_index += 1;
+        while line_index < bytes_per_line {
+            let Some(byte) = bytes.next() else {
+                break;
+            };
 
-            // Check if this is a run-length packet
-            if (byte & 0xC0) == 0xC0 {
-                // Extract run length (lower 6 bits)
-                let run_length = byte & 0x3F;
-
-                if data_index >= encoded_data.len() {
-                    return Err(PcxError::DecodingError);
-                }
-
-                // Get the pixel value to repeat
-                let pixel_value = encoded_data[data_index];
-                data_index += 1;
-
-                // Write the repeated pixel
-                for _ in 0..run_length {
-                    if line_index < width {
-                        // Only write pixels within image width
-                        let palette_index = pixel_value as usize;
-
-                        if is_transparent(pixel_value) {
-                            // Transparent pixel
-                            image.data[output_index] = 0;
-                            image.data[output_index + 1] = 0;
-                            image.data[output_index + 2] = 0;
-                            image.data[output_index + 3] = 0;
-                        } else {
-                            // Regular pixel
-                            image.data[output_index] = palette[palette_index * 3];
-                            image.data[output_index + 1] = palette[palette_index * 3 + 1];
-                            image.data[output_index + 2] = palette[palette_index * 3 + 2];
-                            image.data[output_index + 3] = 255; // Fully opaque
-                        }
-
-                        output_index += 4;
-                    }
-                    line_index += 1;
-                }
+            // The top two bits mark a run: a length, then the value to repeat
+            let (run_length, value) = if byte & 0xC0 == 0xC0 {
+                let value = bytes.next().ok_or(PcxError::DecodingError)?;
+                (u16::from(byte & 0x3F), value)
             } else {
-                // Single pixel
-                if line_index < width {
-                    // Only write pixels within image width
-                    let palette_index = byte as usize;
+                (1, byte)
+            };
 
-                    if is_transparent(byte) {
-                        // Transparent pixel
-                        image.data[output_index] = 0;
-                        image.data[output_index + 1] = 0;
-                        image.data[output_index + 2] = 0;
-                        image.data[output_index + 3] = 0;
-                    } else {
-                        // Regular pixel
-                        image.data[output_index] = palette[palette_index * 3];
-                        image.data[output_index + 1] = palette[palette_index * 3 + 1];
-                        image.data[output_index + 2] = palette[palette_index * 3 + 2];
-                        image.data[output_index + 3] = 255; // Fully opaque
-                    }
-
-                    output_index += 4;
-                }
-                line_index += 1;
+            // Only write pixels within image width; the rest is line padding
+            let visible = run_length.min(image.width.saturating_sub(line_index));
+            let end = output_index + usize::from(visible) * 4;
+            for pixel in image.data[output_index..end].chunks_exact_mut(4) {
+                pixel.copy_from_slice(&colors[usize::from(value)]);
             }
-        }
-
-        // Skip any remaining bytes in line (padding)
-        while line_index < bytes_per_line && data_index < encoded_data.len() {
-            let byte = encoded_data[data_index];
-            data_index += 1;
-
-            if (byte & 0xC0) == 0xC0 {
-                // Skip RLE-encoded padding
-                if data_index >= encoded_data.len() {
-                    return Err(PcxError::DecodingError);
-                }
-                data_index += 1;
-                line_index += (byte & 0x3F) as u16;
-            } else {
-                // Skip single padding byte
-                line_index += 1;
-            }
+            output_index = end;
+            line_index += run_length;
         }
     }
 
@@ -302,5 +193,44 @@ mod tests {
         let header = PcxHeader::from_bytes(&header_data).unwrap();
         assert_eq!(header.width(), 32);
         assert_eq!(header.height(), 32);
+    }
+
+    /// A PCX file with a grey-ramp palette, where index `i` is `(i, i, i)`.
+    fn pcx_file(width: u8, height: u8, bytes_per_line: u8, encoded: &[u8]) -> Vec<u8> {
+        let mut data = vec![0u8; PCX_HEADER_SIZE];
+        data[0] = PCX_SIGNATURE;
+        data[2] = 1;
+        data[8] = width - 1;
+        data[10] = height - 1;
+        data[66] = bytes_per_line;
+        data.extend_from_slice(encoded);
+        data.push(0x0C);
+        data.extend((0..=255u8).flat_map(|i| [i, i, i]));
+        data
+    }
+
+    #[test]
+    fn test_runs_literals_and_line_padding_decode() {
+        // 3x2 with one padding byte per line: a run that spills into the
+        // padding, then three literals and a padding run.
+        let file = pcx_file(3, 2, 4, &[0xC4, 7, 1, 2, 0xC1, 255, 0xC1, 9]);
+        let image = read_pcx(&file).unwrap();
+
+        let grey = |i| [i, i, i, 255];
+        let expected = [grey(7), grey(7), grey(7), grey(1), grey(2), [0; 4]];
+        assert_eq!(image.data, expected.concat());
+    }
+
+    #[test]
+    fn test_transparency_predicate_chooses_clear_pixels() {
+        let file = pcx_file(2, 1, 2, &[70, 0xC1, 255]);
+        let image = read_pcx_with_transparency(&file, |i| i == 70).unwrap();
+        assert_eq!(image.data, [[0; 4], [255; 4]].concat());
+    }
+
+    #[test]
+    fn test_run_without_a_value_is_a_decoding_error() {
+        let file = pcx_file(2, 1, 2, &[0xC2]);
+        assert!(matches!(read_pcx(&file), Err(PcxError::DecodingError)));
     }
 }
