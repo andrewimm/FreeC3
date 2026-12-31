@@ -40,11 +40,11 @@ If a task seems to require breaking one of these, stop and raise it.
 - Lua API names are `PascalCase.camelCase`: `Unit.get()`, `UnitType.define()`.
 - Unit and tile stores are struct-of-arrays. Read core attributes by direct index; the dynamic columns are for mod-defined attributes.
 - Tests: unit tests in the same file, cross-module and Lua tests in `crates/fc3_core/tests/`. Seed every RNG. Name tests for the behavior, as in `test_warrior_movement_blocked_by_mountain`.
-- Never commit copyrighted material. That means no Civ3 assets (art, sounds, text, data files) and nothing derived from them, such as screenshots of the client or converted sprites. Assets are read from the user's own install at run time.
+- Never commit copyrighted material. That means no Civ3 assets (art, sounds, text, data files) and nothing derived from them, such as screenshots of the client or converted sprites. Assets are read from the user's own install at run time. Code is written from scratch too: do not copy code from other projects, and do not name other projects in comments or commit messages.
 - Commits: `<tag>: <short description>`, with the tag one of `feat`, `fix`, `refactor`, `docs`, `test`. Subject under 72 characters, and a body when the change is not obvious. One logical change per commit, with its tests. Work on `main`; use a `feature/` or `fix/` branch for risky changes and squash-merge it.
 
 ## Desktop rendering
 
-Civ3's terrain sheets and `FogOfWar.pcx` hold junction sprites: the corners of each diamond are the centers of four tiles, so they are drawn half a tile off the game grid and chosen by the four tiles at their corners (`junctions.rs`). Hills, vegetation, units and cities sit on the game grid. Before writing lookup code for a sprite sheet, look at the sheet.
+Civ3's terrain sheets and `FogOfWar.pcx` hold junction sprites: the corners of each diamond are the centers of four tiles, so they are drawn half a tile off the game grid and chosen by the four tiles at their corners (`junctions.rs`). Everything else sits on the game grid. Hills, mountains, forests, ice and territory borders are atlas sprites placed on a tile (`features.rs`, `borders.rs`); they can be taller than the tile, so they stand on the diamond's bottom corner and are drawn back to front. Before writing lookup code for a sprite sheet, look at the sheet.
 
-Check rendering changes by looking at the running client. On Wayland it runs inside a headless compositor (`WLR_BACKENDS=headless sway`) and can be captured there with `grim`; `tools/wlinput.py` sends it keyboard and mouse input.
+Check rendering changes by looking at the running client. The default map (`SEED` in `main.rs`) has no mountains; seed 28 has a range of them south-west of the start. On Wayland it runs inside a headless compositor (`WLR_BACKENDS=headless sway`) and can be captured there with `grim`; `tools/wlinput.py` sends it keyboard and mouse input.
