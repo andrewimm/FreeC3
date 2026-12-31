@@ -149,13 +149,9 @@ impl UnitStore {
     /// Destroys a unit by its handle. Returns `true` if the unit was alive
     /// and successfully destroyed, `false` if the handle was stale.
     pub fn destroy(&mut self, id: UnitId) -> bool {
-        let idx = id.index as usize;
-        if idx >= self.generation.len() {
+        let Some(idx) = self.get(id) else {
             return false;
-        }
-        if self.generation[idx] != id.generation || !self.alive[idx] {
-            return false;
-        }
+        };
         self.alive[idx] = false;
         self.generation[idx] += 1;
         self.free_list.push(id.index);

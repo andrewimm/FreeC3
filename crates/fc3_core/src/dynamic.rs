@@ -77,51 +77,27 @@ impl DynamicColumns {
             return Err(DynColError::AlreadyExists(name.to_string()));
         }
 
-        let col_index = match col_type {
-            ColType::Int => {
-                let d = match &default {
-                    AttrValue::Int(v) => *v,
-                    _ => {
-                        return Err(DynColError::TypeMismatch {
-                            name: name.to_string(),
-                            expected: ColType::Int,
-                            got: attr_value_type(&default),
-                        })
-                    }
-                };
-                let idx = self.int_cols.len();
+        let got = attr_value_type(&default);
+        if got != col_type {
+            return Err(DynColError::TypeMismatch {
+                name: name.to_string(),
+                expected: col_type,
+                got,
+            });
+        }
+
+        let col_index = match default {
+            AttrValue::Int(d) => {
                 self.int_cols.push(vec![d; self.len]);
-                idx
+                self.int_cols.len() - 1
             }
-            ColType::Float => {
-                let d = match &default {
-                    AttrValue::Float(v) => *v,
-                    _ => {
-                        return Err(DynColError::TypeMismatch {
-                            name: name.to_string(),
-                            expected: ColType::Float,
-                            got: attr_value_type(&default),
-                        })
-                    }
-                };
-                let idx = self.float_cols.len();
+            AttrValue::Float(d) => {
                 self.float_cols.push(vec![d; self.len]);
-                idx
+                self.float_cols.len() - 1
             }
-            ColType::Bool => {
-                let d = match &default {
-                    AttrValue::Bool(v) => *v,
-                    _ => {
-                        return Err(DynColError::TypeMismatch {
-                            name: name.to_string(),
-                            expected: ColType::Bool,
-                            got: attr_value_type(&default),
-                        })
-                    }
-                };
-                let idx = self.bool_cols.len();
+            AttrValue::Bool(d) => {
                 self.bool_cols.push(vec![d; self.len]);
-                idx
+                self.bool_cols.len() - 1
             }
         };
 
@@ -184,30 +160,12 @@ impl DynamicColumns {
         if new_len <= self.len {
             return;
         }
-        for (name, def) in &self.schema {
-            let _ = name;
-            match def.col_type {
-                ColType::Int => {
-                    let d = match &def.default {
-                        AttrValue::Int(v) => *v,
-                        _ => unreachable!(),
-                    };
-                    self.int_cols[def.col_index].resize(new_len, d);
-                }
-                ColType::Float => {
-                    let d = match &def.default {
-                        AttrValue::Float(v) => *v,
-                        _ => unreachable!(),
-                    };
-                    self.float_cols[def.col_index].resize(new_len, d);
-                }
-                ColType::Bool => {
-                    let d = match &def.default {
-                        AttrValue::Bool(v) => *v,
-                        _ => unreachable!(),
-                    };
-                    self.bool_cols[def.col_index].resize(new_len, d);
-                }
+        // Each column's default has the column's type: register checks it
+        for def in self.schema.values() {
+            match def.default {
+                AttrValue::Int(d) => self.int_cols[def.col_index].resize(new_len, d),
+                AttrValue::Float(d) => self.float_cols[def.col_index].resize(new_len, d),
+                AttrValue::Bool(d) => self.bool_cols[def.col_index].resize(new_len, d),
             }
         }
         self.len = new_len;
