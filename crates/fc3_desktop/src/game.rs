@@ -1,0 +1,1198 @@
+//! The client's game state: input handling, the turn sequence and the AI players.
+
+use std::rc::Rc;
+use std::time::Instant;
+
+use rand::SeedableRng;
+use rand_chacha::ChaCha8Rng;
+use winit::event::MouseButton;
+use winit::keyboard::KeyCode;
+
+use fc3_core::ai::{Agent, SimpleAgent};
+use fc3_core::engine::{Engine, GameConfig};
+use fc3_core::id::{CityId, UnitId};
+use fc3_core::protocol::{
+    AvailableCommand, Command, CommandResult, Event, PlayerView, TileSnapshot,
+};
+use fc3_core::tile::Visibility;
+use fc3_core::types::{PlayerId, TileCoord};
+use fc3_core::world::WorldConfig;
+
+use crate::animation::AnimationState;
+use crate::camera::Camera;
+use crate::city_view::CityViewData;
+use crate::input::{InputState, DOUBLE_CLICK_MS};
+use crate::instances::PathLineInstance;
+use crate::menu;
+use crate::screen::UIScreen;
+use crate::tech_dialog::{TechDialogProps, TechItem};
+use crate::ui_box::UIBox;
+use crate::ui_component::StateStore;
+use crate::ui_layer::{LayerEvent, PopupMenu, PopupMenuItem, UILayer};
+use crate::{AI_STEP_INTERVAL, MAP_HEIGHT, MAP_WIDTH, MAX_TURNS, NUM_PLAYERS, SEED};
+
+pub struct GameState {
+    pub engine: Engine,
+    pub agents: Vec<Box<dyn Agent>>,
+    pub camera: Camera,
+    pub animations: AnimationState,
+    pub input: InputState,
+    pub viewing_player: PlayerId,
+    /// The viewing player's view and available commands, kept until the state changes.
+    pub cached_view: Option<Rc<PlayerView>>,
+    pub cached_commands: Option<Rc<Vec<AvailableCommand>>>,
+    /// Changes whenever the view may have changed.
+    pub state_version: u64,
+    pub ai_timer: f32,
+    pub last_frame: Instant,
+    pub game_over: bool,
+    pub frame_count: u64,
+    pub fps_timer: f32,
+    pub current_fps: f32,
+    pub paused: bool,
+    /// When true, all players are AI-controlled (spectator mode).
+    /// When false, player 0 is human-controlled.
+    pub auto_play: bool,
+    /// Which UI screen/mode is currently active.
+    pub active_screen: UIScreen,
+    /// Set to true to close the application from a menu action.
+    pub exit_requested: bool,
+    /// Data for the city view screen, populated on entry.
+    pub city_view_data: Option<CityViewData>,
+    /// Stack of UI layers (popups, modals) rendered on top of the current screen.
+    pub ui_layers: Vec<UILayer>,
+    /// Debug: when true, all tiles shown as fully visible (no fog of war).
+    pub debug_reveal: bool,
+    /// When true, select next moveable unit once all queued animations finish.
+    pub pending_auto_cycle: bool,
+    /// When set, submit build_city for this unit once its animation finishes, then open city view.
+    pub pending_found_city: Option<UnitId>,
+    /// Action boxes displayed at the bottom of the screen for the selected unit.
+    pub action_boxes: Vec<(UIBox, String)>,
+    /// Which action box the mouse is currently hovering over.
+    pub hovered_box_index: Option<usize>,
+    /// Which action box is currently being pressed (mouse down).
+    pub active_box_index: Option<usize>,
+    /// Menu buttons displayed at the top-left of the screen.
+    pub menu_boxes: Vec<UIBox>,
+    /// Which menu button the mouse is currently hovering over.
+    pub hovered_menu_index: Option<usize>,
+    /// Which menu button is currently being pressed (mouse down).
+    pub active_menu_index: Option<usize>,
+    /// Component system state store (persists across frames).
+    pub component_state: StateStore,
+    /// The research dialog, while it is open. The art in it is filled in when drawing.
+    pub tech_dialog: Option<TechDialogProps>,
+    /// Consumed key for component dialog input (set during frame, cleared after build).
+    pub dialog_key_pressed: Option<KeyCode>,
+    /// Consumed scroll delta for component dialog input.
+    pub dialog_scroll_delta: f32,
+    /// Whether mouse was clicked this frame for component dialog input.
+    pub dialog_mouse_clicked: bool,
+}
+
+impl GameState {
+    pub fn new() -> Self {
+        let config = GameConfig {
+            world: WorldConfig {
+                width: MAP_WIDTH,
+                height: MAP_HEIGHT,
+                wrap_x: true,
+                wrap_y: true,
+                num_players: NUM_PLAYERS,
+                seed: SEED,
+            },
+            mod_paths: vec!["base".to_string()],
+            units_per_player: vec!["warrior".to_string(), "settler".to_string()],
+            max_turns: Some(MAX_TURNS),
+        };
+
+        let engine = Engine::new_game(&config).unwrap();
+        let agents: Vec<Box<dyn Agent>> = (0..NUM_PLAYERS)
+            .map(|i| {
+                let agent_seed = SEED.wrapping_add(i as u64);
+                Box::new(SimpleAgent::new(ChaCha8Rng::seed_from_u64(agent_seed))) as Box<dyn Agent>
+            })
+            .collect();
+
+        let camera = Camera::new(
+            MAP_WIDTH as f32,
+            MAP_HEIGHT as f32,
+            1280.0,
+            720.0,
+            config.world.wrap_x,
+            config.world.wrap_y,
+        );
+
+        // Check environment for play mode: AUTOPLAY=1 for spectator, default is human play.
+        let auto_play = std::env::var("AUTOPLAY").is_ok_and(|v| v == "1");
+
+        let mut game = GameState {
+            engine,
+            agents,
+            camera,
+            animations: AnimationState::new(),
+            input: InputState::new(),
+            viewing_player: PlayerId(0),
+            cached_view: None,
+            cached_commands: None,
+            state_version: 0,
+            ai_timer: 0.0,
+            last_frame: Instant::now(),
+            game_over: false,
+            frame_count: 0,
+            fps_timer: 0.0,
+            current_fps: 0.0,
+            paused: false,
+            auto_play,
+            active_screen: UIScreen::Overworld,
+            exit_requested: false,
+            city_view_data: None,
+            ui_layers: Vec::new(),
+            debug_reveal: false,
+            pending_auto_cycle: false,
+            pending_found_city: None,
+            action_boxes: Vec::new(),
+            hovered_box_index: None,
+            active_box_index: None,
+            menu_boxes: Vec::new(),
+            hovered_menu_index: None,
+            active_menu_index: None,
+            component_state: StateStore::new(),
+            tech_dialog: None,
+            dialog_key_pressed: None,
+            dialog_scroll_delta: 0.0,
+            dialog_mouse_clicked: false,
+        };
+
+        // On game start in human mode, select first moveable unit and center camera
+        if !auto_play {
+            game.select_next_unit();
+        }
+        game
+    }
+
+    /// The viewing player's view, using debug_view when reveal mode is on.
+    pub fn view(&mut self) -> Rc<PlayerView> {
+        let view = self.cached_view.get_or_insert_with(|| {
+            Rc::new(if self.debug_reveal {
+                self.engine.debug_view(self.viewing_player)
+            } else {
+                self.engine.player_view(self.viewing_player)
+            })
+        });
+        Rc::clone(view)
+    }
+
+    /// The commands available to the viewing player.
+    pub fn available_commands(&mut self) -> Rc<Vec<AvailableCommand>> {
+        let commands = self
+            .cached_commands
+            .get_or_insert_with(|| Rc::new(self.engine.available_commands(self.viewing_player)));
+        Rc::clone(commands)
+    }
+
+    /// Whether the viewing player currently sees what happens on a tile.
+    fn sees_tile(&self, tile: TileCoord) -> bool {
+        let world = self.engine.world().borrow();
+        self.debug_reveal
+            || world
+                .tiles
+                .get_visibility(self.viewing_player, tile.x, tile.y)
+                == Visibility::Visible
+    }
+
+    /// Submit a command to the engine. Every command goes through here, so that nothing
+    /// cached from the state before it is used again.
+    pub fn submit(&mut self, player: PlayerId, command: Command) -> CommandResult {
+        let result = self.engine.submit_command(player, command);
+        self.invalidate_cached_state();
+        result
+    }
+
+    /// Drop everything cached from the game state, because the state, the viewing player
+    /// or the reveal mode changed.
+    fn invalidate_cached_state(&mut self) {
+        self.cached_view = None;
+        self.cached_commands = None;
+        self.state_version += 1;
+    }
+}
+
+/// Look up a unit's type name from the engine (for animation duration lookup).
+fn lookup_unit_type_name(engine: &fc3_core::engine::Engine, unit_id: UnitId) -> String {
+    let world = engine.world().borrow();
+    world
+        .units
+        .get(unit_id)
+        .and_then(|idx| {
+            let tid = world.units.unit_type[idx];
+            world.unit_types.get(tid).map(|ut| ut.name.clone())
+        })
+        .unwrap_or_default()
+}
+
+impl GameState {
+    /// Computes path preview as line segments between consecutive path tiles,
+    /// plus the number of turns to reach the destination.
+    pub fn path_preview(&mut self) -> (Vec<PathLineInstance>, Option<(TileCoord, i32)>) {
+        // Only show path preview in goto mode or while right mouse button is held
+        if self.auto_play
+            || (!self.input.goto_mode
+                && !self.input.mouse_buttons_held.contains(&MouseButton::Right))
+        {
+            return (Vec::new(), None);
+        }
+
+        let (Some(unit_id), Some(hovered)) = (self.input.selected_unit, self.input.hovered_tile)
+        else {
+            return (Vec::new(), None);
+        };
+
+        // Get unit movement info for turns calculation
+        let view = self.view();
+        let (movement, max_movement) = view
+            .known_units
+            .iter()
+            .find(|u| u.id == unit_id)
+            .map(|u| (u.movement, u.max_movement))
+            .unwrap_or((0, 1));
+
+        let path_result = self
+            .engine
+            .query_path(self.viewing_player, unit_id, hovered);
+
+        match path_result {
+            Some(path) if path.tiles.len() >= 2 => {
+                let mut lines = Vec::with_capacity(path.tiles.len() - 1);
+                for i in 0..path.tiles.len() - 1 {
+                    let from = path.tiles[i];
+                    let to = path.tiles[i + 1];
+                    lines.push(PathLineInstance {
+                        start_pos: [from.x as f32, from.y as f32],
+                        end_pos: [to.x as f32, to.y as f32],
+                        color: [0.9, 0.05, 0.05, 1.0],
+                    });
+                }
+
+                // Simulate movement turn-by-turn to compute actual turns needed.
+                // Rule: a unit with any movement > 0 can always move one tile,
+                // even if the tile's cost exceeds remaining movement.
+                let turns = if max_movement <= 0 {
+                    0
+                } else {
+                    let mut t = 1;
+                    let mut remaining = movement;
+                    for i in 1..path.tiles.len() {
+                        let step_cost = path.costs[i] - path.costs[i - 1];
+                        if remaining <= 0 {
+                            t += 1;
+                            remaining = max_movement;
+                        }
+                        remaining = (remaining - step_cost).max(0);
+                    }
+                    t
+                };
+
+                let dest = *path.tiles.last().unwrap();
+                (lines, Some((dest, turns)))
+            }
+            _ => (Vec::new(), None),
+        }
+    }
+
+    pub fn handle_left_click(&mut self, screen: [f32; 2]) {
+        // Component dialog consumes all clicks when active
+        if self.tech_dialog.is_some() {
+            self.dialog_mouse_clicked = true;
+            return;
+        }
+
+        // Layer-first input dispatch
+        if let Some(top) = self.ui_layers.last_mut() {
+            let (sx, sy) = self.input.mouse_screen_pos;
+            if top.bounds().contains(sx, sy) {
+                if let Some(event) = top.handle_click(sx, sy) {
+                    self.process_layer_event(event);
+                }
+            } else {
+                // Click outside top layer — close it
+                self.ui_layers.pop();
+            }
+            return;
+        }
+
+        match self.active_screen {
+            UIScreen::Overworld => self.handle_click_overworld(),
+            UIScreen::CityView { city_id } => self.handle_click_city_view(city_id, screen),
+            UIScreen::MainMenu { .. } => self.handle_click_main_menu(screen),
+        }
+    }
+
+    fn handle_click_overworld(&mut self) {
+        // Freeze game input during animations
+        if self.animations.is_busy() {
+            return;
+        }
+
+        // Check action box clicks first
+        let (sx, sy) = self.input.mouse_screen_pos;
+        let clicked_action = self.action_boxes.iter().find(|(b, _)| b.contains(sx, sy));
+        if let Some((_, action_id)) = clicked_action {
+            let action_id = action_id.clone();
+            self.dispatch_action_box(action_id);
+            return;
+        }
+
+        // Check menu button clicks
+        if let Some(idx) = self.menu_boxes.iter().position(|b| b.contains(sx, sy)) {
+            if idx == 0 {
+                // Left button: open main menu (same as Escape with nothing selected)
+                self.open_main_menu();
+            }
+            return;
+        }
+
+        let Some(hovered) = self.input.hovered_tile else {
+            return;
+        };
+
+        // Goto mode: left-click commits the move and exits goto mode
+        if self.input.goto_mode && self.input.selected_unit.is_some() {
+            self.order_selected_unit_to(hovered);
+            self.input.goto_mode = false;
+            return;
+        }
+
+        if self.auto_play {
+            return;
+        }
+
+        let view = self.view();
+
+        // Detect double-click: same tile within threshold
+        let now = Instant::now();
+        let is_double_click = self.input.last_left_click.is_some_and(|(tile, time)| {
+            tile == hovered && now.duration_since(time).as_millis() < DOUBLE_CLICK_MS
+        });
+        self.input.last_left_click = Some((hovered, now));
+
+        // Double-click on own city: open city view (regardless of units)
+        if is_double_click {
+            if let Some(city) = view.own_cities.iter().find(|c| c.position == hovered) {
+                self.open_city_view(city.id);
+                return;
+            }
+        }
+
+        // Single-click: select/cycle friendly units, or deselect if there are none
+        let friendly_units: Vec<UnitId> = view
+            .known_units
+            .iter()
+            .filter(|u| u.position == hovered && u.owner == self.viewing_player)
+            .map(|u| u.id)
+            .collect();
+
+        self.input.goto_mode = false;
+        if friendly_units.is_empty() {
+            self.input.selected_unit = None;
+            return;
+        }
+
+        let stack_index = self.input.tile_stack_index.get(&hovered);
+        let mut idx = stack_index.copied().unwrap_or(0);
+        // Clicking a tile that already contains the selected unit moves on to the next
+        // unit in the stack
+        let selected_on_tile = self
+            .input
+            .selected_unit
+            .is_some_and(|sel| friendly_units.contains(&sel));
+        if selected_on_tile && friendly_units.len() > 1 {
+            idx = (idx + 1) % friendly_units.len();
+            self.input.tile_stack_index.insert(hovered, idx);
+        }
+        self.input.selected_unit = Some(friendly_units[idx % friendly_units.len()]);
+    }
+
+    fn handle_click_city_view(&mut self, city_id: CityId, [w, h]: [f32; 2]) {
+        let (sx, sy) = self.input.mouse_screen_pos;
+
+        // Close button in top-right: x > w-50, y < 30
+        if sx > w - 50.0 && sy < 30.0 {
+            self.close_city_view();
+            return;
+        }
+
+        // Check click on "Producing:" line (line index 6 in info panel)
+        let half_h = h / 2.0;
+        let panel_start_y = half_h + 20.0;
+        let line_height = 24.0;
+        let producing_line_y = panel_start_y + 6.0 * line_height;
+
+        if sy >= producing_line_y
+            && sy < producing_line_y + line_height
+            && (30.0..400.0).contains(&sx)
+        {
+            // Open production popup
+            let available = self.available_commands();
+            let options = available.iter().find_map(|cmd| match cmd {
+                AvailableCommand::SetProduction {
+                    city_id: cid,
+                    options,
+                } if *cid == city_id => Some(options),
+                _ => None,
+            });
+            let Some(options) = options.filter(|options| !options.is_empty()) else {
+                return;
+            };
+
+            let items: Vec<PopupMenuItem> = options
+                .iter()
+                .map(|opt| PopupMenuItem {
+                    label: opt.name.clone(),
+                    detail: Some(format!("{} shields", opt.cost)),
+                    enabled: true,
+                })
+                .collect();
+
+            let menu = PopupMenu::new(
+                Some("Set Production".to_string()),
+                items,
+                30.0,
+                producing_line_y + line_height,
+                w,
+                h,
+            );
+
+            self.ui_layers.push(UILayer::ProductionPopup {
+                city_id,
+                menu,
+                options: options.clone(),
+            });
+        }
+    }
+
+    fn handle_click_main_menu(&mut self, [w, h]: [f32; 2]) {
+        let (sx, sy) = self.input.mouse_screen_pos;
+
+        // Close button (X) in top-right: x > w-50, y < 30
+        if sx > w - 50.0 && sy < 30.0 {
+            self.active_screen = UIScreen::Overworld;
+            return;
+        }
+
+        // Menu items: centered vertically, each ~30px tall, starting from center-40
+        let menu_start_y = h / 2.0 - 40.0;
+        let item_height = 30.0;
+        let menu_x_min = w / 2.0 - 120.0;
+        let menu_x_max = w / 2.0 + 120.0;
+
+        if sx >= menu_x_min && sx <= menu_x_max {
+            let clicked = (0..menu::MENU_ITEMS.len()).find(|&i| {
+                let item_y = menu_start_y + i as f32 * item_height;
+                sy >= item_y && sy < item_y + item_height
+            });
+            if let Some(i) = clicked {
+                self.activate_menu_item(i);
+            }
+        }
+    }
+
+    fn open_main_menu(&mut self) {
+        self.input.keys_held.clear();
+        self.active_screen = UIScreen::MainMenu { selected_index: 0 };
+    }
+
+    fn activate_menu_item(&mut self, index: usize) {
+        match index {
+            0 => self.active_screen = UIScreen::Overworld, // Resume Game
+            1 => self.exit_requested = true,               // Exit Game
+            _ => {}
+        }
+    }
+
+    fn open_city_view(&mut self, city_id: CityId) {
+        self.input.keys_held.clear();
+        if self.load_city_view(city_id) {
+            self.active_screen = UIScreen::CityView { city_id };
+        }
+    }
+
+    fn close_city_view(&mut self) {
+        self.active_screen = UIScreen::Overworld;
+        self.city_view_data = None;
+    }
+
+    /// Collect the data of the city view screen. Returns false, and leaves the data as it
+    /// was, if the viewing player has no such city.
+    fn load_city_view(&mut self, city_id: CityId) -> bool {
+        let view = self.view();
+        let Some(city) = view.own_cities.iter().find(|c| c.id == city_id) else {
+            return false;
+        };
+
+        let tile_yields = self
+            .engine
+            .query_city_tile_yields(self.viewing_player, city_id)
+            .unwrap_or_default();
+        let radius_tiles = self.engine.query_city_radius(city_id).unwrap_or_default();
+        let tile_snapshots: Vec<TileSnapshot> = radius_tiles
+            .iter()
+            .filter_map(|coord| {
+                view.visible_tiles
+                    .iter()
+                    .find(|t| t.coord == *coord)
+                    .cloned()
+            })
+            .collect();
+
+        self.city_view_data = Some(CityViewData {
+            city: city.clone(),
+            tile_yields,
+            tile_snapshots,
+        });
+        true
+    }
+
+    fn open_tech_popup(&mut self) {
+        let available = self.available_commands();
+        let options = available.iter().find_map(|cmd| match cmd {
+            AvailableCommand::SetResearch { options } => Some(options),
+            _ => None,
+        });
+        let Some(options) = options.filter(|options| !options.is_empty()) else {
+            return;
+        };
+
+        let items: Vec<TechItem> = options
+            .iter()
+            .map(|opt| TechItem {
+                id: opt.id.clone(),
+                name: opt.name.clone(),
+                cost: opt.cost,
+            })
+            .collect();
+
+        self.tech_dialog = Some(TechDialogProps {
+            options: items,
+            nine_slice_id: None,
+            nine_slice_tile: None,
+            advisor_uv: None,
+        });
+    }
+
+    /// Order the selected unit to a tile: attack an enemy next to it, otherwise move.
+    pub fn order_selected_unit_to(&mut self, target: TileCoord) {
+        // Freeze game input during animations
+        if self.animations.is_busy() {
+            return;
+        }
+
+        let Some(unit_id) = self.input.selected_unit else {
+            return;
+        };
+        if self.engine.current_player() != self.viewing_player {
+            return;
+        }
+
+        let view = self.view();
+        let Some(unit) = view.known_units.iter().find(|u| u.id == unit_id) else {
+            self.input.selected_unit = None;
+            self.input.goto_mode = false;
+            return;
+        };
+
+        // Check if target tile has an adjacent enemy unit (for attack)
+        let adjacent = is_adjacent(
+            unit.position,
+            target,
+            view.map_width,
+            view.wrap_x,
+            view.map_height,
+            view.wrap_y,
+        );
+        let enemy_on_target = view
+            .known_units
+            .iter()
+            .find(|u| u.position == target && u.owner != self.viewing_player);
+
+        let cmd = match enemy_on_target {
+            Some(enemy) if adjacent => Command::AttackUnit {
+                attacker: unit_id,
+                defender: enemy.id,
+            },
+            _ => Command::MoveUnit {
+                unit_id,
+                destination: target,
+            },
+        };
+
+        let result = self.submit(self.viewing_player, cmd);
+
+        // Process events into queued animations
+        for event in &result.events {
+            match event {
+                Event::UnitMoved {
+                    unit_id, from, to, ..
+                } => {
+                    let ut = lookup_unit_type_name(&self.engine, *unit_id);
+                    self.animations.queue_move(*unit_id, *from, *to, &ut);
+                }
+                Event::CombatStarted { tile, .. } => {
+                    self.animations.queue_combat_flash(*tile);
+                }
+                Event::UnitDestroyed {
+                    unit_id: uid, at, ..
+                } => {
+                    self.animations.queue_combat_flash(*at);
+                    // If our selected unit was destroyed, deselect
+                    if *uid == unit_id {
+                        self.input.selected_unit = None;
+                        self.input.goto_mode = false;
+                    }
+                }
+                Event::MoveInterrupted { at, .. } => {
+                    self.animations.queue_combat_flash(*at);
+                }
+                _ => {}
+            }
+        }
+
+        // If there were errors, flash the target tile red
+        if !result.errors.is_empty() {
+            self.animations.queue_combat_flash(target);
+        }
+
+        // Defer auto-cycle until animations finish
+        if let Some(uid) = self.input.selected_unit {
+            let view = self.view();
+            let still_moveable = view
+                .known_units
+                .iter()
+                .any(|u| u.id == uid && u.movement > 0);
+            if !still_moveable {
+                self.pending_auto_cycle = true;
+            }
+        }
+    }
+
+    pub fn handle_key(&mut self, key: KeyCode, [screen_w, screen_h]: [f32; 2]) {
+        // Component dialog consumes all keys when active
+        if self.tech_dialog.is_some() {
+            self.dialog_key_pressed = Some(key);
+            return;
+        }
+
+        // Layer-first input dispatch
+        if let Some(top) = self.ui_layers.last_mut() {
+            if key == KeyCode::Escape {
+                self.ui_layers.pop();
+            } else if let Some(event) = top.handle_key(key) {
+                self.process_layer_event(event);
+            }
+            return;
+        }
+
+        // Toggle debug terminal with backtick/tilde
+        if key == KeyCode::Backquote {
+            self.ui_layers.push(UILayer::DebugTerminal {
+                input_buffer: String::new(),
+                output_lines: Vec::new(),
+                screen_w,
+                screen_h,
+            });
+            return;
+        }
+
+        match self.active_screen {
+            UIScreen::Overworld => self.handle_key_overworld(key),
+            UIScreen::CityView { .. } => {
+                if key == KeyCode::Escape {
+                    self.close_city_view();
+                }
+            }
+            UIScreen::MainMenu { selected_index } => self.handle_key_main_menu(key, selected_index),
+        }
+    }
+
+    fn handle_key_overworld(&mut self, key: KeyCode) {
+        // Freeze game input during animations (allow Escape to cancel)
+        if key != KeyCode::Escape && self.animations.is_busy() {
+            return;
+        }
+        match key {
+            KeyCode::Escape => {
+                if self.input.goto_mode {
+                    // Cancel goto mode without deselecting the unit
+                    self.input.goto_mode = false;
+                } else if self.input.selected_unit.is_some() {
+                    self.input.selected_unit = None;
+                } else {
+                    self.open_main_menu();
+                }
+            }
+            KeyCode::Space if self.auto_play => self.paused = !self.paused,
+            KeyCode::Space => self.handle_skip(),
+            KeyCode::Enter | KeyCode::NumpadEnter => self.handle_enter(),
+            KeyCode::KeyF => self.handle_fortify(),
+            KeyCode::KeyG => self.enter_goto_mode(),
+            _ => self.handle_action_hotkey(key),
+        }
+    }
+
+    fn handle_key_main_menu(&mut self, key: KeyCode, selected_index: usize) {
+        let selected_index = match key {
+            KeyCode::ArrowUp => selected_index.saturating_sub(1),
+            KeyCode::ArrowDown => (selected_index + 1).min(menu::MENU_ITEMS.len() - 1),
+            KeyCode::Escape => {
+                self.active_screen = UIScreen::Overworld;
+                return;
+            }
+            KeyCode::Enter | KeyCode::NumpadEnter => {
+                self.activate_menu_item(selected_index);
+                return;
+            }
+            _ => return,
+        };
+        self.active_screen = UIScreen::MainMenu { selected_index };
+    }
+
+    /// Whether the player may give commands now.
+    fn accepts_commands(&self) -> bool {
+        !self.auto_play && !self.game_over && self.engine.current_player() == self.viewing_player
+    }
+
+    /// The selected unit, if the player may give it a command now.
+    fn commandable_unit(&self) -> Option<UnitId> {
+        self.input.selected_unit.filter(|_| self.accepts_commands())
+    }
+
+    fn dispatch_action_box(&mut self, action_id: String) {
+        match action_id.as_str() {
+            "__fortify" => self.handle_fortify(),
+            "__skip" => self.handle_skip(),
+            "__goto" => self.enter_goto_mode(),
+            _ => self.perform_action(action_id),
+        }
+    }
+
+    fn enter_goto_mode(&mut self) {
+        if self.input.selected_unit.is_some() {
+            self.input.goto_mode = true;
+        }
+    }
+
+    fn handle_fortify(&mut self) {
+        let Some(unit_id) = self.commandable_unit() else {
+            return;
+        };
+        let unit_type = lookup_unit_type_name(&self.engine, unit_id);
+
+        self.submit(self.viewing_player, Command::FortifyUnit { unit_id });
+
+        // Queue fortify animation (or fallback pause) and defer auto-cycle
+        self.animations.queue_fortify(unit_id, &unit_type);
+        self.pending_auto_cycle = true;
+    }
+
+    fn handle_skip(&mut self) {
+        let Some(unit_id) = self.commandable_unit() else {
+            return;
+        };
+
+        self.submit(self.viewing_player, Command::SkipUnit { unit_id });
+
+        // Queue a brief pause animation and defer auto-cycle
+        self.animations.queue_action_pause(unit_id, 0.3);
+        self.pending_auto_cycle = true;
+    }
+
+    /// Have the selected unit perform one of the actions its unit type defines.
+    fn perform_action(&mut self, action_id: String) {
+        let Some(unit_id) = self.commandable_unit() else {
+            return;
+        };
+
+        if action_id == "build_city" {
+            let available = self.available_commands();
+            let can_found = available
+                .iter()
+                .any(|cmd| matches!(cmd, AvailableCommand::UnitAction { unit_id: uid, action_id, .. } if *uid == unit_id && action_id == "build_city"));
+            if !can_found {
+                return;
+            }
+
+            // Queue the BUILD animation before submitting the command — the settler
+            // should remain visible on screen until the animation finishes.
+            let unit_type = lookup_unit_type_name(&self.engine, unit_id);
+            self.animations
+                .queue_named_anim(unit_id, &unit_type, "BUILD", 0.4);
+            self.pending_found_city = Some(unit_id);
+            self.input.selected_unit = None;
+            self.input.goto_mode = false;
+            return;
+        }
+
+        let result = self.submit(
+            self.viewing_player,
+            Command::PerformAction { unit_id, action_id },
+        );
+        if result.errors.is_empty() {
+            self.animations.queue_action_pause(unit_id, 0.3);
+            self.pending_auto_cycle = true;
+        }
+    }
+
+    /// The letter of a key that can be an action's hotkey. F and G have fixed meanings.
+    fn keycode_to_letter(key: KeyCode) -> Option<char> {
+        match key {
+            KeyCode::KeyA => Some('a'),
+            KeyCode::KeyB => Some('b'),
+            KeyCode::KeyC => Some('c'),
+            KeyCode::KeyD => Some('d'),
+            KeyCode::KeyE => Some('e'),
+            KeyCode::KeyH => Some('h'),
+            KeyCode::KeyI => Some('i'),
+            KeyCode::KeyJ => Some('j'),
+            KeyCode::KeyK => Some('k'),
+            KeyCode::KeyL => Some('l'),
+            KeyCode::KeyM => Some('m'),
+            KeyCode::KeyN => Some('n'),
+            KeyCode::KeyO => Some('o'),
+            KeyCode::KeyP => Some('p'),
+            KeyCode::KeyQ => Some('q'),
+            KeyCode::KeyR => Some('r'),
+            KeyCode::KeyS => Some('s'),
+            KeyCode::KeyT => Some('t'),
+            KeyCode::KeyU => Some('u'),
+            KeyCode::KeyV => Some('v'),
+            KeyCode::KeyY => Some('y'),
+            KeyCode::KeyZ => Some('z'),
+            _ => None,
+        }
+    }
+
+    fn handle_action_hotkey(&mut self, key: KeyCode) {
+        let (Some(letter), Some(selected)) =
+            (Self::keycode_to_letter(key), self.commandable_unit())
+        else {
+            return;
+        };
+
+        // Find an action for this unit with a matching hotkey
+        let available = self.available_commands();
+        let matching_action = available.iter().find_map(|cmd| match cmd {
+            AvailableCommand::UnitAction {
+                unit_id,
+                action_id,
+                hotkey: Some(hotkey),
+                ..
+            } if *unit_id == selected && hotkey.to_lowercase() == letter.to_string() => {
+                Some(action_id.clone())
+            }
+            _ => None,
+        });
+        if let Some(action_id) = matching_action {
+            self.perform_action(action_id);
+        }
+    }
+
+    /// Enter key handler: cycles through unhandled units, then ends the turn.
+    fn handle_enter(&mut self) {
+        if self.accepts_commands() && !self.select_next_unit() {
+            self.end_turn();
+        }
+    }
+
+    fn end_turn(&mut self) {
+        self.input.selected_unit = None;
+        self.input.goto_mode = false;
+        let result = self.submit(self.viewing_player, Command::EndTurn);
+        if !result.errors.is_empty() {
+            return;
+        }
+
+        // Process AI turns until it's the human's turn again (or game over)
+        self.process_ai_turns();
+
+        // Reset cycle index for new turn and select first unit
+        self.input.unit_cycle_index = 0;
+        self.select_next_unit();
+
+        // Check if tech popup needed at turn start:
+        // player has science income but no research selected
+        let view = self.view();
+        if view.science_per_turn > 0 && view.researching.is_none() {
+            self.open_tech_popup();
+        }
+    }
+
+    /// Run all AI player turns until it's the human player's turn again.
+    fn process_ai_turns(&mut self) {
+        // The limit prevents an infinite loop
+        for _ in 0..5000 {
+            if self.engine.current_player() == self.viewing_player || self.game_over {
+                break;
+            }
+            if let Some((mut events, _)) = self.run_ai_command() {
+                // Only animate what the human player can see
+                events.retain(|event| match event {
+                    Event::UnitMoved { from, to, .. } => {
+                        self.sees_tile(*from) || self.sees_tile(*to)
+                    }
+                    Event::CombatStarted { tile, .. } => self.sees_tile(*tile),
+                    Event::UnitDestroyed { at, .. } => self.sees_tile(*at),
+                    _ => false,
+                });
+                self.animate_ai_events(&events);
+            }
+        }
+    }
+
+    /// Spectator mode: run one AI command, and switch to the view of the next player at
+    /// the end of a turn.
+    fn step_ai(&mut self) {
+        if self.game_over || self.paused {
+            return;
+        }
+        if let Some((events, ended_turn)) = self.run_ai_command() {
+            self.animate_ai_events(&events);
+            if ended_turn {
+                self.viewing_player = self.engine.current_player();
+                self.invalidate_cached_state();
+            }
+        }
+    }
+
+    /// Submit the next command of the current player's agent. Returns its events and
+    /// whether it ended the turn, or None if the game is over or the player is dead.
+    fn run_ai_command(&mut self) -> Option<(Vec<Event>, bool)> {
+        if self.engine.is_game_over().is_some() {
+            self.game_over = true;
+            return None;
+        }
+
+        let current = self.engine.current_player();
+        if !self.engine.is_player_alive(current) {
+            self.submit(current, Command::EndTurn);
+            return None;
+        }
+
+        let view = self.engine.player_view(current);
+        let available = self.engine.available_commands(current);
+        let cmd = self.agents[current.0 as usize].decide(&view, &available);
+        let ends_turn = matches!(cmd, Command::EndTurn);
+        let result = self.submit(current, cmd);
+
+        self.game_over = self.engine.is_game_over().is_some();
+        Some((result.events, ends_turn))
+    }
+
+    fn animate_ai_events(&mut self, events: &[Event]) {
+        for event in events {
+            match event {
+                Event::UnitMoved {
+                    unit_id, from, to, ..
+                } => {
+                    let ut = lookup_unit_type_name(&self.engine, *unit_id);
+                    self.animations.start_move(*unit_id, *from, *to, &ut);
+                }
+                Event::CombatStarted { tile, .. } => {
+                    self.animations.start_combat_flash(*tile);
+                }
+                Event::UnitDestroyed { at, .. } => {
+                    self.animations.start_combat_flash(*at);
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// Process an event returned from a UI layer.
+    fn process_layer_event(&mut self, event: LayerEvent) {
+        match event {
+            LayerEvent::Consumed => {}
+            LayerEvent::Close => {
+                self.ui_layers.pop();
+            }
+            LayerEvent::ProductionSelected { city_id, item } => {
+                self.submit(
+                    self.viewing_player,
+                    Command::SetProduction { city_id, item },
+                );
+                self.ui_layers.pop();
+
+                // Refresh city view data if we're in city view for this city
+                if matches!(self.active_screen, UIScreen::CityView { city_id: shown } if shown == city_id)
+                {
+                    self.load_city_view(city_id);
+                }
+            }
+            LayerEvent::DebugCommand { command } => self.process_debug_command(&command),
+        }
+    }
+
+    fn process_debug_command(&mut self, command: &str) {
+        let response = match command {
+            "reveal" => {
+                self.debug_reveal = !self.debug_reveal;
+                self.invalidate_cached_state();
+                if self.debug_reveal {
+                    "Map revealed.".to_string()
+                } else {
+                    "Fog of war restored.".to_string()
+                }
+            }
+            "help" => "Commands: reveal, help".to_string(),
+            _ => format!("Unknown command: {command}"),
+        };
+        if let Some(UILayer::DebugTerminal { output_lines, .. }) = self.ui_layers.last_mut() {
+            output_lines.push(response);
+        }
+    }
+
+    /// Select the next unhandled unit belonging to the human player, cycling
+    /// through them by `unit_cycle_index`. Returns true if a unit was selected.
+    fn select_next_unit(&mut self) -> bool {
+        let view = self.view();
+        let mut eligible: Vec<_> = view
+            .known_units
+            .iter()
+            .filter(|u| {
+                u.owner == self.viewing_player
+                    && u.movement > 0
+                    && !u.fortified
+                    && !u.skipped
+                    && u.current_action.is_none()
+                    && u.destination.is_none()
+            })
+            .map(|u| (u.id, u.position))
+            .collect();
+        // Stable ordering by unit ID
+        eligible.sort_by_key(|(id, _)| (id.index, id.generation));
+
+        self.input.goto_mode = false;
+
+        if eligible.is_empty() {
+            self.input.selected_unit = None;
+            return false;
+        }
+
+        let idx = self.input.unit_cycle_index % eligible.len();
+        let (uid, pos) = eligible[idx];
+        self.input.selected_unit = Some(uid);
+        self.camera.center_on(pos);
+        self.input.unit_cycle_index = idx + 1;
+        true
+    }
+
+    /// Advance the clocks, the camera, the AI players in spectator mode and the
+    /// animations by one frame. Returns the unit whose BUILD animation has finished, which
+    /// founds its city after this frame is drawn.
+    pub fn update(&mut self) -> Option<UnitId> {
+        let now = Instant::now();
+        let dt = now.duration_since(self.last_frame).as_secs_f32();
+        self.last_frame = now;
+
+        self.frame_count += 1;
+        self.fps_timer += dt;
+        if self.fps_timer >= 1.0 {
+            self.current_fps = self.frame_count as f32 / self.fps_timer;
+            self.frame_count = 0;
+            self.fps_timer = 0.0;
+        }
+
+        // Camera pan from held keys (only in overworld)
+        if matches!(self.active_screen, UIScreen::Overworld) {
+            let pan_speed = 15.0;
+            let held = |arrow, letter| {
+                self.input.keys_held.contains(&arrow) || self.input.keys_held.contains(&letter)
+            };
+            let mut dx = 0.0f32;
+            let mut dy = 0.0f32;
+            if held(KeyCode::ArrowLeft, KeyCode::KeyA) {
+                dx -= pan_speed * dt;
+            }
+            if held(KeyCode::ArrowRight, KeyCode::KeyD) {
+                dx += pan_speed * dt;
+            }
+            if held(KeyCode::ArrowUp, KeyCode::KeyW) {
+                dy -= pan_speed * dt;
+            }
+            if held(KeyCode::ArrowDown, KeyCode::KeyS) {
+                dy += pan_speed * dt;
+            }
+            if dx != 0.0 || dy != 0.0 {
+                self.camera
+                    .pan(-dx * self.camera.zoom, -dy * self.camera.zoom);
+            }
+        }
+
+        // AI step timer
+        if self.auto_play {
+            self.ai_timer += dt;
+            if self.ai_timer >= AI_STEP_INTERVAL {
+                self.ai_timer -= AI_STEP_INTERVAL;
+                self.step_ai();
+            }
+        }
+
+        self.animations.update(dt);
+        if self.animations.is_busy() {
+            return None;
+        }
+
+        // Auto-cycle when queued animations finish
+        if self.pending_auto_cycle {
+            self.pending_auto_cycle = false;
+            self.select_next_unit();
+        }
+        self.pending_found_city.take()
+    }
+
+    /// Submit the build_city command deferred until the BUILD animation finished, and open
+    /// the city view.
+    pub fn found_city(&mut self, unit_id: UnitId) {
+        let result = self.submit(
+            self.viewing_player,
+            Command::PerformAction {
+                unit_id,
+                action_id: "build_city".to_string(),
+            },
+        );
+        let founded = result.events.iter().find_map(|e| match e {
+            Event::CityFounded { city_id, .. } => Some(*city_id),
+            _ => None,
+        });
+        if let Some(city_id) = founded {
+            self.open_city_view(city_id);
+        }
+    }
+}
+
+/// Check if two tiles are adjacent (including diagonal), handling wrapping.
+fn is_adjacent(
+    a: TileCoord,
+    b: TileCoord,
+    map_width: u32,
+    wrap_x: bool,
+    map_height: u32,
+    wrap_y: bool,
+) -> bool {
+    let dy = (a.y as i32 - b.y as i32).abs();
+    let dy = if wrap_y {
+        dy.min((map_height as i32) - dy)
+    } else {
+        dy
+    };
+    if dy > 1 {
+        return false;
+    }
+    let dx = (a.x as i32 - b.x as i32).abs();
+    let dx = if wrap_x {
+        dx.min((map_width as i32) - dx)
+    } else {
+        dx
+    };
+    dx <= 1 && (dx + dy) > 0
+}
