@@ -4,7 +4,7 @@ use crate::city::ProductionItem;
 use crate::id::CityId;
 use crate::protocol::{CommandResult, Event, GameError, ProductionOption};
 use crate::scripting::api_city::city_id_to_lua;
-use crate::tile::{Terrain, TileStore};
+use crate::tile::TileStore;
 use crate::types::{PlayerId, TileCoord, UnitTypeId};
 
 use super::{blocked_reason, Engine};
@@ -47,15 +47,20 @@ impl Engine {
     }
 
     /// Calculates the yield (food, shields, commerce) for a tile by firing the Lua hook.
+    /// The hook is told when a city stands on the tile.
     pub fn calculate_tile_yield(&self, x: u32, y: u32) -> (i32, i32, i32) {
-        let (terrain, vegetation, road_level, improvement) = {
+        let (terrain, vegetation, road_level, improvement, city) = {
             let world = self.world.borrow();
             let tile_idx = world.tiles.idx(x, y);
+            let here = TileCoord { x, y };
+            let mut cities = world.cities.iter_alive();
+            let city = cities.find(|&(_, idx)| world.cities.position[idx] == here);
             (
                 world.tiles.terrain[tile_idx],
                 world.tiles.vegetation[tile_idx],
                 world.tiles.road_level[tile_idx],
                 world.tiles.improvement[tile_idx],
+                city.map(|(city_id, _)| city_id),
             )
         };
 
@@ -67,6 +72,8 @@ impl Engine {
             ctx.set("vegetation", super::vegetation_to_str(vegetation))?;
             ctx.set("road_level", road_level)?;
             ctx.set("improvement", improvement.map(|id| id.0))?;
+            // The city that stands on the tile, for what the rules give a city's center
+            ctx.set("city_id", city.map(city_id_to_lua))?;
             ctx.set("food", 0)?;
             ctx.set("shields", 0)?;
             ctx.set("commerce", 0)?;
@@ -86,7 +93,6 @@ impl Engine {
 
     /// Reassigns tiles for a city based on its population.
     /// City of population N works the city center + N best tiles.
-    /// The city center always produces at minimum {2, 1, 0} or the terrain yield, whichever is better.
     pub fn reassign_city_tiles(&self, city_id: CityId) {
         let (city_pos, city_pop) = {
             let world = self.world.borrow();
@@ -164,10 +170,6 @@ impl Engine {
         // Calculate total yields from worked tiles
         let (center_food, center_shields, center_commerce) =
             self.calculate_tile_yield(city_pos.x, city_pos.y);
-        // City center minimum: {2, 1, 1} or terrain yield, whichever is better
-        let center_food = center_food.max(2);
-        let center_shields = center_shields.max(1);
-        let center_commerce = center_commerce.max(1);
 
         let mut total_food = center_food;
         let mut total_shields = center_shields;
@@ -225,37 +227,28 @@ impl Engine {
 
     /// Builds the fields common to every `can_produce` context.
     fn production_context(&self, city_id: CityId, cost: i32) -> mlua::Result<Table> {
-        let (name, pos, population, owner, is_coastal) = {
+        let (name, pos, population, owner) = {
             let world = self.world.borrow();
             let idx = world
                 .cities
                 .get(city_id)
                 .ok_or_else(|| mlua::Error::external("invalid city"))?;
-            let pos = world.cities.position[idx];
-            let is_coastal = world.tiles.iter_neighbors(pos.x, pos.y).any(|n| {
-                matches!(
-                    world.tiles.terrain[world.tiles.idx(n.x, n.y)],
-                    Terrain::Coast | Terrain::Ocean
-                )
-            });
             (
                 world.cities.name[idx].clone(),
-                pos,
+                world.cities.position[idx],
                 world.cities.population[idx],
                 world.cities.owner[idx],
-                is_coastal,
             )
         };
 
         // Room for these fields and the one that names the item
-        let ctx = self.scripts.lua.create_table_with_capacity(0, 11)?;
+        let ctx = self.scripts.lua.create_table_with_capacity(0, 10)?;
         ctx.set("city_id", city_id_to_lua(city_id))?;
         ctx.set("city_name", name)?;
         ctx.set("x", pos.x)?;
         ctx.set("y", pos.y)?;
         ctx.set("population", population)?;
         ctx.set("player_id", owner.0)?;
-        ctx.set("is_coastal", is_coastal)?;
         ctx.set("cost", cost)?;
         ctx.set("blocked", false)?;
         ctx.set("reason", "")?;
@@ -739,35 +732,26 @@ impl Engine {
     }
 
     /// Returns per-tile yields for a city's worked tiles.
-    /// Returns (coord, food, shields, commerce) for each worked tile,
-    /// with city center minimum applied.
+    /// Returns (coord, food, shields, commerce) for each worked tile.
     /// Returns None if the city doesn't exist or isn't owned by the player.
     pub fn query_city_tile_yields(
         &self,
         player: PlayerId,
         city_id: CityId,
     ) -> Option<Vec<(TileCoord, i32, i32, i32)>> {
-        let (city_pos, worked_tiles) = {
+        let worked_tiles = {
             let world = self.world.borrow();
             let idx = world.cities.get(city_id)?;
             if world.cities.owner[idx] != player {
                 return None;
             }
-            (
-                world.cities.position[idx],
-                world.cities.worked_tiles[idx].clone(),
-            )
+            world.cities.worked_tiles[idx].clone()
         };
 
         let mut result = Vec::with_capacity(worked_tiles.len());
         for tile_pos in &worked_tiles {
             let (food, shields, commerce) = self.calculate_tile_yield(tile_pos.x, tile_pos.y);
-            if *tile_pos == city_pos {
-                // City center minimum: {2, 1, 1}
-                result.push((*tile_pos, food.max(2), shields.max(1), commerce.max(1)));
-            } else {
-                result.push((*tile_pos, food, shields, commerce));
-            }
+            result.push((*tile_pos, food, shields, commerce));
         }
         Some(result)
     }

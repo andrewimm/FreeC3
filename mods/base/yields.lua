@@ -20,6 +20,10 @@ VEGETATION_YIELDS = {
 
 local NO_YIELDS = {food = 0, shields = 0, commerce = 0}
 
+-- The tile a city stands on is worked without a citizen, and gives the city at
+-- least this much whatever the land is
+CITY_CENTER_MINIMUM = {food = 2, shields = 1, commerce = 1}
+
 -- on_calculate_tile_yield: returns {food, shields, commerce} for a tile
 register_hook("on_calculate_tile_yield", function(ctx)
     -- Vegetation overrides base terrain yields
@@ -38,6 +42,12 @@ register_hook("on_calculate_tile_yield", function(ctx)
         ctx.shields = ctx.shields + 1
     elseif ctx.improvement == 2 then   -- Irrigation
         ctx.food = ctx.food + 1
+    end
+
+    if ctx.city_id then
+        ctx.food = math.max(ctx.food, CITY_CENTER_MINIMUM.food)
+        ctx.shields = math.max(ctx.shields, CITY_CENTER_MINIMUM.shields)
+        ctx.commerce = math.max(ctx.commerce, CITY_CENTER_MINIMUM.commerce)
     end
 
     return ctx

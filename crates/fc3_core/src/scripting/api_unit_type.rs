@@ -408,7 +408,7 @@ mod tests {
                     name = "galley",
                     category = "naval",
                     can_produce = function(ctx)
-                        if not ctx.is_coastal then
+                        if not ctx.by_the_sea then
                             ctx.blocked = true
                             ctx.reason = "requires a coastal city"
                         end
@@ -452,7 +452,7 @@ mod tests {
             .lua
             .load(
                 r#"
-                local ctx = { is_coastal = false, blocked = false, reason = "" }
+                local ctx = { by_the_sea = false, blocked = false, reason = "" }
                 local result = __unit_type_handlers["test_unit"].can_produce(ctx)
                 return result.blocked
                 "#,

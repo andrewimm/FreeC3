@@ -1696,6 +1696,71 @@ fn test_growth_threshold_in_view_comes_from_the_rules() {
     assert_eq!(threshold(&engine), Some(24));
 }
 
+#[test]
+fn test_city_center_yield_is_what_the_rules_make_of_it() {
+    let mut engine = wrapping_grassland_engine();
+    // Desert gives a shield and nothing else
+    let desert = crate::tile::Terrain::Desert;
+    engine.world.borrow_mut().tiles.terrain.fill(desert);
+    let center = TileCoord { x: 5, y: 5 };
+    let city_id = found_city(&mut engine, PlayerId(0), center, "");
+    let center_yield = |engine: &Engine| {
+        let yields = engine.query_city_tile_yields(PlayerId(0), city_id).unwrap();
+        let tile = yields.into_iter().find(|tile| tile.0 == center).unwrap();
+        (tile.1, tile.2, tile.3)
+    };
+    let commerce = |engine: &Engine| {
+        let view = engine.player_view(PlayerId(0));
+        let city = view.own_cities.iter().find(|city| city.id == city_id);
+        city.and_then(|city| city.commerce_per_turn)
+    };
+    // The base rule: a city gets at least 2 food, 1 shield and 1 commerce from the
+    // tile it stands on
+    assert_eq!(center_yield(&engine), (2, 1, 1));
+    assert_eq!(commerce(&engine), Some(1));
+
+    // A later rule takes the commerce away again: the engine adds no minimum of its own
+    engine
+        .scripts
+        .lua
+        .load(
+            r#"register_hook("on_calculate_tile_yield", function(ctx)
+                if ctx.city_id then ctx.commerce = 0 end
+                return ctx
+            end, 900)"#,
+        )
+        .exec()
+        .unwrap();
+    engine.reassign_city_tiles(city_id);
+    assert_eq!(center_yield(&engine), (2, 1, 0));
+    assert_eq!(commerce(&engine), Some(0));
+}
+
+#[test]
+fn test_coastal_is_what_the_rules_call_coastal() {
+    let mut engine = Engine::new_game(&test_config()).unwrap();
+    let grassland = crate::tile::Terrain::Grassland;
+    engine.world.borrow_mut().tiles.terrain.fill(grassland);
+    let city_id = found_city(&mut engine, PlayerId(0), TileCoord { x: 5, y: 5 }, "Rome");
+    let galley = {
+        let world = engine.world.borrow();
+        world.unit_types.get_by_name("galley").unwrap().id
+    };
+    let build_galley = |engine: &mut Engine| {
+        let item = crate::city::ProductionItem::Unit {
+            unit_type_id: galley,
+        };
+        let command = Command::SetProduction { city_id, item };
+        engine.submit_command(PlayerId(0), command).is_ok()
+    };
+    assert!(!build_galley(&mut engine));
+
+    // The engine does not decide what the coast is: a mod may call any city coastal
+    let rule = "function is_coastal(x, y) return true end";
+    engine.scripts.lua.load(rule).exec().unwrap();
+    assert!(build_galley(&mut engine));
+}
+
 /// Has player 0 conquer a city of player 1 that has 3 citizens and stores of
 /// food and shields. Returns the city and the events of the attack.
 fn conquer_city(engine: &mut Engine) -> (crate::id::CityId, Vec<Event>) {

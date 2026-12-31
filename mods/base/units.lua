@@ -63,7 +63,7 @@ UnitType.define({
     category = "naval",
     art_ini = "Art/Units/Galley/Galley.INI",
     can_produce = function(ctx)
-        if not ctx.is_coastal then
+        if not is_coastal(ctx.x, ctx.y) then
             ctx.blocked = true
             ctx.reason = "requires a coastal city"
         end
