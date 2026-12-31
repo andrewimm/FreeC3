@@ -443,3 +443,30 @@ fn test_no_path_clears_destination() {
         "destination should be cleared when no path exists"
     );
 }
+
+#[test]
+fn test_move_to_own_tile_is_rejected_and_sets_no_destination() {
+    let mut engine = Engine::new_game(&test_config()).unwrap();
+    let here = TileCoord { x: 5, y: 5 };
+    let uid = spawn_warrior(&engine, PlayerId(0), here);
+
+    for movement in [3, 0] {
+        {
+            let mut world = engine.world.borrow_mut();
+            let idx = world.units.get(uid).unwrap();
+            world.units.movement[idx] = movement;
+        }
+        let result = engine.submit_command(
+            PlayerId(0),
+            Command::MoveUnit {
+                unit_id: uid,
+                destination: here,
+            },
+        );
+        assert_eq!(result.errors, [GameError::InvalidTarget]);
+
+        let world = engine.world.borrow();
+        let idx = world.units.get(uid).unwrap();
+        assert_eq!(world.units.destination[idx], None);
+    }
+}

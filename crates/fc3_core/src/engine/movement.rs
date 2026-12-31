@@ -131,6 +131,10 @@ impl Engine {
             if !world.tiles.in_bounds(destination.x, destination.y) {
                 return CommandResult::err(GameError::InvalidTarget);
             }
+            // An order to stay put is no order: it must not leave a destination behind
+            if world.units.position[idx] == destination {
+                return CommandResult::err(GameError::InvalidTarget);
+            }
             world.units.destination[idx] = Some(destination);
             (
                 world.units.position[idx],
@@ -160,10 +164,6 @@ impl Engine {
                 });
             }
         };
-        if path.tiles.len() == 1 {
-            // Already there
-            return CommandResult::err(GameError::NotEnoughMovement);
-        }
 
         let mut events = Vec::new();
         if self.walk_path(&zoc, unit_type_id, &path.tiles, &mut events) {
