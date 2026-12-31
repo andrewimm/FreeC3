@@ -1,3 +1,14 @@
+/// Vertex buffer layout for a buffer holding one `T` per instance.
+fn instance_layout<T>(
+    attributes: &'static [wgpu::VertexAttribute],
+) -> wgpu::VertexBufferLayout<'static> {
+    wgpu::VertexBufferLayout {
+        array_stride: std::mem::size_of::<T>() as wgpu::BufferAddress,
+        step_mode: wgpu::VertexStepMode::Instance,
+        attributes,
+    }
+}
+
 /// GPU instance data for junction sprites (base terrain + fog of war). Must match
 /// terrain.wgsl JunctionInstance.
 ///
@@ -23,11 +34,7 @@ impl JunctionInstance {
     ];
 
     pub fn desc() -> wgpu::VertexBufferLayout<'static> {
-        wgpu::VertexBufferLayout {
-            array_stride: std::mem::size_of::<JunctionInstance>() as wgpu::BufferAddress,
-            step_mode: wgpu::VertexStepMode::Instance,
-            attributes: &Self::ATTRIBS,
-        }
+        instance_layout::<Self>(&Self::ATTRIBS)
     }
 }
 
@@ -52,11 +59,7 @@ impl TileInstance {
     ];
 
     pub fn desc() -> wgpu::VertexBufferLayout<'static> {
-        wgpu::VertexBufferLayout {
-            array_stride: std::mem::size_of::<TileInstance>() as wgpu::BufferAddress,
-            step_mode: wgpu::VertexStepMode::Instance,
-            attributes: &Self::ATTRIBS,
-        }
+        instance_layout::<Self>(&Self::ATTRIBS)
     }
 }
 
@@ -80,11 +83,7 @@ impl SpriteInstance {
     ];
 
     pub fn desc() -> wgpu::VertexBufferLayout<'static> {
-        wgpu::VertexBufferLayout {
-            array_stride: std::mem::size_of::<SpriteInstance>() as wgpu::BufferAddress,
-            step_mode: wgpu::VertexStepMode::Instance,
-            attributes: &Self::ATTRIBS,
-        }
+        instance_layout::<Self>(&Self::ATTRIBS)
     }
 }
 
@@ -115,11 +114,7 @@ impl UnitInstance {
     ];
 
     pub fn desc() -> wgpu::VertexBufferLayout<'static> {
-        wgpu::VertexBufferLayout {
-            array_stride: std::mem::size_of::<UnitInstance>() as wgpu::BufferAddress,
-            step_mode: wgpu::VertexStepMode::Instance,
-            attributes: &Self::ATTRIBS,
-        }
+        instance_layout::<Self>(&Self::ATTRIBS)
     }
 }
 
@@ -142,11 +137,7 @@ impl CityInstance {
     ];
 
     pub fn desc() -> wgpu::VertexBufferLayout<'static> {
-        wgpu::VertexBufferLayout {
-            array_stride: std::mem::size_of::<CityInstance>() as wgpu::BufferAddress,
-            step_mode: wgpu::VertexStepMode::Instance,
-            attributes: &Self::ATTRIBS,
-        }
+        instance_layout::<Self>(&Self::ATTRIBS)
     }
 }
 
@@ -168,11 +159,7 @@ impl PathLineInstance {
     ];
 
     pub fn desc() -> wgpu::VertexBufferLayout<'static> {
-        wgpu::VertexBufferLayout {
-            array_stride: std::mem::size_of::<PathLineInstance>() as wgpu::BufferAddress,
-            step_mode: wgpu::VertexStepMode::Instance,
-            attributes: &Self::ATTRIBS,
-        }
+        instance_layout::<Self>(&Self::ATTRIBS)
     }
 }
 
@@ -193,11 +180,7 @@ impl SelectionCircleInstance {
     ];
 
     pub fn desc() -> wgpu::VertexBufferLayout<'static> {
-        wgpu::VertexBufferLayout {
-            array_stride: std::mem::size_of::<SelectionCircleInstance>() as wgpu::BufferAddress,
-            step_mode: wgpu::VertexStepMode::Instance,
-            attributes: &Self::ATTRIBS,
-        }
+        instance_layout::<Self>(&Self::ATTRIBS)
     }
 }
 
@@ -218,11 +201,7 @@ impl UIRectInstance {
     ];
 
     pub fn desc() -> wgpu::VertexBufferLayout<'static> {
-        wgpu::VertexBufferLayout {
-            array_stride: std::mem::size_of::<UIRectInstance>() as wgpu::BufferAddress,
-            step_mode: wgpu::VertexStepMode::Instance,
-            attributes: &Self::ATTRIBS,
-        }
+        instance_layout::<Self>(&Self::ATTRIBS)
     }
 }
 
@@ -243,10 +222,6 @@ impl UITexturedRectInstance {
     ];
 
     pub fn desc() -> wgpu::VertexBufferLayout<'static> {
-        wgpu::VertexBufferLayout {
-            array_stride: std::mem::size_of::<UITexturedRectInstance>() as wgpu::BufferAddress,
-            step_mode: wgpu::VertexStepMode::Instance,
-            attributes: &Self::ATTRIBS,
-        }
+        instance_layout::<Self>(&Self::ATTRIBS)
     }
 }
