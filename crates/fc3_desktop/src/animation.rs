@@ -115,20 +115,9 @@ impl AnimationState {
         }
     }
 
-    /// Start a movement animation for a unit directly (used for AI animations).
+    /// Start a movement animation for a unit, facing it in the direction of the move.
     /// Duration is looked up from run_durations for the unit type, falling back to default.
     pub fn start_move(&mut self, unit_id: UnitId, from: TileCoord, to: TileCoord, unit_type: &str) {
-        self.start_move_internal(unit_id, from, to, unit_type);
-    }
-
-    /// Internal: actually insert a move animation and set direction override.
-    fn start_move_internal(
-        &mut self,
-        unit_id: UnitId,
-        from: TileCoord,
-        to: TileCoord,
-        unit_type: &str,
-    ) {
         let duration = self
             .run_durations
             .get(unit_type)
@@ -219,10 +208,13 @@ impl AnimationState {
 
     /// Returns true if any blocking animation is active or queued.
     pub fn is_busy(&self) -> bool {
-        !self.event_queue.is_empty()
-            || !self.move_anims.is_empty()
-            || !self.action_anims.is_empty()
-            || !self.named_anims.is_empty()
+        !self.event_queue.is_empty() || self.is_blocked()
+    }
+
+    /// Whether an animation is playing that queued events have to wait for. Combat
+    /// flashes do not block.
+    fn is_blocked(&self) -> bool {
+        !self.move_anims.is_empty() || !self.action_anims.is_empty() || !self.named_anims.is_empty()
     }
 
     /// Advance all animations by dt seconds. Returns true if any animation is active.
@@ -232,16 +224,19 @@ impl AnimationState {
         // Advance the global animation clock
         self.anim_time += dt;
 
-        // Update move animations
-        self.move_anims.retain(|_, anim| {
-            anim.elapsed += dt;
-            if anim.elapsed < anim.duration {
-                any_active = true;
-                true
-            } else {
-                false
-            }
-        });
+        // Advance a blocking animation; false once it has finished
+        let mut advance = |elapsed: &mut f32, duration: f32| {
+            *elapsed += dt;
+            let running = *elapsed < duration;
+            any_active |= running;
+            running
+        };
+        self.move_anims
+            .retain(|_, anim| advance(&mut anim.elapsed, anim.duration));
+        self.action_anims
+            .retain(|_, anim| advance(&mut anim.elapsed, anim.duration));
+        self.named_anims
+            .retain(|_, anim| advance(&mut anim.elapsed, anim.duration));
 
         // Update combat flashes
         self.combat_flashes.retain(|flash| {
@@ -256,57 +251,20 @@ impl AnimationState {
             flash.elapsed += dt;
         }
 
-        // Update action animations
-        self.action_anims.retain(|_, anim| {
-            anim.elapsed += dt;
-            if anim.elapsed < anim.duration {
-                any_active = true;
-                true
-            } else {
-                false
-            }
-        });
-
-        // Update named animations
-        self.named_anims.retain(|_, anim| {
-            anim.elapsed += dt;
-            if anim.elapsed < anim.duration {
-                any_active = true;
-                true
-            } else {
-                false
-            }
-        });
-
-        // Process the event queue: pop events while no blocking animation is active
-        loop {
-            if self.event_queue.is_empty() {
+        // Start queued events until one of them blocks the rest
+        while !self.is_blocked() {
+            let Some(event) = self.event_queue.pop_front() else {
                 break;
-            }
-            // A blocking animation is active — wait for it to finish
-            if !self.move_anims.is_empty()
-                || !self.action_anims.is_empty()
-                || !self.named_anims.is_empty()
-            {
-                break;
-            }
-            let event = self.event_queue.pop_front().unwrap();
+            };
+            any_active = true;
             match event {
                 AnimEvent::Move {
                     unit_id,
                     from,
                     to,
-                    ref unit_type,
-                } => {
-                    self.start_move_internal(unit_id, from, to, unit_type);
-                    any_active = true;
-                    break; // Move blocks further pops
-                }
-                AnimEvent::CombatFlash { tile } => {
-                    self.start_combat_flash(tile);
-                    any_active = true;
-                    // Non-blocking — continue popping
-                }
+                    unit_type,
+                } => self.start_move(unit_id, from, to, &unit_type),
+                AnimEvent::CombatFlash { tile } => self.start_combat_flash(tile),
                 AnimEvent::ActionPause { unit_id, duration } => {
                     self.action_anims.insert(
                         unit_id,
@@ -315,26 +273,22 @@ impl AnimationState {
                             duration,
                         },
                     );
-                    any_active = true;
-                    break; // Pause blocks further pops
                 }
                 AnimEvent::Named {
                     unit_id,
-                    ref unit_type,
-                    ref anim_name,
+                    unit_type,
+                    anim_name,
                 } => {
-                    let key = (unit_type.clone(), anim_name.clone());
+                    let key = (unit_type, anim_name);
                     let duration = self.anim_durations.get(&key).copied().unwrap_or(0.4);
                     self.named_anims.insert(
                         unit_id,
                         NamedAnim {
-                            anim_name: anim_name.clone(),
+                            anim_name: key.1,
                             elapsed: 0.0,
                             duration,
                         },
                     );
-                    any_active = true;
-                    break; // Named anim blocks further pops
                 }
             }
         }
@@ -395,23 +349,6 @@ impl AnimationState {
     /// Returns true if a unit is currently in a move animation.
     pub fn is_moving(&self, unit_id: UnitId) -> bool {
         self.move_anims.contains_key(&unit_id)
-    }
-
-    /// Returns true if a unit is currently playing a fortify transition animation.
-    #[allow(dead_code)]
-    pub fn is_fortifying(&self, unit_id: UnitId) -> bool {
-        self.named_anims
-            .get(&unit_id)
-            .is_some_and(|a| a.anim_name == "FORTIFY")
-    }
-
-    /// Returns the fortify animation progress (0.0 to 1.0), or None if not fortifying.
-    #[allow(dead_code)]
-    pub fn fortify_progress(&self, unit_id: UnitId) -> Option<f32> {
-        self.named_anims
-            .get(&unit_id)
-            .filter(|a| a.anim_name == "FORTIFY")
-            .map(|anim| (anim.elapsed / anim.duration).min(1.0))
     }
 
     /// Returns (anim_name, progress) for a unit's active named animation, or None.
