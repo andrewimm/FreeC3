@@ -1,5 +1,6 @@
 use noise::{NoiseFn, Perlin};
-use rand::Rng;
+use rand::{Rng, SeedableRng};
+use rand_chacha::ChaCha8Rng;
 
 use crate::pathfinding::chebyshev_heuristic as chebyshev_distance;
 use crate::tile::{Terrain, TileStore, Vegetation};
@@ -28,11 +29,15 @@ pub fn generate_map(
         num_players,
     );
 
-    // Create noise generators with different seeds derived from the main seed
-    let elevation_noise = Perlin::new((seed & 0xFFFFFFFF) as u32);
-    let continent_noise = Perlin::new(((seed >> 16) & 0xFFFFFFFF) as u32);
-    let moisture_noise = Perlin::new(((seed >> 32) & 0xFFFFFFFF) as u32);
-    let vegetation_noise = Perlin::new(((seed >> 48) as u32).wrapping_add(1));
+    // Each noise layer gets its own seed, drawn from a generator seeded with the
+    // map seed. Slicing the bits of the map seed instead would give every small
+    // seed the same continents and moisture.
+    let mut layer_seeds = ChaCha8Rng::seed_from_u64(seed);
+    let mut layer = || Perlin::new(layer_seeds.gen());
+    let elevation_noise = layer();
+    let continent_noise = layer();
+    let moisture_noise = layer();
+    let vegetation_noise = layer();
 
     let w = width as f64;
     let h = height as f64;
@@ -303,6 +308,9 @@ pub fn compute_starting_positions(
     num_players: u8,
     rng: &mut impl Rng,
 ) -> Vec<TileCoord> {
+    if num_players == 0 {
+        return Vec::new();
+    }
     let min_distance = (std::cmp::max(tiles.width, tiles.height) / num_players as u32).max(8);
     let mut positions = Vec::new();
 
@@ -461,6 +469,35 @@ mod tests {
             tiles1.terrain, tiles2.terrain,
             "different seeds should make different maps"
         );
+    }
+
+    #[test]
+    fn test_neighbouring_small_seeds_do_not_share_continents() {
+        let water = |seed| -> Vec<bool> {
+            let tiles = generate_map(60, 60, true, false, 2, seed);
+            let is_water = |t: &Terrain| matches!(t, Terrain::Ocean | Terrain::Coast);
+            tiles.terrain.iter().map(is_water).collect()
+        };
+        // Unrelated maps that are about half water differ on about half their tiles
+        let mut differing = 0;
+        let mut total = 0;
+        for seed in 0..20 {
+            let (a, b) = (water(seed), water(seed + 1));
+            differing += a.iter().zip(&b).filter(|(a, b)| a != b).count();
+            total += a.len();
+        }
+        assert!(
+            differing * 100 > total * 35,
+            "land and water differ on only {}% of tiles",
+            differing * 100 / total
+        );
+    }
+
+    #[test]
+    fn test_starting_positions_for_no_players_is_empty() {
+        let tiles = generate_map(20, 20, true, false, 2, 42);
+        let mut rng = ChaCha8Rng::seed_from_u64(42);
+        assert!(compute_starting_positions(&tiles, 0, &mut rng).is_empty());
     }
 
     // ── Terrain border tests ────────────────────────────────────────
