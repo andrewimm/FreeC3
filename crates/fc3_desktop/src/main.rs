@@ -89,6 +89,7 @@ struct RenderState {
     /// What the renderer's minimap tile buffer holds, if it is still the minimap: the
     /// state version, and the iso center and extent of its tiles.
     uploaded_minimap: Option<(u64, (f32, f32, f32, f32))>,
+    title: String,
 }
 
 /// Everything the instances of the map surface and the cities are built from.
@@ -186,6 +187,14 @@ impl RenderState {
         [x, y, MINIMAP_W, MINIMAP_H]
     }
 
+    /// Set the window title, if it is a new one.
+    fn set_title(&mut self, title: String) {
+        if self.title != title {
+            self.renderer.window.set_title(&title);
+            self.title = title;
+        }
+    }
+
     /// Draw a frame from the uploaded buffers and the prepared text.
     fn render(&mut self, minimap_rect: [f32; 4]) {
         let text_info = Some(self.text_state.render_info());
@@ -206,11 +215,6 @@ impl RenderState {
             }
         }
     }
-}
-
-/// A component-based dialog currently active on screen.
-enum ActiveDialog {
-    TechSelect { options: Vec<TechItem> },
 }
 
 struct GameState {
@@ -263,8 +267,8 @@ struct GameState {
     active_menu_index: Option<usize>,
     /// Component system state store (persists across frames).
     component_state: StateStore,
-    /// Active component-based dialog (if any).
-    active_dialog: Option<ActiveDialog>,
+    /// The research dialog, while it is open. The art in it is filled in when drawing.
+    tech_dialog: Option<TechDialogProps>,
     /// Consumed key for component dialog input (set during frame, cleared after build).
     dialog_key_pressed: Option<KeyCode>,
     /// Consumed scroll delta for component dialog input.
@@ -341,7 +345,7 @@ impl GameState {
             hovered_menu_index: None,
             active_menu_index: None,
             component_state: StateStore::new(),
-            active_dialog: None,
+            tech_dialog: None,
             dialog_key_pressed: None,
             dialog_scroll_delta: 0.0,
             dialog_mouse_clicked: false,
@@ -979,6 +983,7 @@ impl ApplicationHandler for DesktopApp {
             text_state,
             uploaded_map: None,
             uploaded_minimap: None,
+            title: String::new(),
         });
         self.game_state = Some(game);
     }
@@ -1087,7 +1092,7 @@ impl ApplicationHandler for DesktopApp {
                     winit::event::MouseScrollDelta::PixelDelta(pos) => pos.y as f32,
                 };
                 // Component dialog consumes scroll when active
-                if game.active_dialog.is_some() {
+                if game.tech_dialog.is_some() {
                     game.dialog_scroll_delta += scroll_delta;
                 } else if let Some(top) = game.ui_layers.last_mut() {
                     top.handle_scroll(scroll_delta);
@@ -1191,7 +1196,7 @@ impl GameState {
 
     fn handle_left_click(&mut self, screen: [f32; 2]) {
         // Component dialog consumes all clicks when active
-        if self.active_dialog.is_some() {
+        if self.tech_dialog.is_some() {
             self.dialog_mouse_clicked = true;
             return;
         }
@@ -1461,7 +1466,12 @@ impl GameState {
             })
             .collect();
 
-        self.active_dialog = Some(ActiveDialog::TechSelect { options: items });
+        self.tech_dialog = Some(TechDialogProps {
+            options: items,
+            nine_slice_id: None,
+            nine_slice_tile: None,
+            advisor_uv: None,
+        });
     }
 
     /// Order the selected unit to a tile: attack an enemy next to it, otherwise move.
@@ -1561,7 +1571,7 @@ impl GameState {
 
     fn handle_key(&mut self, key: KeyCode, [screen_w, screen_h]: [f32; 2]) {
         // Component dialog consumes all keys when active
-        if self.active_dialog.is_some() {
+        if self.tech_dialog.is_some() {
             self.dialog_key_pressed = Some(key);
             return;
         }
@@ -2078,6 +2088,8 @@ impl DesktopApp {
 
 fn render_overworld(game: &mut GameState, rs: &mut RenderState) {
     let view = game.view();
+    let vw = rs.renderer.config.width as f32;
+    let vh = rs.renderer.config.height as f32;
 
     let (path_lines, path_turns_info) = game.path_preview();
 
@@ -2165,8 +2177,6 @@ fn render_overworld(game: &mut GameState, rs: &mut RenderState) {
                     }
                     AvailableCommand::UnitAction {
                         unit_id,
-                        name,
-                        hotkey,
                         action_id,
                         icon_atlas_pos,
                         ..
@@ -2184,61 +2194,29 @@ fn render_overworld(game: &mut GameState, rs: &mut RenderState) {
                     _ => {}
                 }
             }
-            // Prepend fortify and skip buttons
-            if has_skip {
-                game.action_boxes.insert(
-                    0,
-                    (
-                        build_action_uibox(
-                            0.0,
-                            0.0,
-                            icon_uvs_from_pos(0, 0, ui_atlas_w, ui_atlas_h, ui_layer_h),
-                        ),
-                        "__skip".to_string(),
-                    ),
-                );
-            }
-            if has_fortify {
-                game.action_boxes.insert(
-                    0,
-                    (
-                        build_action_uibox(
-                            0.0,
-                            0.0,
-                            icon_uvs_from_pos(2, 0, ui_atlas_w, ui_atlas_h, ui_layer_h),
-                        ),
-                        "__fortify".to_string(),
-                    ),
-                );
-            }
-            if has_move {
-                game.action_boxes.insert(
-                    0,
-                    (
-                        build_action_uibox(
-                            0.0,
-                            0.0,
-                            icon_uvs_from_pos(4, 0, ui_atlas_w, ui_atlas_h, ui_layer_h),
-                        ),
-                        "__goto".to_string(),
-                    ),
-                );
+            // The buttons every unit type has come first
+            for (available, col, id) in [
+                (has_skip, 0, "__skip"),
+                (has_fortify, 2, "__fortify"),
+                (has_move, 4, "__goto"),
+            ] {
+                if available {
+                    let uvs = icon_uvs_from_pos(col, 0, ui_atlas_w, ui_atlas_h, ui_layer_h);
+                    let button = build_action_uibox(0.0, 0.0, uvs);
+                    game.action_boxes.insert(0, (button, id.to_string()));
+                }
             }
         }
     }
     // Position action boxes centered at the bottom of the screen
-    {
-        let vw = rs.renderer.config.width as f32;
-        let vh = rs.renderer.config.height as f32;
-        let btn_size = 32.0;
-        let gap = 4.0;
-        let total_w = game.action_boxes.len() as f32 * (btn_size + gap) - gap;
-        let start_x = (vw - total_w) / 2.0;
-        let btn_y = vh - btn_size - 34.0; // above the bottom HUD text
-        for (i, (b, _)) in game.action_boxes.iter_mut().enumerate() {
-            b.x = start_x + i as f32 * (btn_size + gap);
-            b.y = btn_y;
-        }
+    let btn_size = 32.0;
+    let gap = 4.0;
+    let total_w = game.action_boxes.len() as f32 * (btn_size + gap) - gap;
+    let start_x = (vw - total_w) / 2.0;
+    let btn_y = vh - btn_size - 34.0; // above the bottom HUD text
+    for (i, (b, _)) in game.action_boxes.iter_mut().enumerate() {
+        b.x = start_x + i as f32 * (btn_size + gap);
+        b.y = btn_y;
     }
 
     // Right box: top text (unit info) — 3 lines
@@ -2326,12 +2304,6 @@ fn render_overworld(game: &mut GameState, rs: &mut RenderState) {
 
     let (mut layer_rects, mut layer_texts) = build_layer_visuals(&game.ui_layers);
 
-    // Build component dialog (if active)
-    let width = rs.renderer.config.width;
-    let height = rs.renderer.config.height;
-    let vw = width as f32;
-    let vh = height as f32;
-
     // Build city banner data (screen positions + text lines)
     let mut city_banners: Vec<CityBannerInfo> = Vec::new();
     for c in view.own_cities.iter().chain(view.known_cities.iter()) {
@@ -2389,19 +2361,11 @@ fn render_overworld(game: &mut GameState, rs: &mut RenderState) {
 
     let mut dialog_nine_slices: Vec<UITexturedRectInstance> = Vec::new();
     let mut advisor_rects: Vec<UITexturedRectInstance> = Vec::new();
-    // Deferred action from component dialog (processed after view borrow is dropped)
-    let mut deferred_tech_select: Option<String> = None;
-    let mut deferred_dialog_close = false;
-    if game.active_dialog.is_some() {
-        let mouse_pos = game.input.mouse_screen_pos;
-        let mouse_clicked = game.dialog_mouse_clicked;
-        let key_pressed = game.dialog_key_pressed.take();
-        let scroll_delta = game.dialog_scroll_delta;
-        game.dialog_mouse_clicked = false;
-        game.dialog_scroll_delta = 0.0;
-
-        let nine_slice_id = rs.renderer.dialog_nine_slice_id;
-        let nine_slice_tile = nine_slice_id.and_then(|id| {
+    // Processed after this frame is drawn, which still shows the current state
+    let mut dialog_action = None;
+    if let Some(props) = &mut game.tech_dialog {
+        props.nine_slice_id = rs.renderer.dialog_nine_slice_id;
+        props.nine_slice_tile = props.nine_slice_id.and_then(|id| {
             rs.renderer
                 .nine_slice_registry
                 .get(id)
@@ -2409,7 +2373,7 @@ fn render_overworld(game: &mut GameState, rs: &mut RenderState) {
         });
 
         // Compute advisor UV rect if the atlas is loaded
-        let advisor_uv = rs.renderer.advisor_atlas.as_ref().map(|atlas| {
+        props.advisor_uv = rs.renderer.advisor_atlas.as_ref().map(|atlas| {
             advisor::advisor_uv_rect(
                 advisor::Age::Ancient,
                 advisor::Emotion::Happy,
@@ -2418,60 +2382,30 @@ fn render_overworld(game: &mut GameState, rs: &mut RenderState) {
             )
         });
 
-        let dialog_action = match &game.active_dialog {
-            Some(ActiveDialog::TechSelect { options }) => {
-                let props = TechDialogProps {
-                    options: options
-                        .iter()
-                        .map(|o| TechItem {
-                            id: o.id.clone(),
-                            name: o.name.clone(),
-                            cost: o.cost,
-                        })
-                        .collect(),
-                    nine_slice_id,
-                    nine_slice_tile,
-                    advisor_uv,
-                };
-                let mut ctx = BuildCtx::new(
-                    &mut game.component_state,
-                    mouse_pos,
-                    mouse_clicked,
-                    key_pressed,
-                    scroll_delta,
-                    vw,
-                    vh,
-                );
-                let (element, action) = ctx.component::<TechDialog>(&props);
-                let mut flat = FlattenedUI::new();
-                flatten(
-                    &element,
-                    0.0,
-                    0.0,
-                    [vw, vh],
-                    &rs.renderer.nine_slice_registry,
-                    &mut flat,
-                );
-                layer_rects.extend(flat.rects);
-                layer_texts.extend(flat.texts);
-                dialog_nine_slices = flat.textured_rects;
-                advisor_rects = flat.image_rects;
-                action
-            }
-            None => None,
-        };
-
-        // Defer dialog action processing (view borrow still active)
-        if let Some(action) = dialog_action {
-            match action {
-                TechDialogAction::SelectTech { tech_id } => {
-                    deferred_tech_select = Some(tech_id);
-                }
-                TechDialogAction::Close => {
-                    deferred_dialog_close = true;
-                }
-            }
-        }
+        let mut ctx = BuildCtx::new(
+            &mut game.component_state,
+            game.input.mouse_screen_pos,
+            std::mem::take(&mut game.dialog_mouse_clicked),
+            game.dialog_key_pressed.take(),
+            std::mem::take(&mut game.dialog_scroll_delta),
+            vw,
+            vh,
+        );
+        let (element, action) = ctx.component::<TechDialog>(props);
+        dialog_action = action;
+        let mut flat = FlattenedUI::new();
+        flatten(
+            &element,
+            0.0,
+            0.0,
+            [vw, vh],
+            &rs.renderer.nine_slice_registry,
+            &mut flat,
+        );
+        layer_rects.extend(flat.rects);
+        layer_texts.extend(flat.texts);
+        dialog_nine_slices = flat.textured_rects;
+        advisor_rects = flat.image_rects;
     }
 
     rs.renderer.update_camera(&camera_uniform);
@@ -2495,38 +2429,23 @@ fn render_overworld(game: &mut GameState, rs: &mut RenderState) {
     // Upload UI chrome (box left/right)
     rs.renderer.upload_ui_chrome(vw, vh);
 
-    // Upload action box textured rects
-    let textured_rect_instances: Vec<UITexturedRectInstance> = game
+    // Upload action box and menu button textured rects
+    let action_box_instances: Vec<UITexturedRectInstance> = game
         .action_boxes
         .iter()
         .enumerate()
         .map(|(i, (b, _))| {
-            let state = if game.active_box_index == Some(i) {
-                BoxState::Active
-            } else if game.hovered_box_index == Some(i) {
-                BoxState::Hovered
-            } else {
-                BoxState::Default
-            };
+            let state = box_state(i, game.active_box_index, game.hovered_box_index);
             b.to_instance(&state, vw, vh)
         })
         .collect();
-    rs.renderer
-        .upload_ui_textured_rects(&textured_rect_instances);
-
-    // Upload menu button textured rects
+    rs.renderer.upload_ui_textured_rects(&action_box_instances);
     let menu_instances: Vec<UITexturedRectInstance> = game
         .menu_boxes
         .iter()
         .enumerate()
         .map(|(i, b)| {
-            let state = if game.active_menu_index == Some(i) {
-                BoxState::Active
-            } else if game.hovered_menu_index == Some(i) {
-                BoxState::Hovered
-            } else {
-                BoxState::Default
-            };
+            let state = box_state(i, game.active_menu_index, game.hovered_menu_index);
             b.to_instance(&state, vw, vh)
         })
         .collect();
@@ -2599,12 +2518,11 @@ fn render_overworld(game: &mut GameState, rs: &mut RenderState) {
     rs.text_state.prepare(&rs.renderer, &labels);
     rs.render(minimap_rect);
 
-    // Process deferred component dialog actions (after view borrow is released)
-    if let Some(tech_id) = deferred_tech_select {
-        game.submit(game.viewing_player, Command::SetResearch { tech_id });
-        game.active_dialog = None;
-    } else if deferred_dialog_close {
-        game.active_dialog = None;
+    if let Some(action) = dialog_action {
+        game.tech_dialog = None;
+        if let TechDialogAction::SelectTech { tech_id } = action {
+            game.submit(game.viewing_player, Command::SetResearch { tech_id });
+        }
     }
 
     let status = if game_over {
@@ -2615,9 +2533,7 @@ fn render_overworld(game: &mut GameState, rs: &mut RenderState) {
     } else {
         format!("Turn {} — Player {}", turn, viewing_player.0)
     };
-    rs.renderer
-        .window
-        .set_title(&format!("FreeC3 — {} — {:.0} FPS", status, fps));
+    rs.set_title(format!("FreeC3 — {} — {:.0} FPS", status, fps));
 }
 
 fn render_overworld_and_menu(game: &mut GameState, rs: &mut RenderState, selected_index: usize) {
@@ -2702,7 +2618,7 @@ fn render_overworld_and_menu(game: &mut GameState, rs: &mut RenderState, selecte
     rs.text_state.prepare(&rs.renderer, &labels);
     rs.render(minimap_rect);
 
-    rs.renderer.window.set_title(&format!(
+    rs.set_title(format!(
         "FreeC3 — Menu — Turn {} — Player {} — {:.0} FPS",
         turn, viewing_player.0, fps
     ));
@@ -2766,7 +2682,7 @@ fn render_city_view(game: &mut GameState, rs: &mut RenderState) {
 
     let (layer_rects, layer_texts) = build_layer_visuals(&game.ui_layers);
 
-    // Extract camera params before borrowing render_state
+    // City view camera: centered on city, zoomed to show ~7 tiles
     let cam_map_height = game.camera.map_height;
     let cam_wrap_y = game.camera.wrap_y;
     let city_lx = city_pos.x as f32 + 0.5;
@@ -2774,12 +2690,8 @@ fn render_city_view(game: &mut GameState, rs: &mut RenderState) {
     let city_display_ly = camera::adjust_y_for_wrap(city_lx, city_ly, cam_map_height, cam_wrap_y);
     let (city_iso_x, city_iso_y) = logical_to_iso(city_lx, city_display_ly);
 
-    // City view camera: centered on city, zoomed to show ~7 tiles
-
-    let width = rs.renderer.config.width;
-    let height = rs.renderer.config.height;
-    let width_f = width as f32;
-    let height_f = height as f32;
+    let width_f = rs.renderer.config.width as f32;
+    let height_f = rs.renderer.config.height as f32;
     let half_h = height_f / 2.0;
 
     // This screen empties the map buffers, and draws its tiles with the minimap's
@@ -2917,10 +2829,20 @@ fn render_city_view(game: &mut GameState, rs: &mut RenderState) {
     // Render: city tiles in top half using minimap viewport, text everywhere
     rs.render([0.0, 0.0, width_f, half_h]);
 
-    rs.renderer.window.set_title(&format!(
+    rs.set_title(format!(
         "FreeC3 — City: {} — Turn {} — {:.0} FPS",
         cvd.city.name, turn, fps
     ));
+}
+
+fn box_state(index: usize, active: Option<usize>, hovered: Option<usize>) -> BoxState {
+    if active == Some(index) {
+        BoxState::Active
+    } else if hovered == Some(index) {
+        BoxState::Hovered
+    } else {
+        BoxState::Default
+    }
 }
 
 /// Close button "[X]" in the top-right corner of the menu and the city screen.
