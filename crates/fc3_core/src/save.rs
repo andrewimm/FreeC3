@@ -57,6 +57,10 @@ pub struct SavedGame {
     pub mods: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_turns: Option<u32>,
+    /// The id of the level of difficulty. Default: what the mods make of a game
+    /// that has none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub difficulty: Option<String>,
     #[serde(default = "one")]
     pub turn: u32,
     /// The player whose turn it is
@@ -187,6 +191,9 @@ pub struct SavedPlayer {
     pub name: Option<String>,
     #[serde(default = "yes", skip_serializing_if = "is_true")]
     pub alive: bool,
+    /// Whether a person plays this player. Default: the computer does.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub human: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub civilization: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

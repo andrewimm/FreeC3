@@ -64,6 +64,13 @@ struct Cli {
     #[arg(long)]
     replay: Option<String>,
 
+    /// The level of difficulty, by its id: chieftain, warlord, regent, monarch,
+    /// emperor, demigod, deity or sid in the base rules [default: regent, or for
+    /// a loaded game the level it was saved at]. Every player here is played by
+    /// the computer, and gets what the level gives the computer.
+    #[arg(long)]
+    difficulty: Option<String>,
+
     /// Play on from a saved game instead of starting a new one
     #[arg(long)]
     load: Option<String>,
@@ -90,6 +97,9 @@ fn make_config(cli: &Cli, seed: u64) -> GameConfig {
         mod_paths: vec!["base".to_string()],
         units_per_player: vec!["warrior".to_string(), "settler".to_string()],
         max_turns: Some(cli.max_turns.unwrap_or(DEFAULT_MAX_TURNS)),
+        difficulty: cli.difficulty.clone(),
+        // The computer plays everyone here
+        human_players: Vec::new(),
     }
 }
 
@@ -99,6 +109,9 @@ fn load_game(cli: &Cli, path: &str) -> Result<Engine, String> {
     let json = std::fs::read_to_string(path).map_err(|error| error.to_string())?;
     let mut saved = SavedGame::from_json(&json).map_err(|error| error.to_string())?;
     saved.max_turns = cli.max_turns.or(saved.max_turns);
+    if cli.difficulty.is_some() {
+        saved.difficulty = cli.difficulty.clone();
+    }
     if saved.max_turns.is_none() {
         return Err("the saved game has no last turn: give one with --max-turns".to_string());
     }
@@ -408,8 +421,15 @@ fn main() {
             eprintln!("Cannot load {path}: {error}");
             std::process::exit(1);
         }),
-        None => Engine::new_game(&config).unwrap(),
+        None => Engine::new_game(&config).unwrap_or_else(|error| {
+            eprintln!("Cannot start the game: {error}");
+            std::process::exit(1);
+        }),
     };
+    if cli.difficulty.is_some() {
+        let level = engine.difficulty_name().unwrap_or_default();
+        println!("Difficulty: {level}");
+    }
     let players = engine.world().borrow().players.len() as u8;
     let mut agents = make_agents(players, cli.seed);
     let (result, engine) = run_game(engine, &mut agents, cli.verbose, cli.quiet, cli.step);

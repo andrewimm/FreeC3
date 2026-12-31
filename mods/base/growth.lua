@@ -3,16 +3,16 @@
 -- Food consumption: 2 food per population per turn (Civ3 standard)
 FOOD_PER_POP = 2
 
--- Growth threshold: food_needed = 10 + 2 * population
--- TODO: Refine this formula later (actual Civ3 varies by difficulty level)
-function food_needed_for_growth(population)
-    return 10 + 2 * population
+-- Growth threshold: food_needed = 10 + 2 * population, as the city's owner pays
+-- it at the game's level of difficulty
+function food_needed_for_growth(population, player)
+    return difficulty_cost(player, 10 + 2 * population)
 end
 
 -- on_calculate_growth_threshold: what a city's owner is shown as the food it
 -- needs to grow
 register_hook("on_calculate_growth_threshold", function(ctx)
-    ctx.threshold = food_needed_for_growth(ctx.population)
+    ctx.threshold = food_needed_for_growth(ctx.population, City.get(ctx.city_id, "owner"))
     return ctx
 end)
 
@@ -22,7 +22,7 @@ register_hook("on_city_process_food", function(ctx)
     ctx.food_stockpile = ctx.food_stockpile + net_food
     ctx.net_food = net_food
 
-    local needed = food_needed_for_growth(ctx.population)
+    local needed = food_needed_for_growth(ctx.population, City.get(ctx.city_id, "owner"))
     if ctx.food_stockpile >= needed then
         -- Grow
         ctx.population = ctx.population + 1
@@ -44,7 +44,8 @@ end, 50)
 -- Granary effect: preserve 50% food on city growth
 register_hook("on_city_process_food", function(ctx)
     if ctx.grew and City.has_building(ctx.city_id, "granary") then
-        local needed = food_needed_for_growth(ctx.population - 1)
+        local owner = City.get(ctx.city_id, "owner")
+        local needed = food_needed_for_growth(ctx.population - 1, owner)
         ctx.food_stockpile = math.floor(needed / 2)
     end
     return ctx

@@ -19,6 +19,8 @@ fn run_single_game(seed: u64, max_turns: u32) -> (Option<PlayerId>, u32, u32) {
         mod_paths: vec!["base".to_string()],
         units_per_player: vec!["warrior".to_string(), "warrior".to_string()],
         max_turns: Some(max_turns),
+        difficulty: None,
+        human_players: Vec::new(),
     };
 
     let mut engine = Engine::new_game(&config).unwrap();
@@ -152,6 +154,8 @@ fn stress_replay_determinism() {
             mod_paths: vec!["base".to_string()],
             units_per_player: vec!["warrior".to_string(), "warrior".to_string()],
             max_turns: Some(50),
+            difficulty: None,
+            human_players: Vec::new(),
         };
 
         let mut engine = Engine::new_game(&config).unwrap();

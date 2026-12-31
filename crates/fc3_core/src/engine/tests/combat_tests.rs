@@ -94,6 +94,8 @@ fn test_combat_terrain_defense_bonus_hill() {
             mod_paths: vec!["base".to_string()],
             units_per_player: vec![],
             max_turns: None,
+            difficulty: None,
+            human_players: Vec::new(),
         };
         let mut engine = Engine::new_game(&config).unwrap();
         // Set defender tile to Hill
@@ -136,6 +138,8 @@ fn test_combat_fortification_bonus() {
             mod_paths: vec!["base".to_string()],
             units_per_player: vec![],
             max_turns: None,
+            difficulty: None,
+            human_players: Vec::new(),
         };
         let mut engine = Engine::new_game(&config).unwrap();
         let attacker = spawn_warrior(&engine, PlayerId(0), TileCoord { x: 5, y: 5 });
@@ -179,6 +183,8 @@ fn test_combat_unequal_units_swordsman_vs_warrior() {
             mod_paths: vec!["base".to_string()],
             units_per_player: vec![],
             max_turns: None,
+            difficulty: None,
+            human_players: Vec::new(),
         };
         let mut engine = Engine::new_game(&config).unwrap();
 
@@ -461,6 +467,8 @@ fn test_game_setup_spawns_starting_units() {
         mod_paths: vec!["base".to_string()],
         units_per_player: vec!["warrior".to_string(), "warrior".to_string()],
         max_turns: None,
+        difficulty: None,
+        human_players: Vec::new(),
     };
     let engine = Engine::new_game(&config).unwrap();
     let world = engine.world.borrow();
@@ -494,6 +502,8 @@ fn test_game_setup_units_on_valid_positions() {
         mod_paths: vec!["base".to_string()],
         units_per_player: vec!["warrior".to_string()],
         max_turns: None,
+        difficulty: None,
+        human_players: Vec::new(),
     };
     let engine = Engine::new_game(&config).unwrap();
     let world = engine.world.borrow();
@@ -529,6 +539,8 @@ fn test_game_setup_fog_initialized() {
         mod_paths: vec!["base".to_string()],
         units_per_player: vec!["warrior".to_string()],
         max_turns: None,
+        difficulty: None,
+        human_players: Vec::new(),
     };
     let engine = Engine::new_game(&config).unwrap();
     let world = engine.world.borrow();
@@ -563,6 +575,8 @@ fn test_game_config_serialization_roundtrip() {
         mod_paths: vec!["base".to_string()],
         units_per_player: vec!["warrior".to_string(), "warrior".to_string()],
         max_turns: Some(500),
+        difficulty: None,
+        human_players: Vec::new(),
     };
     let json = serde_json::to_string(&config).unwrap();
     let back: GameConfig = serde_json::from_str(&json).unwrap();
@@ -772,6 +786,8 @@ fn test_eliminated_player_skipped_in_turns() {
         mod_paths: vec!["base".to_string()],
         units_per_player: vec![],
         max_turns: None,
+        difficulty: None,
+        human_players: Vec::new(),
     };
     let mut engine = Engine::new_game(&config).unwrap();
 
@@ -810,6 +826,8 @@ fn test_turn_limit_ends_game() {
         mod_paths: vec!["base".to_string()],
         units_per_player: vec![],
         max_turns: Some(3),
+        difficulty: None,
+        human_players: Vec::new(),
     };
     let mut engine = Engine::new_game(&config).unwrap();
     // Spawn units so players aren't empty

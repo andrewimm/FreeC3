@@ -447,10 +447,12 @@ impl Engine {
     /// command and before a player's cities are processed, so that a mine counts
     /// from the turn it is finished.
     pub(super) fn settle_changes(&self) {
+        let sight_stale;
         let (tiles, mut cities) = {
             let mut world = self.world.borrow_mut();
             let tiles = std::mem::take(&mut world.changed_tiles);
             let mut cities = std::mem::take(&mut world.changed_cities);
+            sight_stale = std::mem::take(&mut world.sight_stale);
             for (city_id, idx) in world.cities.iter_alive() {
                 let radius = Self::city_radius_static(&world.tiles, world.cities.position[idx]);
                 if tiles.iter().any(|tile| radius.contains(tile)) {
@@ -469,8 +471,9 @@ impl Engine {
         for city_id in cities {
             self.update_city(city_id);
         }
-        // How far units and cities see may hang on the same things
-        if changed {
+        // How far units and cities see may hang on the same things, and a unit
+        // that the rules have made sees from where it is
+        if changed || sight_stale {
             let players = self.world.borrow().players.len();
             for player in 0..players {
                 self.update_visibility(PlayerId(player as u8));
@@ -599,48 +602,104 @@ impl Engine {
         blocked_reason(check().transpose()?, "cannot produce this building")
     }
 
+    /// What a unit or a building costs a city in shields. The rules are asked,
+    /// and start from the price in the definition: `on_calculate_production_cost`
+    /// with `city_id`, `player_id`, `kind` ("unit" or "building"), `name` (the
+    /// name of the unit type or the id of the building) and `cost`.
+    pub(super) fn production_cost(&self, city_id: CityId, item: &ProductionItem) -> i32 {
+        let (kind, name, base, owner) = {
+            let world = self.world.borrow();
+            let Some(idx) = world.cities.get(city_id) else {
+                return 0;
+            };
+            let owner = world.cities.owner[idx];
+            let priced = match item {
+                ProductionItem::Unit { unit_type_id } => world
+                    .unit_types
+                    .get(*unit_type_id)
+                    .map(|unit_type| ("unit", unit_type.name.clone(), unit_type.cost)),
+                ProductionItem::Building { building_id } => world
+                    .building_registry
+                    .get(building_id)
+                    .map(|building| ("building", building.id.clone(), building.cost)),
+                ProductionItem::Wealth => None,
+            };
+            match priced {
+                Some((kind, name, base)) => (kind, name, base, owner),
+                None => return 0,
+            }
+        };
+        let ask = || -> mlua::Result<i32> {
+            let ctx = self.scripts.lua.create_table()?;
+            ctx.set("city_id", city_id_to_lua(city_id))?;
+            ctx.set("player_id", owner.0)?;
+            ctx.set("kind", kind)?;
+            ctx.set("name", name)?;
+            ctx.set("cost", base)?;
+            self.scripts
+                .fire_hook("on_calculate_production_cost", ctx)?
+                .get("cost")
+        };
+        ask().unwrap_or(base)
+    }
+
+    /// Sets what the thing a city builds costs it, as the rules have it now.
+    pub(super) fn price_production(&self, city_id: CityId) {
+        let item = {
+            let world = self.world.borrow();
+            world
+                .cities
+                .get(city_id)
+                .and_then(|idx| world.cities.producing[idx].clone())
+        };
+        let Some(item) = item else {
+            return;
+        };
+        let cost = self.production_cost(city_id, &item);
+        let mut world = self.world.borrow_mut();
+        if let Some(idx) = world.cities.get(city_id) {
+            world.cities.production_cost[idx] = cost;
+        }
+    }
+
     /// Returns the list of buildable production options for a city.
     /// Calls `check_can_produce` for each unit type and always appends wealth.
     pub(super) fn buildable_options(&self, city_id: CityId) -> Vec<ProductionOption> {
         // Copied because the checks call Lua, which may borrow the world
-        let unit_types: Vec<(String, UnitTypeId, i32)> = {
+        let unit_types: Vec<(String, UnitTypeId)> = {
             let world = self.world.borrow();
             world
                 .unit_types
                 .iter()
-                .map(|ut| (ut.name.clone(), ut.id, ut.cost))
+                .map(|ut| (ut.name.clone(), ut.id))
                 .collect()
         };
-        let buildings: Vec<(String, String, i32)> = {
+        let buildings: Vec<(String, String)> = {
             let world = self.world.borrow();
             world
                 .building_registry
                 .all()
                 .iter()
-                .map(|b| (b.id.clone(), b.name.clone(), b.cost))
+                .map(|b| (b.id.clone(), b.name.clone()))
                 .collect()
         };
 
         let mut options = Vec::new();
-        for (name, unit_type_id, cost) in unit_types {
+        for (name, unit_type_id) in unit_types {
             if self.check_can_produce(city_id, &name).is_none() {
-                options.push(ProductionOption {
-                    name,
-                    item: ProductionItem::Unit { unit_type_id },
-                    cost,
-                });
+                let item = ProductionItem::Unit { unit_type_id };
+                let cost = self.production_cost(city_id, &item);
+                options.push(ProductionOption { name, item, cost });
             }
         }
-        for (building_id, name, cost) in buildings {
+        for (building_id, name) in buildings {
             if self
                 .check_can_produce_building(city_id, &building_id)
                 .is_none()
             {
-                options.push(ProductionOption {
-                    name,
-                    item: ProductionItem::Building { building_id },
-                    cost,
-                });
+                let item = ProductionItem::Building { building_id };
+                let cost = self.production_cost(city_id, &item);
+                options.push(ProductionOption { name, item, cost });
             }
         }
         options.push(ProductionOption {
@@ -671,12 +730,12 @@ impl Engine {
             world.cities.producing[idx].clone()
         };
 
-        // Resolve the item to get its name and cost
-        let (item_name, cost) = match &item {
+        // Resolve the item to get its name
+        let item_name = match &item {
             ProductionItem::Unit { unit_type_id } => {
                 let world = self.world.borrow();
                 match world.unit_types.get(*unit_type_id) {
-                    Some(ut) => (ut.name.clone(), ut.cost),
+                    Some(ut) => ut.name.clone(),
                     None => {
                         return CommandResult::err(GameError::Custom(
                             "unknown unit type".to_string(),
@@ -687,7 +746,7 @@ impl Engine {
             ProductionItem::Building { building_id } => {
                 let world = self.world.borrow();
                 match world.building_registry.get(building_id) {
-                    Some(b) => (b.name.clone(), b.cost),
+                    Some(b) => b.name.clone(),
                     None => {
                         return CommandResult::err(GameError::Custom(
                             "unknown building".to_string(),
@@ -695,7 +754,7 @@ impl Engine {
                     }
                 }
             }
-            ProductionItem::Wealth => ("wealth".to_string(), 0),
+            ProductionItem::Wealth => "wealth".to_string(),
         };
 
         // Validate via can_produce callbacks and on_can_produce hook
@@ -715,6 +774,7 @@ impl Engine {
 
         // If changing production item, reset shield stockpile
         let reset_shields = current_producing.as_ref() != Some(&item);
+        let cost = self.production_cost(city_id, &item);
 
         {
             // The can_produce rules ran in between and may have removed the city

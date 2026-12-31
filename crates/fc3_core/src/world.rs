@@ -6,6 +6,7 @@ use crate::action::ActionRegistry;
 use crate::building::BuildingRegistry;
 use crate::city::{CityStore, ProductionItem};
 use crate::civilization::CivRegistry;
+use crate::difficulty::DifficultyRegistry;
 use crate::government::GovernmentRegistry;
 use crate::id::{CityId, UnitId};
 use crate::protocol::{
@@ -54,6 +55,10 @@ pub struct Player {
     /// (`Engine::refresh_unit_support`)
     #[serde(default)]
     pub unit_support: UnitSupport,
+    /// Whether a person plays this player, and not the computer. The rules may
+    /// treat the two differently: a level of difficulty has constants for each.
+    #[serde(default)]
+    pub human: bool,
 }
 
 /// All game state in one struct. `Engine::save_game` writes it out as a
@@ -69,6 +74,9 @@ pub struct World {
     pub building_registry: BuildingRegistry,
     pub civilization_registry: CivRegistry,
     pub government_registry: GovernmentRegistry,
+    pub difficulty_registry: DifficultyRegistry,
+    /// The id of the level of difficulty the game is played at
+    pub difficulty: Option<String>,
     pub players: Vec<Player>,
     pub turn: u32,
     pub current_player: PlayerId,
@@ -83,6 +91,9 @@ pub struct World {
     /// Set when something changed that the support of units may hang on, and
     /// cleared when the engine has asked the rules again
     pub unit_support_stale: bool,
+    /// Set when the rules have put a unit on the map, and cleared when the
+    /// engine has worked out again what every player sees
+    pub sight_stale: bool,
     /// Tiles of which the rules have changed anything, and cities they have changed, since the engine last brought what it
     /// derives from them up to date (`Engine::settle_changes`).
     pub changed_tiles: Vec<TileCoord>,
@@ -425,6 +436,7 @@ impl World {
                 civilization: None,
                 government: None,
                 unit_support: UnitSupport::default(),
+                human: false,
             })
             .collect();
 
@@ -438,6 +450,8 @@ impl World {
             building_registry: BuildingRegistry::new(),
             civilization_registry: CivRegistry::new(),
             government_registry: GovernmentRegistry::new(),
+            difficulty_registry: DifficultyRegistry::new(),
+            difficulty: None,
             players,
             turn: 1,
             current_player: PlayerId(0),
@@ -446,6 +460,7 @@ impl World {
             pending_events: Vec::new(),
             pending_city_ids: Vec::new(),
             unit_support_stale: false,
+            sight_stale: false,
             changed_tiles: Vec::new(),
             changed_cities: Vec::new(),
         }

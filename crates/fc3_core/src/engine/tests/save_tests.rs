@@ -25,6 +25,8 @@ fn game_config() -> GameConfig {
             "worker".to_string(),
         ],
         max_turns: None,
+        difficulty: None,
+        human_players: Vec::new(),
     }
 }
 
@@ -142,9 +144,11 @@ fn state_of(engine: &Engine) -> String {
         turn,
         current_player,
         rng_seed,
+        difficulty,
         pending_events,
         pending_city_ids,
         unit_support_stale,
+        sight_stale,
         changed_tiles,
         changed_cities,
         unit_types,
@@ -156,6 +160,7 @@ fn state_of(engine: &Engine) -> String {
         building_registry: _,
         civilization_registry: _,
         government_registry: _,
+        difficulty_registry: _,
     } = &*world;
     // A slot that is free holds whatever its last unit or city left in it, and
     // in a loaded game nothing. Which slots are free is what matters, so they
@@ -180,13 +185,14 @@ fn state_of(engine: &Engine) -> String {
             free,
             (tiles, units, cities, players),
             (turn, current_player, rng_seed, world.rng_position()),
+            difficulty,
             (
                 pending_events,
                 pending_city_ids,
                 changed_tiles,
                 changed_cities
             ),
-            unit_support_stale,
+            (unit_support_stale, sight_stale),
         )
     )
 }

@@ -3,6 +3,7 @@ pub mod ai;
 pub mod building;
 pub mod city;
 pub mod civilization;
+pub mod difficulty;
 pub mod dynamic;
 pub mod engine;
 pub mod government;

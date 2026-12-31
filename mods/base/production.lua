@@ -9,6 +9,13 @@ register_hook("on_can_produce", function(ctx)
     return ctx
 end, 50)
 
+-- on_calculate_production_cost: what a unit or a building costs a city in
+-- shields. Context: city_id, player_id, kind ("unit" or "building"), name, cost
+register_hook("on_calculate_production_cost", function(ctx)
+    ctx.cost = difficulty_cost(ctx.player_id, ctx.cost)
+    return ctx
+end, 50)
+
 -- on_unit_produced: fires when a city has produced a unit, after the on_produced
 -- callback of the unit's type.
 -- Context: city_id, unit_id, unit_type, player_id, x, y

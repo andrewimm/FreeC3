@@ -570,6 +570,8 @@ mod tests {
             mod_paths: vec!["base".to_string()],
             units_per_player: vec![],
             max_turns: None,
+            difficulty: None,
+            human_players: Vec::new(),
         }
     }
 
@@ -669,6 +671,8 @@ mod tests {
             mod_paths: vec!["base".to_string()],
             units_per_player: vec![],
             max_turns: None,
+            difficulty: None,
+            human_players: Vec::new(),
         };
         let mut engine = Engine::new_game(&config).unwrap();
         let uid = spawn_warrior(&engine, PlayerId(0), TileCoord { x: 5, y: 5 });
@@ -874,6 +878,8 @@ mod tests {
             mod_paths: vec!["base".to_string()],
             units_per_player: vec!["warrior".to_string(), "settler".to_string()],
             max_turns: Some(100),
+            difficulty: None,
+            human_players: Vec::new(),
         };
         let mut engine = Engine::new_game(&config).unwrap();
         let num_players = config.world.num_players;

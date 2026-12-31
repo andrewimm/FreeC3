@@ -169,6 +169,33 @@ pub fn register(lua: &Lua) -> LuaResult<()> {
         })?,
     )?;
 
+    // Unit.create(unit_type_name, owner, x, y) -> unit_id integer | nil
+    // Puts a new unit of a player's on the map. Nil for a type or a player that
+    // does not exist, and for a place that is not on the map.
+    unit_table.set(
+        "create",
+        lua.create_function(|lua, (type_name, owner, x, y): (String, i64, i64, i64)| {
+            let world = shared_world(lua)?;
+            let mut world = world.borrow_mut();
+            let world = &mut *world;
+            let owner = usize::try_from(owner)
+                .ok()
+                .and_then(|index| world.players.get(index))
+                .map(|player| player.id);
+            let on_map = |v: i64, size: u32| u32::try_from(v).ok().filter(|&v| v < size);
+            let at = on_map(x, world.tiles.width).zip(on_map(y, world.tiles.height));
+            let unit_type = world.unit_types.get_by_name(&type_name);
+            let (Some(owner), Some((x, y)), Some(unit_type)) = (owner, at, unit_type) else {
+                return Ok(None);
+            };
+            let position = crate::types::TileCoord { x, y };
+            let unit_id = world.units.spawn(unit_type.id, owner, position, unit_type);
+            // The unit sees from where it stands
+            world.sight_stale = true;
+            Ok(Some(unit_id_to_lua(unit_id)))
+        })?,
+    )?;
+
     // Unit.ofPlayer(player_id) -> array of unit_id integers, in the order of the
     // unit store
     unit_table.set(
@@ -390,6 +417,38 @@ mod tests {
         assert_eq!(mine, [uid, second]);
         let nobody: Vec<i64> = engine.lua.load("return Unit.ofPlayer(5)").eval().unwrap();
         assert!(nobody.is_empty());
+    }
+
+    #[test]
+    fn test_unit_create_puts_a_unit_of_a_player_on_the_map() {
+        let (engine, _uid) = setup_with_unit();
+        let results: String = engine
+            .lua
+            .load(
+                r#"
+                local made = Unit.create("warrior", 1, 3, 4)
+                local described = Unit.get(made, "type_name") .. " " .. Unit.get(made, "owner")
+                    .. " " .. Unit.get(made, "x") .. "," .. Unit.get(made, "y")
+                    .. " " .. #Unit.ofPlayer(1)
+                -- No such type, no such player, and nowhere on the map
+                local refused = tostring(Unit.create("dragon", 1, 3, 4))
+                    .. " " .. tostring(Unit.create("warrior", 2, 3, 4))
+                    .. " " .. tostring(Unit.create("warrior", 1, 10, 4))
+                    .. " " .. tostring(Unit.create("warrior", 1, 3, -1))
+                return described .. " " .. refused
+                "#,
+            )
+            .eval()
+            .unwrap();
+        assert_eq!(results, "warrior 1 3,4 1 nil nil nil nil");
+
+        let world = world_of(&engine);
+        let world = world.borrow();
+        assert_eq!(world.units.count(), 2);
+        assert!(
+            world.sight_stale,
+            "what the players see is to be worked out"
+        );
     }
 
     #[test]

@@ -524,6 +524,8 @@ fn test_city_radius_corner_non_wrapping() {
         mod_paths: vec!["base".to_string()],
         units_per_player: vec![],
         max_turns: None,
+        difficulty: None,
+        human_players: Vec::new(),
     };
     let engine = Engine::new_game(&config).unwrap();
     let world = engine.world.borrow();
@@ -1907,6 +1909,8 @@ fn test_deterministic_replay_with_cities() {
         mod_paths: vec!["base".to_string()],
         units_per_player: vec!["warrior".to_string(), "settler".to_string()],
         max_turns: Some(50),
+        difficulty: None,
+        human_players: Vec::new(),
     };
 
     let mut engine = Engine::new_game(&config).unwrap();
@@ -2042,6 +2046,8 @@ fn test_wrapping_distance_blocks_city_founding() {
         mod_paths: vec!["base".to_string()],
         units_per_player: vec![],
         max_turns: None,
+        difficulty: None,
+        human_players: Vec::new(),
     };
     let mut engine = Engine::new_game(&config).unwrap();
 
@@ -2079,6 +2085,8 @@ fn test_wrapping_distance_allows_city_founding_beyond_min_spacing() {
         mod_paths: vec!["base".to_string()],
         units_per_player: vec![],
         max_turns: None,
+        difficulty: None,
+        human_players: Vec::new(),
     };
     let mut engine = Engine::new_game(&config).unwrap();
 

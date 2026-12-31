@@ -251,15 +251,22 @@ struct DesktopApp {
     resource_dir: Option<PathBuf>,
     /// A game that `--load` read, until the window is there to show it in
     loaded: Option<Engine>,
+    /// The level of difficulty that `--difficulty` asked for a new game at
+    difficulty: Option<String>,
 }
 
 impl DesktopApp {
-    fn new(resource_dir: Option<PathBuf>, loaded: Option<Engine>) -> Self {
+    fn new(
+        resource_dir: Option<PathBuf>,
+        loaded: Option<Engine>,
+        difficulty: Option<String>,
+    ) -> Self {
         DesktopApp {
             render_state: None,
             game_state: None,
             resource_dir,
             loaded,
+            difficulty,
         }
     }
 }
@@ -296,11 +303,13 @@ impl ApplicationHandler for DesktopApp {
         }
         let text_state = TextState::new(&renderer, font_system, ui_font_family);
 
-        // AUTOPLAY=1 for spectator mode, default is human play
-        let auto_play = std::env::var("AUTOPLAY").is_ok_and(|v| v == "1");
+        let auto_play = auto_play();
         let mut game = match self.loaded.take() {
             Some(engine) => GameState::with_engine(engine, auto_play),
-            None => GameState::new(auto_play),
+            None => GameState::new_at(auto_play, self.difficulty.take()).unwrap_or_else(|error| {
+                eprintln!("Cannot start the game: {error}");
+                std::process::exit(1);
+            }),
         };
         game.city_screen_art = renderer.has_city_screen();
 
@@ -1495,12 +1504,26 @@ fn build_menu_boxes(atlas_w: u32, atlas_h: u32) -> Vec<UIBox> {
     boxes
 }
 
+/// AUTOPLAY=1 is spectator mode: the computer plays everyone. Otherwise the
+/// user plays the first player.
+fn auto_play() -> bool {
+    std::env::var("AUTOPLAY").is_ok_and(|v| v == "1")
+}
+
 /// Reads a saved game from a file. The game goes on without a limit of turns,
-/// whatever limit it was saved with: this client has no use for one.
-fn load_game(path: &std::path::Path) -> Result<Engine, String> {
+/// whatever limit it was saved with: this client has no use for one. Whoever
+/// played the first player when it was saved, the user does now, unless only
+/// watching; and `--difficulty` changes the level it is played at.
+fn load_game(path: &std::path::Path, difficulty: Option<&String>) -> Result<Engine, String> {
     let json = std::fs::read_to_string(path).map_err(|error| error.to_string())?;
     let mut saved = SavedGame::from_json(&json).map_err(|error| error.to_string())?;
     saved.max_turns = None;
+    if let Some(first) = saved.players.first_mut() {
+        first.human = !auto_play();
+    }
+    if difficulty.is_some() {
+        saved.difficulty = difficulty.cloned();
+    }
     Engine::load_game(&saved).map_err(|error| error.to_string())
 }
 
@@ -1508,17 +1531,20 @@ fn main() {
     env_logger::init();
     log::info!("FreeC3 Desktop Viewer starting...");
 
-    // --resource-dir, with the RESOURCE_DIR env var to fall back on, and --load
-    let (resource_dir, load_path) = {
+    // --resource-dir, with the RESOURCE_DIR env var to fall back on, --load and
+    // --difficulty
+    let (resource_dir, load_path, difficulty) = {
         let args: Vec<String> = std::env::args().collect();
         let mut dir: Option<PathBuf> = None;
         let mut load: Option<PathBuf> = None;
+        let mut difficulty: Option<String> = None;
         let mut i = 1;
         while i < args.len() {
             let value = args.get(i + 1).map(PathBuf::from);
             match (args[i].as_str(), value) {
                 ("--resource-dir", Some(path)) => dir = Some(path),
                 ("--load", Some(path)) => load = Some(path),
+                ("--difficulty", Some(_)) => difficulty = args.get(i + 1).cloned(),
                 _ => {
                     i += 1;
                     continue;
@@ -1531,10 +1557,10 @@ fn main() {
                 dir = Some(PathBuf::from(val));
             }
         }
-        (dir, load)
+        (dir, load, difficulty)
     };
     // A game to go on with, read before there is a window to show it in
-    let loaded = load_path.map(|path| match load_game(&path) {
+    let loaded = load_path.map(|path| match load_game(&path, difficulty.as_ref()) {
         Ok(engine) => engine,
         Err(error) => {
             eprintln!("Cannot load {}: {error}", path.display());
@@ -1548,6 +1574,6 @@ fn main() {
     let event_loop = EventLoop::new().unwrap();
     event_loop.set_control_flow(winit::event_loop::ControlFlow::Poll);
 
-    let mut app = DesktopApp::new(resource_dir, loaded);
+    let mut app = DesktopApp::new(resource_dir, loaded, difficulty);
     event_loop.run_app(&mut app).unwrap();
 }

@@ -22,6 +22,8 @@ fn game_config() -> GameConfig {
         mod_paths: vec!["base".to_string()],
         units_per_player: vec![],
         max_turns: None,
+        difficulty: None,
+        human_players: Vec::new(),
     }
 }
 
@@ -193,6 +195,8 @@ fn test_full_game_with_pathfinding() {
             mod_paths: vec!["base".to_string()],
             units_per_player: vec!["warrior".to_string(), "warrior".to_string()],
             max_turns: Some(50),
+            difficulty: None,
+            human_players: Vec::new(),
         };
 
         let mut engine = Engine::new_game(&config).unwrap();
@@ -274,6 +278,8 @@ fn test_deterministic_replay_with_pathfinding() {
         mod_paths: vec!["base".to_string()],
         units_per_player: vec!["warrior".to_string(), "warrior".to_string()],
         max_turns: Some(50),
+        difficulty: None,
+        human_players: Vec::new(),
     };
 
     let mut engine = Engine::new_game(&config).unwrap();

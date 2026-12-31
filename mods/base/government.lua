@@ -49,7 +49,10 @@ register_hook("on_calculate_unit_support", function(ctx)
         return ctx
     end
 
-    local free = 0
+    -- What the level of difficulty lets the player keep, and then what each
+    -- settlement keeps under the government
+    local constants = difficulty_constants(player)
+    local free = constants.free_units + constants.free_units_per_city * #cities
     for _, city in ipairs(cities) do
         local size = settlement_size(City.get(city, "population"))
         free = free + (government.free_units[size] or 0)

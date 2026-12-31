@@ -102,6 +102,8 @@ fn test_civ_assignment_with_more_players_than_civs() {
         mod_paths: vec!["base".to_string()],
         units_per_player: vec![],
         max_turns: None,
+        difficulty: None,
+        human_players: Vec::new(),
     };
     let engine = Engine::new_game(&config).unwrap();
     let world = engine.world.borrow();

@@ -208,6 +208,8 @@ fn test_multitile_fog_reveals_during_movement() {
         mod_paths: vec!["base".to_string()],
         units_per_player: vec![],
         max_turns: None,
+        difficulty: None,
+        human_players: Vec::new(),
     };
     let mut engine = Engine::new_game(&config).unwrap();
 

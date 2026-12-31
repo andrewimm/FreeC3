@@ -100,9 +100,16 @@ pub struct GameState {
 }
 
 impl GameState {
-    /// A new game. With `auto_play` every player is an AI and the user only
-    /// watches.
+    /// A new game at the level of difficulty the rules choose. With `auto_play`
+    /// every player is an AI and the user only watches.
+    #[cfg(test)]
     pub fn new(auto_play: bool) -> Self {
+        Self::new_at(auto_play, None).expect("a game at the level the rules choose starts")
+    }
+
+    /// A new game at a level of difficulty, or at the one the rules choose. An
+    /// error names a level that the rules do not have.
+    pub fn new_at(auto_play: bool, difficulty: Option<String>) -> Result<Self, String> {
         let config = GameConfig {
             world: WorldConfig {
                 width: MAP_WIDTH,
@@ -115,9 +122,16 @@ impl GameState {
             mod_paths: vec!["base".to_string()],
             units_per_player: vec!["warrior".to_string(), "settler".to_string()],
             max_turns: Some(MAX_TURNS),
+            difficulty,
+            // The user plays the first player, unless only watching
+            human_players: match auto_play {
+                true => Vec::new(),
+                false => vec![0],
+            },
         };
 
-        Self::with_engine(Engine::new_game(&config).unwrap(), auto_play)
+        let engine = Engine::new_game(&config).map_err(|error| error.to_string())?;
+        Ok(Self::with_engine(engine, auto_play))
     }
 
     /// The client's state around a game that is under way: a new one, or one

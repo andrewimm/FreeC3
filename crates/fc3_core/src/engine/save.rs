@@ -70,6 +70,7 @@ impl Engine {
             players,
             rng_seed,
             unit_types,
+            difficulty,
             // Saved as how far it has gone from the seed
             rng: _,
             // What the mods define, and define again when they are loaded
@@ -78,6 +79,7 @@ impl Engine {
             building_registry: _,
             civilization_registry: _,
             government_registry: _,
+            difficulty_registry: _,
             // The turn order has both
             turn: _,
             current_player: _,
@@ -86,14 +88,16 @@ impl Engine {
             pending_city_ids: _,
             changed_tiles: _,
             changed_cities: _,
-            // Unit support is worked out again
+            // Unit support and sight are worked out again
             unit_support_stale: _,
+            sight_stale: _,
         } = &*world;
 
         Ok(SavedGame {
             version: SAVE_VERSION,
             mods: mod_paths.clone(),
             max_turns: *max_turns,
+            difficulty: difficulty.clone(),
             turn: turn_state.turn_number,
             current_player: turn_state.current_player().0,
             seed: *rng_seed,
@@ -123,6 +127,7 @@ impl Engine {
             version,
             mods,
             max_turns,
+            difficulty,
             turn,
             current_player,
             seed,
@@ -157,9 +162,15 @@ impl Engine {
         let mut engine = Self::boot(world, mods, *max_turns)
             .map_err(|error| LoadError::Mods(error.to_string()))?;
 
-        let city_ids = {
+        let (city_ids, unpriced) = {
             let mut world = engine.world.borrow_mut();
             let world = &mut *world;
+            if let Some(id) = difficulty {
+                if world.difficulty_registry.get(id).is_none() {
+                    return Err(unknown("difficulty", id));
+                }
+            }
+            world.difficulty = difficulty.clone();
             world.restore_rng(*seed, *rng_position);
             world.turn = *turn;
             world.current_player = PlayerId(*current_player);
@@ -185,6 +196,10 @@ impl Engine {
         };
         hand_back().map_err(|error| LoadError::Mods(error.to_string()))?;
 
+        // What the save names no price for costs what the rules say
+        for city_id in unpriced {
+            engine.price_production(city_id);
+        }
         for city_id in city_ids {
             engine.update_city(city_id);
         }
@@ -286,6 +301,7 @@ fn saved_players(players: &[Player], tiles: &TileStore) -> Vec<SavedPlayer> {
             id,
             name,
             alive,
+            human,
             gold,
             science,
             culture,
@@ -299,6 +315,7 @@ fn saved_players(players: &[Player], tiles: &TileStore) -> Vec<SavedPlayer> {
         SavedPlayer {
             name: Some(name.clone()),
             alive: *alive,
+            human: *human,
             civilization: civilization.clone(),
             government: government.clone(),
             gold: *gold,
@@ -516,6 +533,7 @@ fn restore_players(world: &mut World, players: &[SavedPlayer]) -> Result<(), Loa
         let SavedPlayer {
             name,
             alive,
+            human,
             civilization,
             government,
             gold,
@@ -555,6 +573,7 @@ fn restore_players(world: &mut World, players: &[SavedPlayer]) -> Result<(), Loa
             player.name = name;
         }
         player.alive = *alive;
+        player.human = *human;
         player.civilization = civilization.clone();
         player.government = government.clone();
         player.gold = *gold;
@@ -675,13 +694,22 @@ fn restore_unit(world: &mut World, unit: &SavedUnit) -> Result<(), LoadError> {
     Ok(())
 }
 
-/// Restores the cities, and returns their handles in the order of the store.
+/// Restores the cities. Returns their handles in the order of the store, and
+/// those of the cities that build something the save names no price for.
 fn restore_cities(
     world: &mut World,
     cities: &[SavedCity],
     free_slots: &[CityId],
     map: &SavedMap,
-) -> Result<Vec<CityId>, LoadError> {
+) -> Result<(Vec<CityId>, Vec<CityId>), LoadError> {
+    let mut unpriced = Vec::new();
+    let mut restore = |world: &mut World, city: &SavedCity| -> Result<(), LoadError> {
+        let city_id = restore_city(world, city)?;
+        if city.producing.is_some() && city.production_cost.is_none() {
+            unpriced.push(city_id);
+        }
+        Ok(())
+    };
     // In the order of the units, for the reason given there
     let set_free_slots = |world: &mut World| match world.cities.set_free_slots(free_slots) {
         true => Ok(()),
@@ -690,11 +718,11 @@ fn restore_cities(
         )),
     };
     for city in cities.iter().filter(|city| city.id.is_some()) {
-        restore_city(world, city)?;
+        restore(world, city)?;
     }
     set_free_slots(world)?;
     for city in cities.iter().filter(|city| city.id.is_none()) {
-        restore_city(world, city)?;
+        restore(world, city)?;
     }
 
     let cities: Vec<(CityId, usize)> = world.cities.iter_alive().collect();
@@ -709,10 +737,11 @@ fn restore_cities(
             }
         }
     }
-    Ok(cities.into_iter().map(|(city_id, _)| city_id).collect())
+    let city_ids = cities.into_iter().map(|(city_id, _)| city_id).collect();
+    Ok((city_ids, unpriced))
 }
 
-fn restore_city(world: &mut World, city: &SavedCity) -> Result<(), LoadError> {
+fn restore_city(world: &mut World, city: &SavedCity) -> Result<CityId, LoadError> {
     let SavedCity {
         name,
         owner,
@@ -816,5 +845,5 @@ fn restore_city(world: &mut World, city: &SavedCity) -> Result<(), LoadError> {
         world.tiles.worked_by[tile_idx] = Some(city_id);
     }
     world.cities.worked_tiles[idx] = worked_tiles;
-    Ok(())
+    Ok(city_id)
 }

@@ -31,6 +31,7 @@ pub fn register(lua: &Lua) -> LuaResult<()> {
             Ok(match attr.as_str() {
                 "name" => Value::String(lua.create_string(&player.name)?),
                 "alive" => Value::Boolean(player.alive),
+                "human" => Value::Boolean(player.human),
                 "gold" => Value::Integer(player.gold as i64),
                 "science" => Value::Integer(player.science as i64),
                 "culture" => Value::Integer(player.culture as i64),

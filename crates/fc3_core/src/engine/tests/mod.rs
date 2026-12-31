@@ -4,6 +4,7 @@ mod civ_tests;
 mod combat_tests;
 mod core_tests;
 mod destination_tests;
+mod difficulty_tests;
 mod movement_zoc_tests;
 mod save_tests;
 mod tech_tests;
@@ -28,6 +29,8 @@ fn test_config() -> GameConfig {
         mod_paths: vec!["base".to_string()],
         units_per_player: vec![],
         max_turns: None,
+        difficulty: None,
+        human_players: Vec::new(),
     }
 }
 
@@ -44,6 +47,8 @@ fn _test_config_no_mods() -> GameConfig {
         mod_paths: vec![],
         units_per_player: vec![],
         max_turns: None,
+        difficulty: None,
+        human_players: Vec::new(),
     }
 }
 
@@ -186,6 +191,8 @@ fn test_config_no_wrap() -> GameConfig {
         mod_paths: vec!["base".to_string()],
         units_per_player: vec![],
         max_turns: None,
+        difficulty: None,
+        human_players: Vec::new(),
     }
 }
 

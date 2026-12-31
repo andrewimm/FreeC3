@@ -40,6 +40,14 @@ pub struct GameConfig {
     /// Maximum turns before game ends. None = no limit.
     #[serde(default)]
     pub max_turns: Option<u32>,
+    /// The id of the level of difficulty to play at. None leaves the choice to
+    /// the mods.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub difficulty: Option<String>,
+    /// The players that people play. The computer plays the others, and the
+    /// rules may treat it differently.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub human_players: Vec<u8>,
 }
 
 /// Converts a Terrain enum to the lowercase string used in Lua hooks.
@@ -182,6 +190,27 @@ impl Engine {
         let player_order: Vec<PlayerId> =
             engine.world.borrow().players.iter().map(|p| p.id).collect();
 
+        // Who plays, and at what level: the rules read both from the start
+        {
+            let mut w = engine.world.borrow_mut();
+            if let Some(id) = &config.difficulty {
+                if w.difficulty_registry.get(id).is_none() {
+                    let unknown = format!("unknown difficulty '{id}'");
+                    return Err(mlua::Error::external(unknown));
+                }
+                w.difficulty = Some(id.clone());
+            }
+            for &human in &config.human_players {
+                match w.players.get_mut(human as usize) {
+                    Some(player) => player.human = true,
+                    None => {
+                        let nobody = format!("human player {human}: there is no such player");
+                        return Err(mlua::Error::external(nobody));
+                    }
+                }
+            }
+        }
+
         // Assign civilizations to players (after mods define civs)
         {
             use rand::seq::SliceRandom;
@@ -222,7 +251,7 @@ impl Engine {
 
         // Fire on_game_start hook
         engine.fire_hook_simple("on_game_start", &[]);
-        engine.settle_unit_support();
+        engine.settle_changes();
 
         Ok(engine)
     }
@@ -230,6 +259,15 @@ impl Engine {
     /// Returns the current player whose turn it is.
     pub fn current_player(&self) -> PlayerId {
         self.turn_state.current_player()
+    }
+
+    /// The name of the level of difficulty the game is played at, if it has one.
+    pub fn difficulty_name(&self) -> Option<String> {
+        let world = self.world.borrow();
+        let level = world
+            .difficulty_registry
+            .get(world.difficulty.as_deref()?)?;
+        Some(level.name.clone())
     }
 
     /// Returns the current turn number.
