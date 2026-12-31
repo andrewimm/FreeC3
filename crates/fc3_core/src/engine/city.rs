@@ -214,7 +214,7 @@ impl Engine {
                 .get(city_id)
                 .ok_or_else(|| mlua::Error::external("invalid city"))?;
             let pos = world.cities.position[idx];
-            let is_coastal = world.tiles.neighbors(pos.x, pos.y).iter().any(|n| {
+            let is_coastal = world.tiles.iter_neighbors(pos.x, pos.y).any(|n| {
                 matches!(
                     world.tiles.terrain[world.tiles.idx(n.x, n.y)],
                     Terrain::Coast | Terrain::Ocean

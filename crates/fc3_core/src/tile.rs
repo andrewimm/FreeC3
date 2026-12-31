@@ -138,14 +138,25 @@ impl TileStore {
     /// Returns the valid neighboring tile coordinates (8-directional adjacency).
     pub fn neighbors(&self, x: u32, y: u32) -> Vec<TileCoord> {
         let mut result = Vec::with_capacity(8);
-        for dy in -1..=1 {
-            for dx in -1..=1 {
-                if dx != 0 || dy != 0 {
-                    result.extend(self.offset(x, y, dx, dy));
-                }
-            }
-        }
+        result.extend(self.iter_neighbors(x, y));
         result
+    }
+
+    /// Iterates over the same tiles as `neighbors`, in the same order.
+    pub fn iter_neighbors(&self, x: u32, y: u32) -> impl Iterator<Item = TileCoord> + '_ {
+        const OFFSETS: [(i32, i32); 8] = [
+            (-1, -1),
+            (0, -1),
+            (1, -1),
+            (-1, 0),
+            (1, 0),
+            (-1, 1),
+            (0, 1),
+            (1, 1),
+        ];
+        OFFSETS
+            .iter()
+            .filter_map(move |&(dx, dy)| self.offset(x, y, dx, dy))
     }
 
     /// Returns the flat index into the per-player visibility array.

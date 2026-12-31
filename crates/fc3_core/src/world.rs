@@ -221,7 +221,7 @@ impl World {
         let mut fringe_tiles = Vec::new();
         let mut in_fringe = vec![false; visibility.len()];
         for snap in &visible_tiles {
-            for coord in self.tiles.neighbors(snap.coord.x, snap.coord.y) {
+            for coord in self.tiles.iter_neighbors(snap.coord.x, snap.coord.y) {
                 let idx = self.tiles.idx(coord.x, coord.y);
                 if visibility[idx] == Visibility::Unseen && !in_fringe[idx] {
                     in_fringe[idx] = true;

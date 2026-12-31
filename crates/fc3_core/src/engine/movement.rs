@@ -345,25 +345,31 @@ impl Engine {
                 world.tiles.wrap_y,
             )
         };
-        let zoc = self.zoc_tiles(player);
+        let zoc_sources = self.zoc_sources(player);
 
         let cost_fn = |edge_from: TileCoord, edge_to: TileCoord| -> i32 {
-            let (unseen, zoc_to_zoc) = {
+            {
                 let tiles = &self.world.borrow().tiles;
-                (
-                    tiles.get_visibility(player, edge_to.x, edge_to.y) == Visibility::Unseen,
-                    zoc[tiles.idx(edge_from.x, edge_from.y)]
-                        && zoc[tiles.idx(edge_to.x, edge_to.y)],
-                )
-            };
-            if unseen {
-                return 3;
+                // Unseen tiles assume default movement cost (1 move = 3 thirds)
+                if tiles.get_visibility(player, edge_to.x, edge_to.y) == Visibility::Unseen {
+                    return 3;
+                }
             }
 
             let base_cost = self.tile_cost(unit_id, unit_type_id, edge_from, edge_to);
+            if base_cost == IMPASSABLE {
+                return IMPASSABLE;
+            }
+
             // Moving between two tiles in enemy ZoC stops a unit, so such steps get a
             // large penalty: the pathfinder avoids them when possible
-            if base_cost != IMPASSABLE && zoc_to_zoc {
+            let tiles = &self.world.borrow().tiles;
+            let in_zoc = |tile: TileCoord| {
+                tiles
+                    .iter_neighbors(tile.x, tile.y)
+                    .any(|n| zoc_sources[tiles.idx(n.x, n.y)])
+            };
+            if in_zoc(edge_from) && in_zoc(edge_to) {
                 base_cost.saturating_add(1000)
             } else {
                 base_cost
@@ -451,18 +457,17 @@ impl Engine {
         })
     }
 
-    /// Computes `is_zoc_tile` for the whole map, by tile index.
-    fn zoc_tiles(&self, player: PlayerId) -> Vec<bool> {
+    /// Marks the tiles, by tile index, that hold a unit exerting a zone of control
+    /// against `player`.
+    fn zoc_sources(&self, player: PlayerId) -> Vec<bool> {
         let world = self.world.borrow();
-        let mut zoc = vec![false; world.tiles.terrain.len()];
+        let mut sources = vec![false; world.tiles.terrain.len()];
         for (_, idx) in world.units.iter_alive() {
             if projects_zoc(&world, player, idx) {
                 let pos = world.units.position[idx];
-                for n in world.tiles.neighbors(pos.x, pos.y) {
-                    zoc[world.tiles.idx(n.x, n.y)] = true;
-                }
+                sources[world.tiles.idx(pos.x, pos.y)] = true;
             }
         }
-        zoc
+        sources
     }
 }
