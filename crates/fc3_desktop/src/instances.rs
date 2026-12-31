@@ -39,25 +39,49 @@ pub struct TileInstance {
     pub color: [f32; 3],
     pub border_color: [f32; 3],
     pub border_mask: f32,
-    pub base_alpha: f32, // 1.0 = fill the diamond with `color`; 0.0 = features only
-    pub overlay_rect: [f32; 4], // hill overlay [u, v, w, h] in atlas UV space; [0,0,0,0] = none
-    pub veg_rect: [f32; 4], // vegetation overlay (forest/jungle); [0,0,0,0] = none
+    pub base_alpha: f32, // 1.0 = fill the diamond with `color`; 0.0 = grid and borders only
 }
 
 impl TileInstance {
-    pub const ATTRIBS: [wgpu::VertexAttribute; 7] = wgpu::vertex_attr_array![
+    pub const ATTRIBS: [wgpu::VertexAttribute; 5] = wgpu::vertex_attr_array![
         0 => Float32x2,  // position
         1 => Float32x3,  // color
         2 => Float32x3,  // border_color
         3 => Float32,    // border_mask
         4 => Float32,    // base_alpha
-        5 => Float32x4,  // overlay_rect
-        6 => Float32x4,  // veg_rect
     ];
 
     pub fn desc() -> wgpu::VertexBufferLayout<'static> {
         wgpu::VertexBufferLayout {
             array_stride: std::mem::size_of::<TileInstance>() as wgpu::BufferAddress,
+            step_mode: wgpu::VertexStepMode::Instance,
+            attributes: &Self::ATTRIBS,
+        }
+    }
+}
+
+/// GPU instance data for a sprite from the terrain atlas drawn on a tile of the game
+/// grid. Must match map_sprite.wgsl SpriteInstance.
+#[repr(C)]
+#[derive(Debug, Copy, Clone, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
+pub struct SpriteInstance {
+    pub position: [f32; 2],   // tile coordinate
+    pub quad: [f32; 4],       // [left, top, width, height] in iso units, from the tile center
+    pub atlas_rect: [f32; 4], // [u, v, w, h] in atlas UV space
+    pub tint: [f32; 4],       // multiplies the texel
+}
+
+impl SpriteInstance {
+    pub const ATTRIBS: [wgpu::VertexAttribute; 4] = wgpu::vertex_attr_array![
+        0 => Float32x2,  // position
+        1 => Float32x4,  // quad
+        2 => Float32x4,  // atlas_rect
+        3 => Float32x4,  // tint
+    ];
+
+    pub fn desc() -> wgpu::VertexBufferLayout<'static> {
+        wgpu::VertexBufferLayout {
+            array_stride: std::mem::size_of::<SpriteInstance>() as wgpu::BufferAddress,
             step_mode: wgpu::VertexStepMode::Instance,
             attributes: &Self::ATTRIBS,
         }

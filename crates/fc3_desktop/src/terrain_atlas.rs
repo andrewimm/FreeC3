@@ -1,113 +1,284 @@
-use std::collections::HashSet;
+//! The terrain texture atlas: Civ3's terrain art sheets packed into one texture, and
+//! the lookups that turn map state into a sprite on one of those sheets.
+
+use std::collections::BTreeMap;
 use std::path::Path;
 
 use fc3_core::tile::{Terrain, Vegetation};
 
-/// Configuration for a Civ3 terrain PCX file.
-/// Each PCX is a 9×9 grid of tiles encoding 3^4 = 81 neighbor-transition variants
-/// for 3 terrain types.
-struct TerrainFileConfig {
-    filename: &'static str,
-    terrains: [Terrain; 3],
+/// Base terrain sheets. Each is a 9×9 grid of junction sprites covering every
+/// arrangement of three terrains around a junction. A terrain listed twice fills two
+/// slots; lookups use the first.
+const BASE_SHEETS: [(&str, [Terrain; 3]); 6] = [
+    (
+        "xggc.pcx",
+        [Terrain::Grassland, Terrain::Grassland, Terrain::Coast],
+    ),
+    (
+        "xtgc.pcx",
+        [Terrain::Tundra, Terrain::Grassland, Terrain::Coast],
+    ),
+    (
+        "xdgc.pcx",
+        [Terrain::Desert, Terrain::Grassland, Terrain::Coast],
+    ),
+    (
+        "xdgp.pcx",
+        [Terrain::Desert, Terrain::Grassland, Terrain::Plains],
+    ),
+    (
+        "xdpc.pcx",
+        [Terrain::Desert, Terrain::Plains, Terrain::Coast],
+    ),
+    (
+        "xpgc.pcx",
+        [Terrain::Plains, Terrain::Grassland, Terrain::Coast],
+    ),
+];
+
+/// Every other sheet the map is drawn from.
+const OVERLAY_SHEETS: [(Sheet, &str); 10] = [
+    (Sheet::Fog, "FogOfWar.pcx"),
+    (Sheet::Hills, "xhills.pcx"),
+    (Sheet::HillForests, "hill forests.pcx"),
+    (Sheet::HillJungle, "hill jungle.pcx"),
+    (Sheet::Mountains, "Mountains.pcx"),
+    (Sheet::MountainForests, "mountain forests.pcx"),
+    (Sheet::MountainJungles, "mountain jungles.pcx"),
+    (Sheet::GrasslandForests, "grassland forests.pcx"),
+    (Sheet::PlainsForests, "plains forests.pcx"),
+    (Sheet::TundraForests, "tundra forests.pcx"),
+];
+
+/// Sheets are packed into columns no taller than this.
+const MAX_COLUMN_HEIGHT: u32 = 4096;
+
+/// Base terrain and fog sheets are 9×9 grids: three states at each of four corners.
+const JUNCTION_GRID: u32 = 9;
+
+/// Hill and mountain sheets are 4×4 grids: one bit per edge neighbor.
+const RELIEF_GRID: u32 = 4;
+
+/// Cell size of the forest sheets, which hold rows of differing lengths.
+const FOREST_CELL: (u32, u32) = (128, 88);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Sheet {
+    /// Index into `BASE_SHEETS`.
+    Base(usize),
+    Fog,
+    Hills,
+    HillForests,
+    HillJungle,
+    Mountains,
+    MountainForests,
+    MountainJungles,
+    GrasslandForests,
+    PlainsForests,
+    TundraForests,
 }
 
-/// Metadata for a loaded PCX file within the atlas.
-struct LoadedFile {
-    terrains: [Terrain; 3],
-    tile_w: u32,
-    tile_h: u32,
-    y_offset: u32, // pixel offset in the vertical atlas
+/// Raised terrain, drawn as a sprite over the base terrain.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Relief {
+    Hill,
+    Mountain,
 }
 
-/// The 6 Civ3 terrain PCX files covering Grassland, Plains, Desert, Tundra, and Coast.
-fn terrain_file_configs() -> Vec<TerrainFileConfig> {
-    use Terrain::*;
-    vec![
-        TerrainFileConfig {
-            filename: "xggc.pcx",
-            terrains: [Grassland, Grassland, Coast],
-        },
-        TerrainFileConfig {
-            filename: "xtgc.pcx",
-            terrains: [Tundra, Grassland, Coast],
-        },
-        TerrainFileConfig {
-            filename: "xdgc.pcx",
-            terrains: [Desert, Grassland, Coast],
-        },
-        TerrainFileConfig {
-            filename: "xdgp.pcx",
-            terrains: [Desert, Grassland, Plains],
-        },
-        TerrainFileConfig {
-            filename: "xdpc.pcx",
-            terrains: [Desert, Plains, Coast],
-        },
-        TerrainFileConfig {
-            filename: "xpgc.pcx",
-            terrains: [Plains, Grassland, Coast],
-        },
-    ]
+/// The groups of sprites on a forest sheet. Each group is two rows of cells.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ForestKind {
+    LargeJungle,
+    SmallJungle,
+    LargeForest,
+    SmallForest,
+    Pine,
 }
 
-/// Configuration for a vegetation (forest/jungle) PCX file.
-/// Each file has 4 rows × N columns of 126×81 sprites.
-/// Rows: 0=jungle large, 1=jungle small, 2=forest large, 3=forest small.
-/// We use row 2 (forest large) and row 0 (jungle large), 4 variants each.
-struct VegetationFileConfig {
-    filename: &'static str,
-    terrain: Terrain,
+impl ForestKind {
+    /// (column, row) on the sheet of one of this group's sprites. `variant` is any
+    /// number; the group's sprites are interchangeable.
+    fn cell(self, variant: u32) -> (u32, u32) {
+        let (first_row, per_row) = match self {
+            ForestKind::LargeJungle => (0, 4),
+            ForestKind::SmallJungle => (2, 6),
+            ForestKind::LargeForest => (4, 4),
+            ForestKind::SmallForest => (6, 5),
+            ForestKind::Pine => (8, 6),
+        };
+        let variant = variant % (per_row * 2);
+        (variant % per_row, first_row + variant / per_row)
+    }
 }
 
-/// The vegetation PCX files for each base terrain type.
-fn vegetation_file_configs() -> Vec<VegetationFileConfig> {
-    vec![
-        VegetationFileConfig {
-            filename: "grassland forests.pcx",
-            terrain: Terrain::Grassland,
-        },
-        VegetationFileConfig {
-            filename: "plains forests.pcx",
-            terrain: Terrain::Plains,
-        },
-        VegetationFileConfig {
-            filename: "tundra forests.pcx",
-            terrain: Terrain::Tundra,
-        },
-        VegetationFileConfig {
-            filename: "hill forests.pcx",
-            terrain: Terrain::Hill,
-        },
-    ]
+/// A sprite in the atlas, with its size in pixels at 1:1 scale.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Sprite {
+    /// [u, v, w, h] in atlas UV space.
+    pub atlas_rect: [f32; 4],
+    pub width: u32,
+    pub height: u32,
 }
 
-/// Metadata for a loaded vegetation overlay file within the atlas.
-struct VegetationFile {
-    terrain: Terrain,
-    tile_w: u32,
-    tile_h: u32,
-    cols: u32,     // number of variants per row
-    y_offset: u32, // pixel offset in the vertical atlas
+/// Where one sheet sits in the atlas, in pixels.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Placement {
+    x: u32,
+    y: u32,
+    width: u32,
+    height: u32,
 }
 
-/// Metadata for a loaded overlay file (e.g. hills) within the atlas.
-struct OverlayFile {
-    tile_w: u32,
-    tile_h: u32,
-    grid_cols: u32,
-    y_offset: u32, // pixel offset in the vertical atlas
+/// Which sheets are in the atlas and where.
+#[derive(Debug)]
+struct AtlasLayout {
+    width: u32,
+    height: u32,
+    sheets: BTreeMap<Sheet, Placement>,
 }
 
-/// Holds a GPU texture atlas of terrain tiles and per-file metadata for variant lookup.
+impl AtlasLayout {
+    fn empty() -> Self {
+        AtlasLayout {
+            width: 1,
+            height: 1,
+            sheets: BTreeMap::new(),
+        }
+    }
+
+    /// Lay sheets out in columns, widest sheets first so that each column holds
+    /// sheets of similar width.
+    fn pack(sizes: &[(Sheet, u32, u32)], max_column_height: u32) -> Self {
+        let mut order = sizes.to_vec();
+        order.sort_by(|a, b| b.1.cmp(&a.1));
+
+        let mut sheets = BTreeMap::new();
+        let (mut column_x, mut column_width, mut y, mut height) = (0, 0, 0, 0);
+        for (sheet, sheet_width, sheet_height) in order {
+            if y > 0 && y + sheet_height > max_column_height {
+                column_x += column_width;
+                column_width = 0;
+                y = 0;
+            }
+            sheets.insert(
+                sheet,
+                Placement {
+                    x: column_x,
+                    y,
+                    width: sheet_width,
+                    height: sheet_height,
+                },
+            );
+            column_width = column_width.max(sheet_width);
+            y += sheet_height;
+            height = height.max(y);
+        }
+
+        AtlasLayout {
+            width: (column_x + column_width).max(1),
+            height: height.max(1),
+            sheets,
+        }
+    }
+
+    fn has(&self, sheet: Sheet) -> bool {
+        self.sheets.contains_key(&sheet)
+    }
+
+    /// The cell at (col, row) of a sheet cut into cells of the given pixel size.
+    fn cell(&self, sheet: Sheet, cell: (u32, u32), col: u32, row: u32) -> Option<Sprite> {
+        let placement = self.sheets.get(&sheet)?;
+        let (cell_width, cell_height) = cell;
+        if (col + 1) * cell_width > placement.width || (row + 1) * cell_height > placement.height {
+            return None;
+        }
+        Some(Sprite {
+            atlas_rect: [
+                (placement.x + col * cell_width) as f32 / self.width as f32,
+                (placement.y + row * cell_height) as f32 / self.height as f32,
+                cell_width as f32 / self.width as f32,
+                cell_height as f32 / self.height as f32,
+            ],
+            width: cell_width,
+            height: cell_height,
+        })
+    }
+
+    /// Cell `index` (row-major) of a sheet that is a `grid`×`grid` array of equal cells.
+    fn grid_cell(&self, sheet: Sheet, grid: u32, index: u32) -> Option<Sprite> {
+        let placement = self.sheets.get(&sheet)?;
+        let cell = (placement.width / grid, placement.height / grid);
+        self.cell(sheet, cell, index % grid, index / grid)
+    }
+}
+
+/// Choose the base terrain sheet and the sprite on it for a junction whose corner
+/// tiles are `terrains`, ordered [N, W, E, S]. `loaded` says which of `BASE_SHEETS`
+/// are available.
+fn junction_sprite(terrains: [Terrain; 4], loaded: impl Fn(usize) -> bool) -> Option<(usize, u32)> {
+    // The sheet covering the most corners wins; among equals, one that has the N
+    // corner's terrain
+    let mut best: Option<(usize, usize)> = None;
+    for (index, (_, slots)) in BASE_SHEETS.iter().enumerate() {
+        if !loaded(index) {
+            continue;
+        }
+        let score = terrains.iter().filter(|t| slots.contains(t)).count();
+        let better = match best {
+            None => score > 0,
+            Some((best_score, _)) => {
+                score > best_score || (score == best_score && slots.contains(&terrains[0]))
+            }
+        };
+        if better {
+            best = Some((score, index));
+        }
+    }
+    let (_, sheet) = best?;
+    let slots = &BASE_SHEETS[sheet].1;
+
+    // A corner whose terrain the sheet lacks borrows the terrain of one that it has
+    let slot_of = |terrain: Terrain| slots.iter().position(|&s| s == terrain);
+    let fallback = terrains.iter().find_map(|&t| slot_of(t)).unwrap_or(0);
+    let [n, w, e, s] = terrains.map(|t| slot_of(t).unwrap_or(fallback) as u32);
+    Some((sheet, n + w * 3 + e * 9 + s * 27))
+}
+
+/// Holds the GPU texture atlas of terrain art and finds sprites in it.
 pub struct TerrainAtlas {
     pub bind_group_layout: wgpu::BindGroupLayout,
     pub bind_group: wgpu::BindGroup,
-    files: Vec<LoadedFile>,
-    hill: Option<OverlayFile>,
-    fog: Option<OverlayFile>,
-    veg_files: Vec<VegetationFile>,
-    atlas_w: u32,
-    atlas_h: u32,
+    layout: AtlasLayout,
+}
+
+struct RawSheet {
+    sheet: Sheet,
+    width: u32,
+    height: u32,
+    rgba: Vec<u8>,
+}
+
+fn load_sheet(dir: &Path, sheet: Sheet, filename: &str) -> Option<RawSheet> {
+    let path = dir.join(filename);
+    let bytes = match std::fs::read(&path) {
+        Ok(bytes) => bytes,
+        Err(e) => {
+            log::warn!("Failed to read {}: {}", path.display(), e);
+            return None;
+        }
+    };
+    match fc3_pcx::read_pcx(&bytes) {
+        Ok(image) => Some(RawSheet {
+            sheet,
+            width: image.width as u32,
+            height: image.height as u32,
+            rgba: image.data,
+        }),
+        Err(e) => {
+            log::warn!("Failed to decode {}: {}", path.display(), e);
+            None
+        }
+    }
 }
 
 impl TerrainAtlas {
@@ -118,498 +289,148 @@ impl TerrainAtlas {
         TerrainAtlas {
             bind_group_layout,
             bind_group,
-            files: Vec::new(),
-            hill: None,
-            fog: None,
-            veg_files: Vec::new(),
-            atlas_w: 1,
-            atlas_h: 1,
+            layout: AtlasLayout::empty(),
         }
     }
 
-    /// Load terrain textures from a Civ3 resource directory and build the atlas.
-    /// Each PCX file is loaded as a full image and stacked vertically.
+    /// Load the terrain sheets from a Civ3 resource directory and build the atlas.
+    /// Missing sheets are skipped; without any base terrain the atlas is the fallback.
     pub fn from_resource_dir(
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         resource_dir: &Path,
     ) -> Self {
-        let configs = terrain_file_configs();
-        let terrain_art_dir = resource_dir.join("Art").join("Terrain");
+        let dir = resource_dir.join("Art").join("Terrain");
 
-        // Load each PCX file as a full RGBA image
-        struct RawFile {
-            terrains: [Terrain; 3],
-            width: u32,
-            height: u32,
-            data: Vec<u8>,
+        let mut raws: Vec<RawSheet> = Vec::new();
+        for (index, (filename, _)) in BASE_SHEETS.iter().enumerate() {
+            raws.extend(load_sheet(&dir, Sheet::Base(index), filename));
         }
-
-        let mut raw_files: Vec<RawFile> = Vec::new();
-        for config in &configs {
-            let pcx_path = terrain_art_dir.join(config.filename);
-            match std::fs::read(&pcx_path) {
-                Ok(file_data) => match fc3_pcx::read_pcx(&file_data) {
-                    Ok(image) => {
-                        raw_files.push(RawFile {
-                            terrains: config.terrains,
-                            width: image.width as u32,
-                            height: image.height as u32,
-                            data: image.data,
-                        });
-                    }
-                    Err(e) => {
-                        log::warn!("Failed to decode PCX {}: {}", pcx_path.display(), e);
-                    }
-                },
-                Err(e) => {
-                    log::warn!("Failed to read {}: {}", pcx_path.display(), e);
-                }
-            }
-        }
-
-        if raw_files.is_empty() {
+        if raws.is_empty() {
             log::warn!("No terrain PCX files loaded, using fallback");
             return Self::fallback(device, queue);
         }
-
-        // Load hill overlay (xhills.pcx) — 4×4 grid
-        struct RawOverlay {
-            width: u32,
-            height: u32,
-            data: Vec<u8>,
-        }
-        let mut hill_raw: Option<RawOverlay> = None;
-        let hills_path = terrain_art_dir.join("xhills.pcx");
-        match std::fs::read(&hills_path) {
-            Ok(file_data) => match fc3_pcx::read_pcx(&file_data) {
-                Ok(image) => {
-                    hill_raw = Some(RawOverlay {
-                        width: image.width as u32,
-                        height: image.height as u32,
-                        data: image.data,
-                    });
-                }
-                Err(e) => {
-                    log::warn!("Failed to decode xhills.pcx: {}", e);
-                }
-            },
-            Err(e) => {
-                log::warn!("Failed to read xhills.pcx: {}", e);
-            }
+        for (sheet, filename) in OVERLAY_SHEETS {
+            raws.extend(load_sheet(&dir, sheet, filename));
         }
 
-        // Load fog of war overlay (FogOfWar.pcx) — 9×9 grid
-        let mut fog_raw: Option<RawOverlay> = None;
-        let fog_path = terrain_art_dir.join("FogOfWar.pcx");
-        match std::fs::read(&fog_path) {
-            Ok(file_data) => match fc3_pcx::read_pcx(&file_data) {
-                Ok(image) => {
-                    fog_raw = Some(RawOverlay {
-                        width: image.width as u32,
-                        height: image.height as u32,
-                        data: image.data,
-                    });
-                }
-                Err(e) => {
-                    log::warn!("Failed to decode FogOfWar.pcx: {}", e);
-                }
-            },
-            Err(e) => {
-                log::warn!("Failed to read FogOfWar.pcx: {}", e);
-            }
+        let sizes: Vec<(Sheet, u32, u32)> =
+            raws.iter().map(|r| (r.sheet, r.width, r.height)).collect();
+        let layout = AtlasLayout::pack(&sizes, MAX_COLUMN_HEIGHT);
+        let limit = device.limits().max_texture_dimension_2d;
+        if layout.width > limit || layout.height > limit {
+            log::warn!(
+                "Terrain atlas of {}x{} exceeds the {} pixel texture limit, using fallback",
+                layout.width,
+                layout.height,
+                limit
+            );
+            return Self::fallback(device, queue);
         }
 
-        // Load vegetation overlay PCX files (forest/jungle per terrain)
-        struct RawVeg {
-            terrain: Terrain,
-            width: u32,
-            height: u32,
-            data: Vec<u8>,
-        }
-        let mut veg_raws: Vec<RawVeg> = Vec::new();
-        for config in &vegetation_file_configs() {
-            let pcx_path = terrain_art_dir.join(config.filename);
-            match std::fs::read(&pcx_path) {
-                Ok(file_data) => match fc3_pcx::read_pcx(&file_data) {
-                    Ok(image) => {
-                        veg_raws.push(RawVeg {
-                            terrain: config.terrain,
-                            width: image.width as u32,
-                            height: image.height as u32,
-                            data: image.data,
-                        });
-                    }
-                    Err(e) => {
-                        log::warn!("Failed to decode {}: {}", config.filename, e);
-                    }
-                },
-                Err(e) => {
-                    log::warn!("Failed to read {}: {}", pcx_path.display(), e);
-                }
-            }
-        }
-
-        // All PCX files should have the same width; use the first as canonical
-        let atlas_w = raw_files[0].width;
-        let mut atlas_h: u32 = 0;
-        let mut files: Vec<LoadedFile> = Vec::new();
-
-        for raw in &raw_files {
-            let tile_w = raw.width / 9;
-            let tile_h = raw.height / 9;
-            files.push(LoadedFile {
-                terrains: raw.terrains,
-                tile_w,
-                tile_h,
-                y_offset: atlas_h,
-            });
-            atlas_h += raw.height;
-        }
-
-        // Add hill overlay to atlas height
-        let hill = hill_raw.as_ref().map(|h| {
-            let ov = OverlayFile {
-                tile_w: h.width / 4,
-                tile_h: h.height / 4,
-                grid_cols: 4,
-                y_offset: atlas_h,
+        let mut atlas = vec![0u8; (layout.width * layout.height * 4) as usize];
+        for raw in &raws {
+            let Some(placement) = layout.sheets.get(&raw.sheet) else {
+                continue;
             };
-            atlas_h += h.height;
-            ov
-        });
-
-        // Add fog overlay to atlas height
-        let fog = fog_raw.as_ref().map(|f| {
-            let ov = OverlayFile {
-                tile_w: f.width / 9,
-                tile_h: f.height / 9,
-                grid_cols: 9,
-                y_offset: atlas_h,
-            };
-            atlas_h += f.height;
-            ov
-        });
-
-        // Add vegetation overlays to atlas height
-        let mut veg_files: Vec<VegetationFile> = Vec::new();
-        for raw in &veg_raws {
-            // Vegetation files: 4 rows of sprites, N columns per row
-            // Sprite size is 126×81, rows: jungle-large, jungle-small, forest-large, forest-small
-            let tile_w = 126u32;
-            let rows = 4u32;
-            let cols = raw.width / tile_w;
-            // We only use 4 variants per type
-            let cols = cols.min(4);
-            veg_files.push(VegetationFile {
-                terrain: raw.terrain,
-                tile_w,
-                tile_h: raw.height / rows,
-                cols,
-                y_offset: atlas_h,
-            });
-            atlas_h += raw.height;
-        }
-
-        // Build vertical atlas: stack all PCX images top to bottom
-        let mut atlas_data = vec![0u8; (atlas_w * atlas_h * 4) as usize];
-        let mut y_cursor: u32 = 0;
-        for raw in &raw_files {
-            let copy_w = raw.width.min(atlas_w);
-            for row in 0..raw.height {
-                let src_start = (row * raw.width * 4) as usize;
-                let src_end = src_start + (copy_w * 4) as usize;
-                let dst_start = ((y_cursor + row) * atlas_w * 4) as usize;
-                let dst_end = dst_start + (copy_w * 4) as usize;
-                if src_end <= raw.data.len() && dst_end <= atlas_data.len() {
-                    atlas_data[dst_start..dst_end].copy_from_slice(&raw.data[src_start..src_end]);
-                }
+            let row_bytes = (raw.width * 4) as usize;
+            for (row, src) in raw.rgba.chunks_exact(row_bytes).enumerate() {
+                let dst = (((placement.y + row as u32) * layout.width + placement.x) * 4) as usize;
+                atlas[dst..dst + row_bytes].copy_from_slice(src);
             }
-            y_cursor += raw.height;
-        }
-
-        // Append hill overlay image
-        if let Some(h) = &hill_raw {
-            let copy_w = h.width.min(atlas_w);
-            for row in 0..h.height {
-                let src_start = (row * h.width * 4) as usize;
-                let src_end = src_start + (copy_w * 4) as usize;
-                let dst_start = ((y_cursor + row) * atlas_w * 4) as usize;
-                let dst_end = dst_start + (copy_w * 4) as usize;
-                if src_end <= h.data.len() && dst_end <= atlas_data.len() {
-                    atlas_data[dst_start..dst_end].copy_from_slice(&h.data[src_start..src_end]);
-                }
-            }
-            y_cursor += h.height;
-        }
-
-        // Append fog overlay image
-        if let Some(f) = &fog_raw {
-            let copy_w = f.width.min(atlas_w);
-            for row in 0..f.height {
-                let src_start = (row * f.width * 4) as usize;
-                let src_end = src_start + (copy_w * 4) as usize;
-                let dst_start = ((y_cursor + row) * atlas_w * 4) as usize;
-                let dst_end = dst_start + (copy_w * 4) as usize;
-                if src_end <= f.data.len() && dst_end <= atlas_data.len() {
-                    atlas_data[dst_start..dst_end].copy_from_slice(&f.data[src_start..src_end]);
-                }
-            }
-            y_cursor += f.height;
-        }
-
-        // Append vegetation overlay images
-        for raw in &veg_raws {
-            let copy_w = raw.width.min(atlas_w);
-            for row in 0..raw.height {
-                let src_start = (row * raw.width * 4) as usize;
-                let src_end = src_start + (copy_w * 4) as usize;
-                let dst_start = ((y_cursor + row) * atlas_w * 4) as usize;
-                let dst_end = dst_start + (copy_w * 4) as usize;
-                if src_end <= raw.data.len() && dst_end <= atlas_data.len() {
-                    atlas_data[dst_start..dst_end].copy_from_slice(&raw.data[src_start..src_end]);
-                }
-            }
-            y_cursor += raw.height;
         }
 
         log::info!(
-            "Built terrain atlas: {}x{} with {} terrain + {} overlay + {} vegetation PCX file(s)",
-            atlas_w,
-            atlas_h,
-            files.len(),
-            u32::from(hill.is_some()) + u32::from(fog.is_some()),
-            veg_files.len(),
+            "Built terrain atlas: {}x{} from {} PCX file(s)",
+            layout.width,
+            layout.height,
+            raws.len(),
         );
 
         let (bind_group_layout, bind_group) =
-            create_atlas_texture(device, queue, atlas_w, atlas_h, &atlas_data);
+            create_atlas_texture(device, queue, layout.width, layout.height, &atlas);
 
         TerrainAtlas {
             bind_group_layout,
             bind_group,
-            files,
-            hill,
-            fog,
-            veg_files,
-            atlas_w,
-            atlas_h,
+            layout,
         }
     }
 
     /// Whether any terrain sheets were loaded. Without them the map falls back to
     /// flat-colored tiles.
     pub fn has_terrain(&self) -> bool {
-        !self.files.is_empty()
+        (0..BASE_SHEETS.len()).any(|index| self.layout.has(Sheet::Base(index)))
     }
 
-    /// Returns atlas UV rect for a junction between 4 tiles.
+    /// Returns atlas UV rect for the base terrain at a junction between 4 tiles, or
+    /// all zeros when no sheet covers it.
     ///
-    /// `terrains` = [N, W, E, S] where each is the terrain of one of the 4
-    /// grid cells meeting at this junction point. Unlike `get_rect`, there is
-    /// no "center" terrain — the PCX tile represents the junction itself.
+    /// `terrains` = [N, W, E, S]: the terrain of the tile at each corner of the sprite.
     pub fn get_junction_rect(&self, terrains: [Terrain; 4]) -> [f32; 4] {
-        if self.files.is_empty() {
-            return [0.0; 4];
-        }
-
-        let file = match self.select_file_for_junction(&terrains) {
-            Some(f) => f,
-            None => return [0.0; 4],
-        };
-
-        // Find a fallback slot: first junction terrain present in the file.
-        let fallback_slot = terrains
-            .iter()
-            .find_map(|&t| {
-                file.terrains
-                    .iter()
-                    .position(|&ft| ft == t)
-                    .map(|i| i as u32)
+        junction_sprite(terrains, |index| self.layout.has(Sheet::Base(index)))
+            .and_then(|(sheet, index)| {
+                self.layout
+                    .grid_cell(Sheet::Base(sheet), JUNCTION_GRID, index)
             })
-            .unwrap_or(0);
-
-        let n_slot = terrain_slot_or(&file.terrains, terrains[0], fallback_slot);
-        let w_slot = terrain_slot_or(&file.terrains, terrains[1], fallback_slot);
-        let e_slot = terrain_slot_or(&file.terrains, terrains[2], fallback_slot);
-        let s_slot = terrain_slot_or(&file.terrains, terrains[3], fallback_slot);
-
-        let index = n_slot + w_slot * 3 + e_slot * 9 + s_slot * 27;
-        let col = index % 9;
-        let row = index / 9;
-
-        let px_x = col * file.tile_w;
-        let px_y = file.y_offset + row * file.tile_h;
-
-        [
-            px_x as f32 / self.atlas_w as f32,
-            px_y as f32 / self.atlas_h as f32,
-            file.tile_w as f32 / self.atlas_w as f32,
-            file.tile_h as f32 / self.atlas_h as f32,
-        ]
+            .map_or([0.0; 4], |sprite| sprite.atlas_rect)
     }
 
-    /// Select the best PCX file for a junction of 4 terrains (no center requirement).
-    /// Scores files by how many of the 4 junction terrains they contain.
-    /// Tiebreak: prefer files containing terrains[0] (the N terrain).
-    fn select_file_for_junction(&self, terrains: &[Terrain; 4]) -> Option<&LoadedFile> {
-        // Check that at least one junction terrain is a PCX terrain
-        if !terrains.iter().any(|t| is_pcx_terrain(*t)) {
-            return None;
-        }
-
-        let mut best: Option<&LoadedFile> = None;
-        let mut best_score: i32 = -1;
-
-        for file in &self.files {
-            let file_set: HashSet<Terrain> = file.terrains.iter().copied().collect();
-
-            // Score: how many of the 4 junction terrains does this file cover?
-            let mut score: i32 = 0;
-            for t in terrains {
-                if is_pcx_terrain(*t) && file_set.contains(t) {
-                    score += 1;
-                }
-            }
-
-            if score > best_score || (score == best_score && file_set.contains(&terrains[0])) {
-                best_score = score;
-                best = Some(file);
-            }
-        }
-
-        best
-    }
-
-    /// Returns atlas UV rect for a hill overlay tile given 4 diagonal neighbors.
-    ///
-    /// `diag_elevated` = [NW, NE, SE, SW] — true if that diagonal neighbor is
-    /// a Hill or Mountain.
-    ///
-    /// The xhills.pcx is a 4×4 grid indexed by a 4-bit bitmask:
-    ///   NW=1, NE=2, SE=4, SW=8
-    ///   col = mask % 4,  row = mask / 4
-    pub fn get_hill_rect(&self, diag_elevated: [bool; 4]) -> [f32; 4] {
-        let hill = match &self.hill {
-            Some(h) => h,
-            None => return [0.0; 4],
-        };
-
-        let mask = diag_elevated[0] as u32       // NW = 1
-            | (diag_elevated[1] as u32) << 1     // NE = 2
-            | (diag_elevated[2] as u32) << 2     // SE = 4
-            | (diag_elevated[3] as u32) << 3; // SW = 8
-
-        let col = mask % hill.grid_cols;
-        let row = mask / hill.grid_cols;
-
-        let px_x = col * hill.tile_w;
-        let px_y = hill.y_offset + row * hill.tile_h;
-
-        [
-            px_x as f32 / self.atlas_w as f32,
-            px_y as f32 / self.atlas_h as f32,
-            hill.tile_w as f32 / self.atlas_w as f32,
-            hill.tile_h as f32 / self.atlas_h as f32,
-        ]
-    }
-
-    /// Returns atlas UV rect for a fog-of-war junction sprite.
+    /// Returns atlas UV rect for a fog-of-war junction sprite, or all zeros without
+    /// the fog sheet.
     ///
     /// `vis` = [N, W, E, S]: the visibility of the tile at each corner of the
     /// sprite, where 0=Unseen (black), 1=Revealed (gray), 2=Visible (clear).
-    /// Index formula: `n + w*3 + e*9 + s*27` (same 3^4 encoding as terrain).
-    /// The FogOfWar.pcx is a 9×9 grid of 81 transition tiles.
     pub fn get_fog_rect(&self, vis: [u32; 4]) -> [f32; 4] {
-        let fog = match &self.fog {
-            Some(f) => f,
-            None => return [0.0; 4],
-        };
-
         let index = vis[0] + vis[1] * 3 + vis[2] * 9 + vis[3] * 27;
-        let col = index % fog.grid_cols;
-        let row = index / fog.grid_cols;
-
-        let px_x = col * fog.tile_w;
-        let px_y = fog.y_offset + row * fog.tile_h;
-
-        [
-            px_x as f32 / self.atlas_w as f32,
-            px_y as f32 / self.atlas_h as f32,
-            fog.tile_w as f32 / self.atlas_w as f32,
-            fog.tile_h as f32 / self.atlas_h as f32,
-        ]
+        self.layout
+            .grid_cell(Sheet::Fog, JUNCTION_GRID, index)
+            .map_or([0.0; 4], |sprite| sprite.atlas_rect)
     }
-    /// Returns atlas UV rect for a vegetation overlay sprite.
+
+    /// The sprite for a hill or mountain tile.
     ///
-    /// `terrain` = the base terrain type (Grassland, Plains, Tundra, Hill).
-    /// `vegetation` = Forest or Jungle.
-    /// `variant` = which variant to use (0..3), typically `(x + y) % 4`.
-    ///
-    /// Row layout in each PCX: 0=jungle-large, 1=jungle-small, 2=forest-large, 3=forest-small.
-    /// We use row 2 for forest, row 0 for jungle ("large" variants).
-    pub fn get_vegetation_rect(
-        &self,
-        terrain: Terrain,
-        vegetation: Vegetation,
-        variant: u32,
-    ) -> [f32; 4] {
-        if vegetation == Vegetation::None {
-            return [0.0; 4];
-        }
-
-        // Find the vegetation file for this terrain
-        let vf = match self.veg_files.iter().find(|v| v.terrain == terrain) {
-            Some(f) => f,
-            None => {
-                // Fall back to grassland for terrains without a specific file
-                match self
-                    .veg_files
-                    .iter()
-                    .find(|v| v.terrain == Terrain::Grassland)
-                {
-                    Some(f) => f,
-                    None => return [0.0; 4],
-                }
-            }
+    /// `mask` has a bit for each edge neighbor that is also raised, which the sprite
+    /// runs into instead of sloping down to the ground: NW = 1, NE = 2, SW = 4, SE = 8.
+    /// `cover` picks the wooded variant of the sheet.
+    pub fn relief_sprite(&self, relief: Relief, cover: Vegetation, mask: u32) -> Option<Sprite> {
+        let bare = match relief {
+            Relief::Hill => Sheet::Hills,
+            Relief::Mountain => Sheet::Mountains,
         };
-
-        // Row: 0=jungle-large, 2=forest-large
-        let row = match vegetation {
-            Vegetation::Forest => 2,
-            Vegetation::Jungle => 0,
-            Vegetation::None => return [0.0; 4],
+        let wooded = match (relief, cover) {
+            (_, Vegetation::None) => bare,
+            (Relief::Hill, Vegetation::Forest) => Sheet::HillForests,
+            (Relief::Hill, Vegetation::Jungle) => Sheet::HillJungle,
+            (Relief::Mountain, Vegetation::Forest) => Sheet::MountainForests,
+            (Relief::Mountain, Vegetation::Jungle) => Sheet::MountainJungles,
         };
-
-        let col = variant % vf.cols;
-        let px_x = col * vf.tile_w;
-        let px_y = vf.y_offset + row * vf.tile_h;
-
-        [
-            px_x as f32 / self.atlas_w as f32,
-            px_y as f32 / self.atlas_h as f32,
-            vf.tile_w as f32 / self.atlas_w as f32,
-            vf.tile_h as f32 / self.atlas_h as f32,
-        ]
+        let sheet = if self.layout.has(wooded) {
+            wooded
+        } else {
+            bare
+        };
+        self.layout
+            .grid_cell(sheet, RELIEF_GRID, mask % (RELIEF_GRID * RELIEF_GRID))
     }
-}
 
-/// Terrains that have PCX transition files.
-fn is_pcx_terrain(t: Terrain) -> bool {
-    matches!(
-        t,
-        Terrain::Grassland | Terrain::Plains | Terrain::Desert | Terrain::Tundra | Terrain::Coast
-    )
-}
-
-/// Find the slot for a terrain, or return a fallback slot if not found.
-fn terrain_slot_or(terrains: &[Terrain; 3], target: Terrain, fallback: u32) -> u32 {
-    for (i, &t) in terrains.iter().enumerate() {
-        if t == target {
-            return i as u32;
-        }
+    /// A forest or jungle sprite for flat land. Each base terrain has its own sheet;
+    /// terrains without one use grassland's. `variant` is any number: it picks one of
+    /// the interchangeable sprites of that kind.
+    pub fn forest_sprite(&self, base: Terrain, kind: ForestKind, variant: u32) -> Option<Sprite> {
+        let own = match base {
+            Terrain::Plains => Sheet::PlainsForests,
+            Terrain::Tundra => Sheet::TundraForests,
+            _ => Sheet::GrasslandForests,
+        };
+        let sheet = if self.layout.has(own) {
+            own
+        } else {
+            Sheet::GrasslandForests
+        };
+        let (col, row) = kind.cell(variant);
+        self.layout.cell(sheet, FOREST_CELL, col, row)
     }
-    fallback
 }
 
 /// Create a GPU texture + sampler + bind group for the terrain atlas.
@@ -704,4 +525,183 @@ fn create_atlas_texture(
     });
 
     (bind_group_layout, bind_group)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use Terrain::*;
+
+    const ALL_LOADED: fn(usize) -> bool = |_| true;
+
+    fn sheet_named(name: &str) -> usize {
+        BASE_SHEETS
+            .iter()
+            .position(|(filename, _)| *filename == name)
+            .unwrap()
+    }
+
+    #[test]
+    fn test_pack_starts_a_new_column_when_one_is_full() {
+        let sizes = [
+            (Sheet::Base(0), 1152, 576),
+            (Sheet::Hills, 512, 288),
+            (Sheet::Fog, 1152, 576),
+            (Sheet::Mountains, 512, 352),
+        ];
+        let layout = AtlasLayout::pack(&sizes, 1200);
+
+        // Widest first: the two 1152-wide sheets fill the first column
+        assert_eq!(layout.sheets[&Sheet::Base(0)].y, 0);
+        assert_eq!(layout.sheets[&Sheet::Fog].y, 576);
+        // Hills (288 tall) do not fit under them, so they start the second column
+        assert_eq!(
+            layout.sheets[&Sheet::Hills],
+            Placement {
+                x: 1152,
+                y: 0,
+                width: 512,
+                height: 288
+            }
+        );
+        assert_eq!(layout.sheets[&Sheet::Mountains].y, 288);
+        assert_eq!((layout.width, layout.height), (1152 + 512, 1152));
+    }
+
+    #[test]
+    fn test_packed_sheets_do_not_overlap() {
+        let sizes: Vec<(Sheet, u32, u32)> = (0..6)
+            .map(|i| (Sheet::Base(i), 1152, 576))
+            .chain([
+                (Sheet::Fog, 1152, 576),
+                (Sheet::GrasslandForests, 1000, 884),
+                (Sheet::PlainsForests, 1000, 884),
+                (Sheet::Hills, 512, 288),
+                (Sheet::Mountains, 512, 352),
+            ])
+            .collect();
+        let layout = AtlasLayout::pack(&sizes, 2048);
+
+        let placed: Vec<Placement> = layout.sheets.values().copied().collect();
+        assert_eq!(placed.len(), sizes.len());
+        for (i, a) in placed.iter().enumerate() {
+            assert!(a.x + a.width <= layout.width && a.y + a.height <= layout.height);
+            assert!(a.y + a.height <= 2048);
+            for b in &placed[i + 1..] {
+                let apart = a.x + a.width <= b.x
+                    || b.x + b.width <= a.x
+                    || a.y + a.height <= b.y
+                    || b.y + b.height <= a.y;
+                assert!(apart, "{a:?} overlaps {b:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn test_cell_is_offset_by_the_sheet_placement() {
+        let layout = AtlasLayout::pack(
+            &[(Sheet::Base(0), 1152, 576), (Sheet::Hills, 512, 288)],
+            576,
+        );
+        assert_eq!((layout.width, layout.height), (1664, 576));
+
+        // Hill sheets are 4×4: index 6 is column 2, row 1 of 128×72 cells
+        let sprite = layout.grid_cell(Sheet::Hills, RELIEF_GRID, 6).unwrap();
+        assert_eq!((sprite.width, sprite.height), (128, 72));
+        assert_eq!(
+            sprite.atlas_rect,
+            [
+                (1152.0 + 256.0) / 1664.0,
+                72.0 / 576.0,
+                128.0 / 1664.0,
+                72.0 / 576.0
+            ]
+        );
+    }
+
+    #[test]
+    fn test_cell_outside_the_sheet_is_none() {
+        let layout = AtlasLayout::pack(&[(Sheet::GrasslandForests, 1000, 884)], 4096);
+        assert!(layout
+            .cell(Sheet::GrasslandForests, FOREST_CELL, 6, 9)
+            .is_some());
+        assert!(layout
+            .cell(Sheet::GrasslandForests, FOREST_CELL, 7, 0)
+            .is_none());
+        assert!(layout
+            .cell(Sheet::GrasslandForests, FOREST_CELL, 0, 10)
+            .is_none());
+        assert!(layout.cell(Sheet::Hills, (128, 72), 0, 0).is_none());
+    }
+
+    #[test]
+    fn test_junction_index_weights_corners_n_w_e_s() {
+        // xtgc slots: Tundra = 0, Grassland = 1, Coast = 2
+        let xtgc = sheet_named("xtgc.pcx");
+        assert_eq!(
+            junction_sprite([Tundra, Grassland, Coast, Tundra], ALL_LOADED),
+            Some((xtgc, 1 * 3 + 2 * 9))
+        );
+        assert_eq!(
+            junction_sprite([Grassland, Tundra, Tundra, Coast], ALL_LOADED),
+            Some((xtgc, 1 + 2 * 27))
+        );
+    }
+
+    #[test]
+    fn test_junction_uses_the_sheet_covering_the_most_corners() {
+        let (sheet, _) = junction_sprite([Desert, Plains, Coast, Coast], ALL_LOADED).unwrap();
+        assert_eq!(sheet, sheet_named("xdpc.pcx"));
+    }
+
+    #[test]
+    fn test_junction_corner_missing_from_the_sheet_borrows_a_neighbor() {
+        // No sheet has ice: the ice corner is drawn as the first terrain that fits
+        let with_ice = junction_sprite([Tundra, Ice, Tundra, Tundra], ALL_LOADED);
+        let without = junction_sprite([Tundra, Tundra, Tundra, Tundra], ALL_LOADED);
+        assert_eq!(with_ice, without);
+        assert_eq!(junction_sprite([Ice; 4], ALL_LOADED), None);
+    }
+
+    #[test]
+    fn test_junction_skips_sheets_that_are_not_loaded() {
+        let xdgp = sheet_named("xdgp.pcx");
+        let (sheet, _) = junction_sprite([Plains; 4], |index| index == xdgp).unwrap();
+        assert_eq!(sheet, xdgp);
+        assert_eq!(junction_sprite([Plains; 4], |_| false), None);
+    }
+
+    #[test]
+    fn test_forest_variants_cycle_through_both_rows_of_their_group() {
+        // Small forests: rows 6 and 7, five sprites each
+        assert_eq!(ForestKind::SmallForest.cell(0), (0, 6));
+        assert_eq!(ForestKind::SmallForest.cell(4), (4, 6));
+        assert_eq!(ForestKind::SmallForest.cell(7), (2, 7));
+        assert_eq!(ForestKind::SmallForest.cell(10), (0, 6));
+        // Large jungle: rows 0 and 1, four each; pines: rows 8 and 9, six each
+        assert_eq!(ForestKind::LargeJungle.cell(7), (3, 1));
+        assert_eq!(ForestKind::Pine.cell(11), (5, 9));
+    }
+
+    #[test]
+    fn test_every_forest_variant_is_on_the_sheet() {
+        let layout = AtlasLayout::pack(&[(Sheet::GrasslandForests, 1000, 884)], 4096);
+        for kind in [
+            ForestKind::LargeJungle,
+            ForestKind::SmallJungle,
+            ForestKind::LargeForest,
+            ForestKind::SmallForest,
+            ForestKind::Pine,
+        ] {
+            for variant in 0..12 {
+                let (col, row) = kind.cell(variant);
+                assert!(
+                    layout
+                        .cell(Sheet::GrasslandForests, FOREST_CELL, col, row)
+                        .is_some(),
+                    "{kind:?} variant {variant}"
+                );
+            }
+        }
+    }
 }

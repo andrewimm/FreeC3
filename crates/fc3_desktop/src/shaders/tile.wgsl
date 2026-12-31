@@ -1,8 +1,8 @@
 // Tile instanced rendering shader — isometric diamond tiles on the game grid.
-// Renders per-tile features (hills, vegetation, grid lines, territory borders) with
-// alpha blending over the base terrain, which terrain.wgsl draws from junction
-// sprites. With base_alpha = 1 the tile is a flat-colored diamond instead (minimap,
-// city view, and the no-assets fallback).
+// Renders grid lines and territory borders with alpha blending over the textured map
+// (base terrain from terrain.wgsl, features from map_sprite.wgsl). With base_alpha = 1
+// the tile is a flat-colored diamond instead (minimap, city view, and the no-assets
+// fallback).
 
 struct CameraUniform {
     center: vec2<f32>,
@@ -17,17 +17,12 @@ struct CameraUniform {
 @group(0) @binding(0)
 var<uniform> camera: CameraUniform;
 
-@group(1) @binding(0) var terrain_texture: texture_2d<f32>;
-@group(1) @binding(1) var terrain_sampler: sampler;
-
 struct TileInstance {
     @location(0) position: vec2<f32>,
     @location(1) color: vec3<f32>,
     @location(2) border_color: vec3<f32>,
     @location(3) border_mask: f32,     // 4-bit bitmask: N=1, E=2, S=4, W=8
-    @location(4) base_alpha: f32,      // 1.0 = fill the diamond with color; 0.0 = features only
-    @location(5) overlay_rect: vec4<f32>, // hill overlay [u, v, w, h] in atlas UV space; all-zero = none
-    @location(6) veg_rect: vec4<f32>,  // vegetation overlay (forest/jungle); all-zero = none
+    @location(4) base_alpha: f32,      // 1.0 = fill the diamond with color; 0.0 = grid and borders only
 };
 
 struct VertexOutput {
@@ -37,8 +32,6 @@ struct VertexOutput {
     @location(2) border_color: vec3<f32>,
     @location(3) border_mask: f32,
     @location(4) base_alpha: f32,
-    @location(5) overlay_rect: vec4<f32>,
-    @location(6) veg_rect: vec4<f32>,
 };
 
 // Diamond vertices relative to iso center (width=2, height=1 in iso space)
@@ -92,32 +85,12 @@ fn vs_main(
     out.border_color = instance.border_color;
     out.border_mask = instance.border_mask;
     out.base_alpha = instance.base_alpha;
-    out.overlay_rect = instance.overlay_rect;
-    out.veg_rect = instance.veg_rect;
     return out;
 }
 
 @fragment
 fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     var color = vec4<f32>(in.color, in.base_alpha);
-
-    // Hill overlay
-    if in.overlay_rect.z > 0.0 {
-        let overlay_uv = in.overlay_rect.xy + in.local_uv * in.overlay_rect.zw;
-        let overlay = textureSampleLevel(terrain_texture, terrain_sampler, overlay_uv, 0.0);
-        if overlay.a > 0.5 {
-            color = vec4<f32>(overlay.rgb, 1.0);
-        }
-    }
-
-    // Vegetation overlay (forest/jungle): on top of terrain+hills
-    if in.veg_rect.z > 0.0 {
-        let veg_uv = in.veg_rect.xy + in.local_uv * in.veg_rect.zw;
-        let veg = textureSampleLevel(terrain_texture, terrain_sampler, veg_uv, 0.0);
-        if veg.a > 0.5 {
-            color = vec4<f32>(veg.rgb, 1.0);
-        }
-    }
 
     let uv = in.local_uv;
     let d_sum = uv.x + uv.y;

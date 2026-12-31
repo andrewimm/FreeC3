@@ -7,8 +7,8 @@ use winit::window::Window;
 use crate::camera::CameraUniform;
 use crate::city_atlas::CityAtlas;
 use crate::instances::{
-    CityInstance, JunctionInstance, PathLineInstance, SelectionCircleInstance, TileInstance,
-    UIRectInstance, UITexturedRectInstance, UnitInstance,
+    CityInstance, JunctionInstance, PathLineInstance, SelectionCircleInstance, SpriteInstance,
+    TileInstance, UIRectInstance, UITexturedRectInstance, UnitInstance,
 };
 use crate::terrain_atlas::TerrainAtlas;
 use crate::ui_atlas::UIAtlas;
@@ -48,9 +48,11 @@ pub struct Renderer {
     pub unit_atlas: UnitAtlasSet,
 
     // Pipelines
-    // Map surface, in draw order: base terrain (junction sprites), per-tile features,
-    // then fog of war (junction sprites again, multiply-blended).
+    // Map surface, in draw order: base terrain (junction sprites), terrain features
+    // (sprites on tiles), grid and borders, then fog of war (junction sprites again,
+    // multiply-blended).
     pub terrain_pipeline: wgpu::RenderPipeline,
+    pub sprite_pipeline: wgpu::RenderPipeline,
     pub tile_pipeline: wgpu::RenderPipeline,
     pub fog_pipeline: wgpu::RenderPipeline,
     pub unit_pipeline: wgpu::RenderPipeline,
@@ -85,6 +87,8 @@ pub struct Renderer {
     // Instance buffers (rebuilt each frame)
     pub junction_buffer: Option<wgpu::Buffer>,
     pub junction_count: u32,
+    pub feature_buffer: Option<wgpu::Buffer>,
+    pub feature_count: u32,
     pub tile_buffer: Option<wgpu::Buffer>,
     pub tile_count: u32,
     pub unit_buffer: Option<wgpu::Buffer>,
@@ -249,12 +253,17 @@ impl Renderer {
             &terrain_atlas.bind_group_layout,
             surface_format,
         );
-        let tile_pipeline = Self::create_tile_pipeline(
+        let sprite_pipeline = Self::create_textured_pipeline(
             &device,
             &camera_bind_group_layout,
             &terrain_atlas.bind_group_layout,
             surface_format,
+            "map_sprite",
+            include_str!("shaders/map_sprite.wgsl"),
+            SpriteInstance::desc(),
         );
+        let tile_pipeline =
+            Self::create_tile_pipeline(&device, &camera_bind_group_layout, surface_format);
         let unit_pipeline = Self::create_textured_pipeline(
             &device,
             &camera_bind_group_layout,
@@ -425,6 +434,7 @@ impl Renderer {
             minimap_camera_buffer,
             minimap_camera_bind_group,
             terrain_atlas,
+            sprite_pipeline,
             city_atlas,
             unit_atlas,
             terrain_pipeline,
@@ -447,6 +457,8 @@ impl Renderer {
             ui_chrome_batches: Vec::new(),
             junction_buffer: None,
             junction_count: 0,
+            feature_buffer: None,
+            feature_count: 0,
             tile_buffer: None,
             tile_count: 0,
             unit_buffer: None,
@@ -484,7 +496,6 @@ impl Renderer {
     fn create_tile_pipeline(
         device: &wgpu::Device,
         camera_layout: &wgpu::BindGroupLayout,
-        atlas_layout: &wgpu::BindGroupLayout,
         format: wgpu::TextureFormat,
     ) -> wgpu::RenderPipeline {
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
@@ -494,7 +505,7 @@ impl Renderer {
 
         let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("tile"),
-            bind_group_layouts: &[camera_layout, atlas_layout],
+            bind_group_layouts: &[camera_layout],
             ..Default::default()
         });
 
@@ -759,6 +770,22 @@ impl Renderer {
         self.junction_buffer = Some(self.device.create_buffer_init(
             &wgpu::util::BufferInitDescriptor {
                 label: Some("junction_instances"),
+                contents: bytemuck::cast_slice(instances),
+                usage: wgpu::BufferUsages::VERTEX,
+            },
+        ));
+    }
+
+    /// Terrain feature sprites, already sorted back to front.
+    pub fn upload_features(&mut self, instances: &[SpriteInstance]) {
+        self.feature_count = instances.len() as u32;
+        if instances.is_empty() {
+            self.feature_buffer = None;
+            return;
+        }
+        self.feature_buffer = Some(self.device.create_buffer_init(
+            &wgpu::util::BufferInitDescriptor {
+                label: Some("feature_instances"),
                 contents: bytemuck::cast_slice(instances),
                 usage: wgpu::BufferUsages::VERTEX,
             },
@@ -1142,16 +1169,24 @@ impl Renderer {
                 render_pass.draw(0..6, 0..self.junction_count);
             }
 
-            // Pass 1b: Per-tile features (hills, vegetation, grid, borders)
+            // Pass 1b: Terrain features (hills, mountains, forests), back to front
+            if let Some(ref buf) = self.feature_buffer {
+                render_pass.set_pipeline(&self.sprite_pipeline);
+                render_pass.set_bind_group(0, &self.camera_bind_group, &[]);
+                render_pass.set_bind_group(1, &self.terrain_atlas.bind_group, &[]);
+                render_pass.set_vertex_buffer(0, buf.slice(..));
+                render_pass.draw(0..6, 0..self.feature_count);
+            }
+
+            // Pass 1c: Grid lines and territory borders
             if let Some(ref buf) = self.tile_buffer {
                 render_pass.set_pipeline(&self.tile_pipeline);
                 render_pass.set_bind_group(0, &self.camera_bind_group, &[]);
-                render_pass.set_bind_group(1, &self.terrain_atlas.bind_group, &[]);
                 render_pass.set_vertex_buffer(0, buf.slice(..));
                 render_pass.draw(0..6, 0..self.tile_count);
             }
 
-            // Pass 1c: Fog of war over the map surface (same junction instances)
+            // Pass 1d: Fog of war over the map surface (same junction instances)
             if let Some(ref buf) = self.junction_buffer {
                 render_pass.set_pipeline(&self.fog_pipeline);
                 render_pass.set_bind_group(0, &self.camera_bind_group, &[]);
@@ -1248,7 +1283,6 @@ impl Renderer {
                 render_pass.set_viewport(rect[0], rect[1], rect[2], rect[3], 0.0, 1.0);
                 render_pass.set_pipeline(&self.tile_pipeline);
                 render_pass.set_bind_group(0, &self.minimap_camera_bind_group, &[]);
-                render_pass.set_bind_group(1, &self.terrain_atlas.bind_group, &[]);
                 render_pass.set_vertex_buffer(0, buf.slice(..));
                 render_pass.draw(0..6, 0..self.minimap_tile_count);
 

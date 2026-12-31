@@ -88,6 +88,27 @@ impl MapShape {
     }
 }
 
+impl MapShape {
+    /// The tile at an offset from (x, y), or None where that is past the edge of a
+    /// non-wrapping axis.
+    pub fn neighbor(&self, x: u32, y: u32, dx: i32, dy: i32) -> Option<(u32, u32)> {
+        let step = |v: u32, d: i32, size: u32, wrap: bool| -> Option<u32> {
+            let moved = v as i32 + d;
+            if wrap {
+                Some(moved.rem_euclid(size as i32) as u32)
+            } else if moved < 0 || moved >= size as i32 {
+                None
+            } else {
+                Some(moved as u32)
+            }
+        };
+        Some((
+            step(x, dx, self.width, self.wrap_x)?,
+            step(y, dy, self.height, self.wrap_y)?,
+        ))
+    }
+}
+
 /// One junction between four tiles. Corner arrays are ordered [N, W, E, S], matching
 /// the sprite sheets.
 #[derive(Debug, Clone, PartialEq)]
@@ -99,12 +120,12 @@ pub struct Junction {
     pub fog_levels: [u32; 4],
 }
 
-/// The terrain sheets have no hill terrain; hills are an overlay drawn on grassland.
+/// The terrain sheets have no hills or mountains: those are sprites standing on
+/// grassland (see `features.rs`).
 fn base_terrain(t: Terrain) -> Terrain {
-    if t == Terrain::Hill {
-        Terrain::Grassland
-    } else {
-        t
+    match t {
+        Terrain::Hill | Terrain::Mountain => Terrain::Grassland,
+        other => other,
     }
 }
 
@@ -310,10 +331,21 @@ mod tests {
     }
 
     #[test]
-    fn test_hills_use_grassland_base_terrain() {
-        let known = lone_visible_tile(TORUS, (5, 5), Terrain::Hill);
-        let junctions = junctions(TORUS, &known);
-        assert_eq!(find(&junctions, (5, 5)).terrains[0], Terrain::Grassland);
+    fn test_hills_and_mountains_use_grassland_base_terrain() {
+        for relief in [Terrain::Hill, Terrain::Mountain] {
+            let known = lone_visible_tile(TORUS, (5, 5), relief);
+            let junctions = junctions(TORUS, &known);
+            assert_eq!(find(&junctions, (5, 5)).terrains[0], Terrain::Grassland);
+        }
+    }
+
+    #[test]
+    fn test_neighbor_wraps_or_stops_at_the_map_edge() {
+        assert_eq!(TORUS.neighbor(0, 0, -1, 0), Some((19, 0)));
+        assert_eq!(TORUS.neighbor(19, 19, 0, 1), Some((19, 0)));
+        assert_eq!(FLAT.neighbor(0, 0, -1, 0), None);
+        assert_eq!(FLAT.neighbor(19, 19, 0, 1), None);
+        assert_eq!(FLAT.neighbor(3, 4, 1, -1), Some((4, 3)));
     }
 
     fn instance_at(i: i32, j: i32) -> JunctionInstance {

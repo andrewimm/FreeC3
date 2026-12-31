@@ -20,7 +20,7 @@ use fc3_core::ai::{Agent, SimpleAgent};
 use fc3_core::engine::{Engine, GameConfig};
 use fc3_core::id::UnitId;
 use fc3_core::protocol::{Command, Event, PlayerView, TileSnapshot};
-use fc3_core::tile::{Terrain, Vegetation, Visibility};
+use fc3_core::tile::{Vegetation, Visibility};
 use fc3_core::types::{PlayerId, TileCoord};
 use fc3_core::world::WorldConfig;
 
@@ -30,6 +30,7 @@ mod camera;
 mod city_atlas;
 mod city_view;
 mod colors;
+mod features;
 mod ini;
 mod input;
 mod instances;
@@ -51,10 +52,11 @@ use city_view::CityViewData;
 use colors::{
     improvement_tint, ownership_tint, player_color, road_tint, terrain_color, vegetation_tint,
 };
+use features::{build_feature_instances, wrap_back_to_front};
 use input::{InputState, DOUBLE_CLICK_MS};
 use instances::{
-    CityInstance, JunctionInstance, PathLineInstance, SelectionCircleInstance, TileInstance,
-    UIRectInstance, UITexturedRectInstance, UnitInstance,
+    CityInstance, JunctionInstance, PathLineInstance, SelectionCircleInstance, SpriteInstance,
+    TileInstance, UIRectInstance, UITexturedRectInstance, UnitInstance,
 };
 use junctions::{apply_wrap_junction, build_junction_instances, known_tiles, MapShape};
 use renderer::{Renderer, UnitDrawBatch};
@@ -345,46 +347,33 @@ const BANNER_POP_FONT: f32 = 14.0;
 
 /// Build the map surface: junction sprites for base terrain and fog of war, and
 /// per-tile instances for everything that sits on a game tile.
-fn build_tile_instances(
+/// The map surface as GPU instances, before wrapping: one list per render pass.
+struct MapInstances {
+    junctions: Vec<JunctionInstance>,
+    features: Vec<SpriteInstance>,
+    tiles: Vec<TileInstance>,
+}
+
+fn build_map_instances(
     view: &PlayerView,
     flash_tiles: &[(fc3_core::types::TileCoord, f32)],
     overlays: &TileOverlays,
     terrain_atlas: &terrain_atlas::TerrainAtlas,
-) -> (Vec<JunctionInstance>, Vec<TileInstance>) {
-    // Without terrain sheets there are no junction sprites: tiles are flat-colored
-    // diamonds and fog is a plain per-tile dim.
+) -> MapInstances {
+    // Without terrain sheets there are no sprites: tiles are flat-colored diamonds
+    // and fog is a plain per-tile dim.
     let textured = terrain_atlas.has_terrain();
 
     let shape = MapShape::of(view);
     let known = known_tiles(view);
 
-    let junctions = if textured {
-        build_junction_instances(shape, &known, terrain_atlas)
+    let (junctions, features) = if textured {
+        (
+            build_junction_instances(shape, &known, terrain_atlas),
+            build_feature_instances(view, shape, &known, terrain_atlas),
+        )
     } else {
-        Vec::new()
-    };
-
-    // Hill and vegetation overlay sprites for a tile
-    let feature_rects = |coord: TileCoord, terrain: Terrain, vegetation| -> ([f32; 4], [f32; 4]) {
-        let overlay_rect = if terrain == Terrain::Hill {
-            let is_elevated = |dx: i32, dy: i32| -> bool {
-                let key = shape.resolve(coord.x as i32 + dx, coord.y as i32 + dy);
-                let t = known.get(&key).map_or(terrain, |(t, _)| *t);
-                matches!(t, Terrain::Hill | Terrain::Mountain)
-            };
-            // Diagonal neighbors: [NW, NE, SE, SW]
-            terrain_atlas.get_hill_rect([
-                is_elevated(-1, -1),
-                is_elevated(1, -1),
-                is_elevated(1, 1),
-                is_elevated(-1, 1),
-            ])
-        } else {
-            [0.0; 4]
-        };
-        let veg_variant = (coord.x + coord.y) % 4;
-        let veg_rect = terrain_atlas.get_vegetation_rect(terrain, vegetation, veg_variant);
-        (overlay_rect, veg_rect)
+        (Vec::new(), Vec::new())
     };
 
     let mut instances = Vec::with_capacity(view.visible_tiles.len() + view.fringe_tiles.len());
@@ -444,7 +433,6 @@ fn build_tile_instances(
             view.wrap_y,
         );
         let border_color = tile.owner.map(player_color).unwrap_or([0.0; 3]);
-        let (overlay_rect, veg_rect) = feature_rects(tile.coord, tile.terrain, tile.vegetation);
 
         instances.push(TileInstance {
             position: [tile.coord.x as f32, tile.coord.y as f32],
@@ -452,30 +440,28 @@ fn build_tile_instances(
             border_color,
             border_mask: border_mask as f32,
             base_alpha: if textured { 0.0 } else { 1.0 },
-            overlay_rect,
-            veg_rect,
         });
     }
 
     // Fringe tiles: undiscovered neighbors of discovered tiles. The fog fades to
-    // black toward their centers, so their features show through only faintly.
+    // black toward their centers, so their grid lines show through only faintly.
     if textured {
         for fringe in &view.fringe_tiles {
-            let (overlay_rect, veg_rect) =
-                feature_rects(fringe.coord, fringe.terrain, fringe.vegetation);
             instances.push(TileInstance {
                 position: [fringe.coord.x as f32, fringe.coord.y as f32],
                 color: [0.0; 3],
                 border_color: [0.0; 3],
                 border_mask: 0.0,
                 base_alpha: 0.0,
-                overlay_rect,
-                veg_rect,
             });
         }
     }
 
-    (junctions, instances)
+    MapInstances {
+        junctions,
+        features,
+        tiles: instances,
+    }
 }
 
 /// Look up a unit's type name from the engine (for animation duration lookup).
@@ -2539,11 +2525,12 @@ impl DesktopApp {
             selection_pulse,
         };
 
-        let (junctions, tiles) =
-            build_tile_instances(view, &flash_tiles, &overlays, &rs.renderer.terrain_atlas);
+        let map = build_map_instances(view, &flash_tiles, &overlays, &rs.renderer.terrain_atlas);
         let junction_instances =
-            apply_wrap_junction(&junctions, &wrap_offsets, view.map_height, view.wrap_y);
-        let tile_instances = apply_wrap_tile(&tiles, &wrap_offsets);
+            apply_wrap_junction(&map.junctions, &wrap_offsets, view.map_height, view.wrap_y);
+        let feature_instances =
+            wrap_back_to_front(&map.features, &wrap_offsets, view.map_height, view.wrap_y);
+        let tile_instances = apply_wrap_tile(&map.tiles, &wrap_offsets);
         let path_line_instances = apply_wrap_path_line(&path_lines, &wrap_offsets);
 
         // Build selection circle instance for the selected unit's tile
@@ -2936,6 +2923,7 @@ impl DesktopApp {
             .update(&rs.renderer.queue, Resolution { width, height });
 
         rs.renderer.upload_junctions(&junction_instances);
+        rs.renderer.upload_features(&feature_instances);
         rs.renderer.upload_tiles(&tile_instances);
         rs.renderer.upload_path_lines(&path_line_instances);
         rs.renderer
@@ -3490,11 +3478,12 @@ impl DesktopApp {
             selection_pulse: 0.0,
         };
 
-        let (junctions, tiles) =
-            build_tile_instances(view, &[], &overlays, &rs.renderer.terrain_atlas);
+        let map = build_map_instances(view, &[], &overlays, &rs.renderer.terrain_atlas);
         let junction_instances =
-            apply_wrap_junction(&junctions, &wrap_offsets, view.map_height, view.wrap_y);
-        let tile_instances = apply_wrap_tile(&tiles, &wrap_offsets);
+            apply_wrap_junction(&map.junctions, &wrap_offsets, view.map_height, view.wrap_y);
+        let feature_instances =
+            wrap_back_to_front(&map.features, &wrap_offsets, view.map_height, view.wrap_y);
+        let tile_instances = apply_wrap_tile(&map.tiles, &wrap_offsets);
         let (raw_units, raw_batches) = build_unit_instances(
             view,
             &game.animations,
@@ -3524,6 +3513,7 @@ impl DesktopApp {
             .update(&rs.renderer.queue, Resolution { width, height });
 
         rs.renderer.upload_junctions(&junction_instances);
+        rs.renderer.upload_features(&feature_instances);
         rs.renderer.upload_tiles(&tile_instances);
         rs.renderer.upload_path_lines(&[]);
         rs.renderer.upload_selection_circles(&[]);
@@ -3804,8 +3794,6 @@ impl DesktopApp {
                 border_color: [0.0; 3],
                 border_mask: 0.0,
                 base_alpha: 1.0,
-                overlay_rect: [0.0; 4],
-                veg_rect: [0.0; 4],
             });
         }
 
@@ -3849,6 +3837,7 @@ impl DesktopApp {
 
         // Clear main tile/unit/city/path buffers
         rs.renderer.upload_junctions(&[]);
+        rs.renderer.upload_features(&[]);
         rs.renderer.upload_tiles(&[]);
         rs.renderer.upload_path_lines(&[]);
         rs.renderer.upload_selection_circles(&[]);
@@ -4203,8 +4192,6 @@ fn build_minimap_tiles(view: &PlayerView) -> Vec<TileInstance> {
             border_color: [0.0; 3],
             border_mask: 0.0,
             base_alpha: 1.0,
-            overlay_rect: [0.0; 4],
-            veg_rect: [0.0; 4],
         });
     }
 
