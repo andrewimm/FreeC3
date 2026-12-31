@@ -70,18 +70,18 @@ pub fn register(lua: &Lua) -> LuaResult<()> {
 
                 let ut = UnitType {
                     id: UnitTypeId(0), // will be overwritten by register()
-                    name,
+                    name: name.into(),
                     attack,
                     defense,
                     movement,
                     max_hp,
                     cost,
-                    category,
+                    category: category.into(),
                     traits,
                     actions,
                     replaces,
                     requires_civ,
-                    art_ini,
+                    art_ini: art_ini.map(Into::into),
                 };
 
                 world.unit_types.register(ut)
@@ -125,15 +125,15 @@ pub fn register(lua: &Lua) -> LuaResult<()> {
                 None => return Ok(Value::Nil),
             };
             let val: Value = match field.as_str() {
-                "name" => Value::String(lua.create_string(&ut.name)?),
+                "name" => Value::String(lua.create_string(&*ut.name)?),
                 "attack" => Value::Integer(ut.attack as i64),
                 "defense" => Value::Integer(ut.defense as i64),
                 "movement" => Value::Integer(ut.movement as i64),
                 "max_hp" => Value::Integer(ut.max_hp as i64),
                 "cost" => Value::Integer(ut.cost as i64),
-                "category" => Value::String(lua.create_string(&ut.category)?),
+                "category" => Value::String(lua.create_string(&*ut.category)?),
                 "art_ini" => match &ut.art_ini {
-                    Some(s) => Value::String(lua.create_string(s)?),
+                    Some(s) => Value::String(lua.create_string(&**s)?),
                     None => Value::Nil,
                 },
                 _ => Value::Nil,
@@ -208,7 +208,7 @@ mod tests {
         assert_eq!(ut.movement, 1);
         assert_eq!(ut.max_hp, 3);
         assert_eq!(ut.cost, 10);
-        assert_eq!(ut.category, "melee");
+        assert_eq!(&*ut.category, "melee");
     }
 
     #[test]

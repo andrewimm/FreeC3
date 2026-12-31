@@ -234,7 +234,7 @@ pub fn build_unit_instances(
         let unit = &view.known_units[unit_idx];
         let visual_pos = animations.visual_position(unit.id, unit.position);
         let color = player_color(unit.owner).to_linear();
-        let shape = if unit.category == "civilian" {
+        let shape = if &*unit.category == "civilian" {
             1.0
         } else {
             0.0

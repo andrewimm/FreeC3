@@ -158,13 +158,13 @@ mod tests {
     fn make_warrior() -> UnitType {
         UnitType {
             id: UnitTypeId(0),
-            name: "warrior".to_string(),
+            name: "warrior".into(),
             attack: 1,
             defense: 1,
             movement: 1,
             max_hp: 3,
             cost: 10,
-            category: "melee".to_string(),
+            category: "melee".into(),
             traits: vec![],
             actions: vec![],
             replaces: None,

@@ -268,7 +268,7 @@ impl Engine {
             .filter_map(|ut| {
                 ut.art_ini
                     .as_ref()
-                    .map(|ini| (ut.name.clone(), ini.clone()))
+                    .map(|ini| (ut.name.to_string(), ini.to_string()))
             })
             .collect()
     }

@@ -88,7 +88,7 @@ impl SimpleAgent {
     fn has_unit(view: &PlayerView, unit_type: &str) -> bool {
         view.known_units
             .iter()
-            .any(|u| u.owner == view.player && u.unit_type_name == unit_type)
+            .any(|u| u.owner == view.player && &*u.unit_type_name == unit_type)
     }
 
     /// Whether a land unit can stand on this terrain.
@@ -216,7 +216,7 @@ impl SimpleAgent {
     }
 
     fn is_civilian(unit: &UnitSnapshot) -> bool {
-        unit.unit_type_name == "settler" || unit.unit_type_name == "worker"
+        matches!(&*unit.unit_type_name, "settler" | "worker")
     }
 
     /// Research the cheapest available tech.
@@ -385,7 +385,7 @@ impl SimpleAgent {
                 continue;
             };
 
-            let destination = match unit.unit_type_name.as_str() {
+            let destination = match &*unit.unit_type_name {
                 "worker" => self.explore_step(view, unit, valid_destinations),
                 "settler" => self.settler_step(view, unit, valid_destinations),
                 _ => {
@@ -931,7 +931,7 @@ mod tests {
                     let world = engine.world().borrow();
                     let ut = world.unit_types.get(*unit_type_id).unwrap();
                     assert_ne!(
-                        ut.name, "settler",
+                        &*ut.name, "settler",
                         "AI should not build settler when one already exists"
                     );
                 }

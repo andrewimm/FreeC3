@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use serde::{Deserialize, Serialize};
 
 use crate::id::{CityId, UnitId};
@@ -365,8 +367,8 @@ pub struct FringeTile {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct UnitSnapshot {
     pub id: UnitId,
-    pub unit_type_name: String,
-    pub category: String,
+    pub unit_type_name: Arc<str>,
+    pub category: Arc<str>,
     pub owner: PlayerId,
     pub position: TileCoord,
     pub hp: i32,
@@ -381,7 +383,7 @@ pub struct UnitSnapshot {
     pub current_action_animation: Option<String>,
     pub destination: Option<TileCoord>,
     pub direction: Direction,
-    pub art_ini: Option<String>,
+    pub art_ini: Option<Arc<str>>,
 }
 
 /// Snapshot of a city as seen by a player.

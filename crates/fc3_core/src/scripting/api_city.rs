@@ -50,7 +50,7 @@ pub fn register(lua: &Lua) -> LuaResult<()> {
                 "producing" => match &world.cities.producing[idx] {
                     Some(crate::city::ProductionItem::Unit { unit_type_id }) => {
                         match world.unit_types.get(*unit_type_id) {
-                            Some(ut) => Value::String(lua.create_string(&ut.name)?),
+                            Some(ut) => Value::String(lua.create_string(&*ut.name)?),
                             None => Value::Nil,
                         }
                     }

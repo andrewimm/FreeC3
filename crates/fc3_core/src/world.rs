@@ -144,7 +144,7 @@ impl World {
             ProductionItem::Unit { unit_type_id } => self
                 .unit_types
                 .get(*unit_type_id)
-                .map(|ut| ut.name.clone())
+                .map(|ut| ut.name.to_string())
                 .unwrap_or_default(),
             ProductionItem::Building { building_id } => self
                 .building_registry
@@ -475,13 +475,13 @@ mod tests {
         // Register a unit type and spawn a unit
         let warrior = UnitType {
             id: UnitTypeId(0),
-            name: "warrior".to_string(),
+            name: "warrior".into(),
             attack: 1,
             defense: 1,
             movement: 1,
             max_hp: 3,
             cost: 10,
-            category: "melee".to_string(),
+            category: "melee".into(),
             traits: vec![],
             actions: vec![],
             replaces: None,
@@ -518,13 +518,13 @@ mod tests {
 
         let warrior = UnitType {
             id: UnitTypeId(0),
-            name: "warrior".to_string(),
+            name: "warrior".into(),
             attack: 1,
             defense: 1,
             movement: 1,
             max_hp: 3,
             cost: 10,
-            category: "melee".to_string(),
+            category: "melee".into(),
             traits: vec![],
             actions: vec![],
             replaces: None,
@@ -577,13 +577,13 @@ mod tests {
 
         let warrior = UnitType {
             id: UnitTypeId(0),
-            name: "warrior".to_string(),
+            name: "warrior".into(),
             attack: 1,
             defense: 1,
             movement: 1,
             max_hp: 3,
             cost: 10,
-            category: "melee".to_string(),
+            category: "melee".into(),
             traits: vec![],
             actions: vec![],
             replaces: None,
@@ -616,13 +616,13 @@ mod tests {
 
         let warrior = UnitType {
             id: UnitTypeId(0),
-            name: "warrior".to_string(),
+            name: "warrior".into(),
             attack: 1,
             defense: 1,
             movement: 1,
             max_hp: 3,
             cost: 10,
-            category: "melee".to_string(),
+            category: "melee".into(),
             traits: vec![],
             actions: vec![],
             replaces: None,

@@ -654,7 +654,7 @@ fn render_overworld(game: &mut GameState, rs: &mut RenderState) {
                 })
                 .unwrap_or_default();
             Some(vec![
-                u.unit_type_name.clone(),
+                u.unit_type_name.to_string(),
                 "Regular".to_string(),
                 format!(
                     "{}.{}.{}/{}",

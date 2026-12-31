@@ -234,7 +234,7 @@ fn lookup_unit_type_name(engine: &fc3_core::engine::Engine, unit_id: UnitId) -> 
         .get(unit_id)
         .and_then(|idx| {
             let tid = world.units.unit_type[idx];
-            world.unit_types.get(tid).map(|ut| ut.name.clone())
+            world.unit_types.get(tid).map(|ut| ut.name.to_string())
         })
         .unwrap_or_default()
 }

@@ -106,8 +106,8 @@ impl Engine {
         };
         let ask = || -> mlua::Result<i32> {
             let ctx = self.scripts.lua.create_table()?;
-            ctx.set("unit_type", name)?;
-            ctx.set("unit_category", category)?;
+            ctx.set("unit_type", &*name)?;
+            ctx.set("unit_category", &*category)?;
             ctx.set("terrain", terrain_to_str(terrain))?;
             ctx.set("range", DEFAULT_SIGHT)?;
             self.scripts
