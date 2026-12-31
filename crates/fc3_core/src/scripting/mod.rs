@@ -10,7 +10,7 @@ pub mod api_unit_type;
 
 use std::path::{Path, PathBuf};
 
-use mlua::{Lua, Result as LuaResult};
+use mlua::{Function, Lua, Result as LuaResult, Table};
 
 pub use mlua::Error as LuaError;
 
@@ -111,6 +111,23 @@ impl ScriptEngine {
         self.lua.load(&source).set_name("mod.lua").exec()?;
 
         Ok(())
+    }
+
+    /// Fires an event: runs the handlers registered for it on `context` and
+    /// returns the final context.
+    pub fn fire_hook(&self, event: &str, context: Table) -> LuaResult<Table> {
+        let fire_hook: Function = self.lua.globals().get("fire_hook")?;
+        fire_hook.call((event, context))
+    }
+
+    /// Looks up a callback that a mod gave with a definition, such as
+    /// `can_produce` of `"settler"` in `__unit_type_handlers`.
+    pub fn callback(&self, registry: &str, id: &str, name: &str) -> LuaResult<Option<Function>> {
+        let registry: Table = self.lua.globals().get(registry)?;
+        match registry.get::<Option<Table>>(id)? {
+            Some(callbacks) => callbacks.get(name),
+            None => Ok(None),
+        }
     }
 
     /// Helper to resolve a mod directory relative to the workspace root.

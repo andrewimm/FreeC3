@@ -1,3 +1,5 @@
+use mlua::{Table, Value};
+
 use crate::protocol::{CommandResult, Event, GameError};
 use crate::types::PlayerId;
 
@@ -13,13 +15,7 @@ impl Engine {
         use crate::scripting::api_unit::unit_id_to_lua;
 
         // Validate attacker
-        let (
-            attacker_pos,
-            _attacker_movement,
-            attacker_owner,
-            _attacker_type_name,
-            attacker_attack,
-        ) = {
+        let (attacker_pos, attacker_owner, attacker_attack) = {
             let world = self.world.borrow();
             let idx = match world.units.get(attacker_id) {
                 Some(i) => i,
@@ -31,51 +27,26 @@ impl Engine {
             if world.units.movement[idx] <= 0 {
                 return CommandResult::err(GameError::NotEnoughMovement);
             }
-            let type_id = world.units.unit_type[idx];
-            let type_name = world
-                .unit_types
-                .get(type_id)
-                .map(|t| t.name.clone())
-                .unwrap_or_default();
-            let attack = world.unit_types.get(type_id).map(|t| t.attack).unwrap_or(0);
+            let unit_type = world.unit_types.get(world.units.unit_type[idx]);
             (
                 world.units.position[idx],
-                world.units.movement[idx],
                 world.units.owner[idx],
-                type_name,
-                attack,
+                unit_type.map_or(0, |t| t.attack),
             )
         };
 
         // Validate defender
-        let (
-            defender_pos,
-            defender_owner,
-            _defender_type_name,
-            defender_defense,
-            defender_fortified,
-        ) = {
+        let (defender_pos, defender_owner, defender_defense, defender_fortified) = {
             let world = self.world.borrow();
             let idx = match world.units.get(defender_id) {
                 Some(i) => i,
                 None => return CommandResult::err(GameError::InvalidUnit),
             };
-            let type_id = world.units.unit_type[idx];
-            let type_name = world
-                .unit_types
-                .get(type_id)
-                .map(|t| t.name.clone())
-                .unwrap_or_default();
-            let defense = world
-                .unit_types
-                .get(type_id)
-                .map(|t| t.defense)
-                .unwrap_or(0);
+            let unit_type = world.unit_types.get(world.units.unit_type[idx]);
             (
                 world.units.position[idx],
                 world.units.owner[idx],
-                type_name,
-                defense,
+                unit_type.map_or(0, |t| t.defense),
                 world.units.fortified[idx],
             )
         };
@@ -100,18 +71,14 @@ impl Engine {
             attacker_max_hp,
             defender_hp,
             defender_max_hp,
-            defender_terrain_str,
-            defender_vegetation_str,
+            defender_terrain,
+            defender_vegetation,
             defender_in_city,
         ) = {
             let world = self.world.borrow();
             let a_idx = world.units.get(attacker_id).unwrap();
             let d_idx = world.units.get(defender_id).unwrap();
             let d_tile = world.tiles.idx(defender_pos.x, defender_pos.y);
-            let terrain = world.tiles.terrain[d_tile];
-            let vegetation = world.tiles.vegetation[d_tile];
-            let terrain_str = super::terrain_to_str(terrain);
-            let vegetation_str = super::vegetation_to_str(vegetation);
             let in_city = world
                 .cities
                 .iter_alive()
@@ -121,8 +88,8 @@ impl Engine {
                 world.units.max_hp[a_idx],
                 world.units.hp[d_idx],
                 world.units.max_hp[d_idx],
-                terrain_str.to_string(),
-                vegetation_str.to_string(),
+                world.tiles.terrain[d_tile],
+                world.tiles.vegetation[d_tile],
                 in_city,
             )
         };
@@ -134,54 +101,40 @@ impl Engine {
             tile: defender_pos,
         });
 
-        // Fire on_pre_combat hook to modify strengths (terrain/fortification bonuses)
-        // Then fire on_resolve_combat hook to run combat rounds
-        // Then read back results
-        let lua_attacker = unit_id_to_lua(attacker_id);
-        let lua_defender = unit_id_to_lua(defender_id);
+        // on_pre_combat modifies the strengths (terrain/fortification bonuses) or
+        // cancels the combat, on_resolve_combat runs the combat rounds
+        let fight = || -> mlua::Result<Table> {
+            let lua = &self.scripts.lua;
+            let ctx = lua.create_table()?;
+            ctx.set("attacker_id", unit_id_to_lua(attacker_id))?;
+            ctx.set("defender_id", unit_id_to_lua(defender_id))?;
+            ctx.set("attacker_strength", attacker_attack)?;
+            ctx.set("defender_strength", defender_defense)?;
+            ctx.set("attacker_hp", attacker_hp)?;
+            ctx.set("attacker_max_hp", attacker_max_hp)?;
+            ctx.set("defender_hp", defender_hp)?;
+            ctx.set("defender_max_hp", defender_max_hp)?;
+            ctx.set("defender_terrain", super::terrain_to_str(defender_terrain))?;
+            ctx.set(
+                "defender_vegetation",
+                super::vegetation_to_str(defender_vegetation),
+            )?;
+            ctx.set("defender_fortified", defender_fortified)?;
+            ctx.set("defender_in_city", defender_in_city)?;
+            ctx.set("rounds", lua.create_table()?)?;
 
-        let combat_code = format!(
-            r#"
-            local ctx = {{
-                attacker_id = {attacker_id},
-                defender_id = {defender_id},
-                attacker_strength = {attacker_strength},
-                defender_strength = {defender_strength},
-                attacker_hp = {attacker_hp},
-                attacker_max_hp = {attacker_max_hp},
-                defender_hp = {defender_hp},
-                defender_max_hp = {defender_max_hp},
-                defender_terrain = "{defender_terrain}",
-                defender_vegetation = "{defender_vegetation}",
-                defender_fortified = {defender_fortified},
-                defender_in_city = {defender_in_city},
-                rounds = {{}}
-            }}
-            ctx = fire_hook("on_pre_combat", ctx)
-            if ctx.__cancelled then
-                return {{ cancelled = true, reason = ctx.__cancel_reason or "cancelled" }}
-            end
-            ctx = fire_hook("on_resolve_combat", ctx)
-            ctx = fire_hook("on_post_combat", ctx)
-            return ctx
-            "#,
-            attacker_id = lua_attacker,
-            defender_id = lua_defender,
-            attacker_strength = attacker_attack,
-            defender_strength = defender_defense,
-            attacker_hp = attacker_hp,
-            attacker_max_hp = attacker_max_hp,
-            defender_hp = defender_hp,
-            defender_max_hp = defender_max_hp,
-            defender_terrain = defender_terrain_str,
-            defender_vegetation = defender_vegetation_str,
-            defender_fortified = if defender_fortified { "true" } else { "false" },
-            defender_in_city = if defender_in_city { "true" } else { "false" },
-        );
+            let ctx = self.scripts.fire_hook("on_pre_combat", ctx)?;
+            if ctx.get::<bool>("__cancelled")? {
+                let cancelled = lua.create_table()?;
+                cancelled.set("cancelled", true)?;
+                cancelled.set("reason", ctx.get::<Value>("__cancel_reason")?)?;
+                return Ok(cancelled);
+            }
+            let ctx = self.scripts.fire_hook("on_resolve_combat", ctx)?;
+            self.scripts.fire_hook("on_post_combat", ctx)
+        };
 
-        let result = self.scripts.lua.load(&combat_code).eval::<mlua::Table>();
-
-        let (final_attacker_hp, final_defender_hp, combat_rounds) = match result {
+        let (final_attacker_hp, final_defender_hp, combat_rounds) = match fight() {
             Ok(table) => {
                 // Check if combat was cancelled
                 if table.get::<bool>("cancelled").unwrap_or(false) {

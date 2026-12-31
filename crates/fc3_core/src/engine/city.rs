@@ -1,8 +1,12 @@
+use mlua::Table;
+
 use crate::id::CityId;
 use crate::protocol::{CommandResult, Event, GameError};
+use crate::scripting::api_city::city_id_to_lua;
+use crate::tile::Terrain;
 use crate::types::{PlayerId, TileCoord};
 
-use super::Engine;
+use super::{blocked_reason, Engine};
 
 impl Engine {
     /// Automatically sets the cheapest available production for a city.
@@ -130,47 +134,32 @@ impl Engine {
 
     /// Calculates the yield (food, shields, commerce) for a tile by firing the Lua hook.
     pub fn calculate_tile_yield(&self, x: u32, y: u32) -> (i32, i32, i32) {
-        let (terrain_str, vegetation_str, road_level, improvement) = {
+        let (terrain, vegetation, road_level, improvement) = {
             let world = self.world.borrow();
             let tile_idx = world.tiles.idx(x, y);
-            let terrain = super::terrain_to_str(world.tiles.terrain[tile_idx]);
-            let vegetation = super::vegetation_to_str(world.tiles.vegetation[tile_idx]);
             (
-                terrain.to_string(),
-                vegetation.to_string(),
+                world.tiles.terrain[tile_idx],
+                world.tiles.vegetation[tile_idx],
                 world.tiles.road_level[tile_idx],
                 world.tiles.improvement[tile_idx],
             )
         };
 
-        let improvement_str = match improvement {
-            Some(id) => format!("{}", id.0),
-            None => "nil".to_string(),
+        let fire = || -> mlua::Result<Table> {
+            let ctx = self.scripts.lua.create_table()?;
+            ctx.set("x", x)?;
+            ctx.set("y", y)?;
+            ctx.set("terrain", super::terrain_to_str(terrain))?;
+            ctx.set("vegetation", super::vegetation_to_str(vegetation))?;
+            ctx.set("road_level", road_level)?;
+            ctx.set("improvement", improvement.map(|id| id.0))?;
+            ctx.set("food", 0)?;
+            ctx.set("shields", 0)?;
+            ctx.set("commerce", 0)?;
+            self.scripts.fire_hook("on_calculate_tile_yield", ctx)
         };
 
-        let code = format!(
-            r#"
-            local ctx = {{
-                x = {x},
-                y = {y},
-                terrain = "{terrain}",
-                vegetation = "{vegetation}",
-                road_level = {road_level},
-                improvement = {improvement},
-                food = 0,
-                shields = 0,
-                commerce = 0
-            }}
-            ctx = fire_hook("on_calculate_tile_yield", ctx)
-            return ctx
-            "#,
-            terrain = terrain_str,
-            vegetation = vegetation_str,
-            road_level = road_level,
-            improvement = improvement_str,
-        );
-
-        match self.scripts.lua.load(&code).eval::<mlua::Table>() {
+        match fire() {
             Ok(table) => {
                 let food = table.get::<i64>("food").unwrap_or(0) as i32;
                 let shields = table.get::<i64>("shields").unwrap_or(0) as i32;
@@ -276,24 +265,16 @@ impl Engine {
         }
 
         // Fire on_calculate_city_yields hook for mod bonuses
-        let code = format!(
-            r#"
-            local ctx = {{
-                city_id = {city_id},
-                food = {food},
-                shields = {shields},
-                commerce = {commerce}
-            }}
-            ctx = fire_hook("on_calculate_city_yields", ctx)
-            return ctx
-            "#,
-            city_id = (city_id.generation as i64) << 32 | city_id.index as i64,
-            food = total_food,
-            shields = total_shields,
-            commerce = total_commerce,
-        );
+        let fire = || -> mlua::Result<Table> {
+            let ctx = self.scripts.lua.create_table()?;
+            ctx.set("city_id", city_id_to_lua(city_id))?;
+            ctx.set("food", total_food)?;
+            ctx.set("shields", total_shields)?;
+            ctx.set("commerce", total_commerce)?;
+            self.scripts.fire_hook("on_calculate_city_yields", ctx)
+        };
 
-        if let Ok(table) = self.scripts.lua.load(&code).eval::<mlua::Table>() {
+        if let Ok(table) = fire() {
             total_food = table.get::<i64>("food").unwrap_or(total_food as i64) as i32;
             total_shields = table.get::<i64>("shields").unwrap_or(total_shields as i64) as i32;
             total_commerce = table
@@ -311,97 +292,79 @@ impl Engine {
         }
     }
 
+    /// Builds the fields common to every `can_produce` context.
+    fn production_context(&self, city_id: CityId, cost: i32) -> mlua::Result<Table> {
+        let (name, pos, population, owner, is_coastal) = {
+            let world = self.world.borrow();
+            let idx = world
+                .cities
+                .get(city_id)
+                .ok_or_else(|| mlua::Error::external("invalid city"))?;
+            let pos = world.cities.position[idx];
+            let is_coastal = world.tiles.neighbors(pos.x, pos.y).iter().any(|n| {
+                matches!(
+                    world.tiles.terrain[world.tiles.idx(n.x, n.y)],
+                    Terrain::Coast | Terrain::Ocean
+                )
+            });
+            (
+                world.cities.name[idx].clone(),
+                pos,
+                world.cities.population[idx],
+                world.cities.owner[idx],
+                is_coastal,
+            )
+        };
+
+        let ctx = self.scripts.lua.create_table()?;
+        ctx.set("city_id", city_id_to_lua(city_id))?;
+        ctx.set("city_name", name)?;
+        ctx.set("x", pos.x)?;
+        ctx.set("y", pos.y)?;
+        ctx.set("population", population)?;
+        ctx.set("player_id", owner.0)?;
+        ctx.set("is_coastal", is_coastal)?;
+        ctx.set("cost", cost)?;
+        ctx.set("blocked", false)?;
+        ctx.set("reason", "")?;
+        Ok(ctx)
+    }
+
     /// Checks whether a city can produce a given unit type.
     /// Returns None if production is allowed, Some(reason) if blocked.
     /// Calls per-type `can_produce` callback (from UnitType.define), then
     /// fires the global `on_can_produce` hook.
     pub(super) fn check_can_produce(
         &self,
-        city_id: crate::id::CityId,
+        city_id: CityId,
         unit_type_name: &str,
     ) -> Option<String> {
-        // Gather context from world
-        let (city_id_lua, city_name, cx, cy, population, player_id, is_coastal, cost) = {
+        let cost = {
             let world = self.world.borrow();
-            let idx = match world.cities.get(city_id) {
-                Some(i) => i,
-                None => return Some("invalid city".to_string()),
-            };
-            let pos = world.cities.position[idx];
-            let owner = world.cities.owner[idx];
-            let pop = world.cities.population[idx];
-            let name = world.cities.name[idx].clone();
-            let cost = world
+            if !world.cities.is_alive(city_id) {
+                return Some("invalid city".to_string());
+            }
+            world
                 .unit_types
                 .get_by_name(unit_type_name)
-                .map(|ut| ut.cost)
-                .unwrap_or(0);
-
-            // Check if city is coastal (any adjacent tile is coast or ocean)
-            let neighbors = world.tiles.neighbors(pos.x, pos.y);
-            let coastal = neighbors.iter().any(|n| {
-                let tidx = world.tiles.idx(n.x, n.y);
-                matches!(
-                    world.tiles.terrain[tidx],
-                    crate::tile::Terrain::Coast | crate::tile::Terrain::Ocean
-                )
-            });
-
-            let lua_id = (city_id.generation as i64) << 32 | city_id.index as i64;
-            (
-                lua_id,
-                name,
-                pos.x,
-                pos.y,
-                pop,
-                owner.0 as i64,
-                coastal,
-                cost,
-            )
+                .map_or(0, |ut| ut.cost)
         };
 
-        let code = format!(
-            r#"
-            local ctx = {{
-                city_id = {city_id_lua},
-                city_name = "{city_name}",
-                x = {cx},
-                y = {cy},
-                population = {population},
-                player_id = {player_id},
-                is_coastal = {is_coastal},
-                unit_type_name = "{unit_type_name}",
-                cost = {cost},
-                blocked = false,
-                reason = ""
-            }}
-            local handlers = __unit_type_handlers["{unit_type_name}"]
-            if handlers and handlers.can_produce then
-                ctx = handlers.can_produce(ctx)
-                if ctx.blocked then
-                    return ctx
-                end
-            end
-            ctx = fire_hook("on_can_produce", ctx)
-            return ctx
-            "#,
-            is_coastal = if is_coastal { "true" } else { "false" },
-        );
-
-        match self.scripts.lua.load(&code).eval::<mlua::Table>() {
-            Ok(table) => {
-                if table.get::<bool>("blocked").unwrap_or(false) {
-                    Some(
-                        table
-                            .get::<String>("reason")
-                            .unwrap_or_else(|_| "cannot produce this item".to_string()),
-                    )
-                } else {
-                    None
+        let check = || -> mlua::Result<Table> {
+            let mut ctx = self.production_context(city_id, cost)?;
+            ctx.set("unit_type_name", unit_type_name)?;
+            let can_produce =
+                self.scripts
+                    .callback("__unit_type_handlers", unit_type_name, "can_produce")?;
+            if let Some(can_produce) = can_produce {
+                ctx = can_produce.call::<Table>(ctx)?;
+                if ctx.get::<bool>("blocked")? {
+                    return Ok(ctx);
                 }
             }
-            Err(_) => None,
-        }
+            self.scripts.fire_hook("on_can_produce", ctx)
+        };
+        blocked_reason(check(), "cannot produce this item")
     }
 
     /// Checks whether a city can produce a given building.
@@ -410,103 +373,51 @@ impl Engine {
     /// then calls optional `can_produce` callback from `__building_handlers`.
     pub(super) fn check_can_produce_building(
         &self,
-        city_id: crate::id::CityId,
+        city_id: CityId,
         building_id: &str,
     ) -> Option<String> {
-        let (city_id_lua, city_name, cx, cy, population, player_id, is_coastal, cost) = {
+        let cost = {
             let world = self.world.borrow();
             let idx = match world.cities.get(city_id) {
                 Some(i) => i,
                 None => return Some("invalid city".to_string()),
             };
-
             let def = match world.building_registry.get(building_id) {
                 Some(d) => d,
                 None => return Some(format!("unknown building: {building_id}")),
             };
 
             // City already has this building
-            if world.cities.buildings[idx].contains(&building_id.to_string()) {
+            if world.cities.buildings[idx].iter().any(|b| b == building_id) {
                 return Some(format!("city already has {building_id}"));
             }
 
             // Tech prerequisites
-            let pos = world.cities.position[idx];
             let owner = world.cities.owner[idx];
-            let player = world.players.get(owner.0 as usize);
-            let researched = player.map(|p| &p.researched_techs);
+            let researched = world
+                .players
+                .get(owner.0 as usize)
+                .map(|p| &p.researched_techs);
             for req in &def.requires {
                 if !researched.is_some_and(|techs| techs.contains(req)) {
                     return Some(format!("requires tech: {req}"));
                 }
             }
-
-            let pop = world.cities.population[idx];
-            let name = world.cities.name[idx].clone();
-            let building_cost = def.cost;
-
-            // Check if city is coastal
-            let neighbors = world.tiles.neighbors(pos.x, pos.y);
-            let coastal = neighbors.iter().any(|n| {
-                let tidx = world.tiles.idx(n.x, n.y);
-                matches!(
-                    world.tiles.terrain[tidx],
-                    crate::tile::Terrain::Coast | crate::tile::Terrain::Ocean
-                )
-            });
-
-            let lua_id = (city_id.generation as i64) << 32 | city_id.index as i64;
-            (
-                lua_id,
-                name,
-                pos.x,
-                pos.y,
-                pop,
-                owner.0 as i64,
-                coastal,
-                building_cost,
-            )
+            def.cost
         };
 
-        // Call optional can_produce callback from __building_handlers
-        let code = format!(
-            r#"
-            local ctx = {{
-                city_id = {city_id_lua},
-                city_name = "{city_name}",
-                x = {cx},
-                y = {cy},
-                population = {population},
-                player_id = {player_id},
-                is_coastal = {is_coastal},
-                building_id = "{building_id}",
-                cost = {cost},
-                blocked = false,
-                reason = ""
-            }}
-            local handlers = __building_handlers["{building_id}"]
-            if handlers and handlers.can_produce then
-                ctx = handlers.can_produce(ctx)
-            end
-            return ctx
-            "#,
-            is_coastal = if is_coastal { "true" } else { "false" },
-        );
-
-        match self.scripts.lua.load(&code).eval::<mlua::Table>() {
-            Ok(table) => {
-                if table.get::<bool>("blocked").unwrap_or(false) {
-                    Some(
-                        table
-                            .get::<String>("reason")
-                            .unwrap_or_else(|_| "cannot produce this building".to_string()),
-                    )
-                } else {
-                    None
-                }
-            }
-            Err(_) => None,
-        }
+        let check = || -> mlua::Result<Option<Table>> {
+            let can_produce =
+                self.scripts
+                    .callback("__building_handlers", building_id, "can_produce")?;
+            let Some(can_produce) = can_produce else {
+                return Ok(None);
+            };
+            let ctx = self.production_context(city_id, cost)?;
+            ctx.set("building_id", building_id)?;
+            can_produce.call(ctx).map(Some)
+        };
+        blocked_reason(check().transpose()?, "cannot produce this building")
     }
 
     /// Returns the list of buildable production options for a city.
@@ -682,24 +593,19 @@ impl Engine {
             };
 
             // Fire on_city_process_food hook
-            let code = format!(
-                r#"
-                local ctx = {{
-                    city_id = {city_id_lua},
-                    food_per_turn = {food_per_turn},
-                    food_stockpile = {food_stockpile},
-                    population = {population},
-                    net_food = 0,
-                    grew = false,
-                    starved = false
-                }}
-                ctx = fire_hook("on_city_process_food", ctx)
-                return ctx
-                "#,
-                city_id_lua = (city_id.generation as i64) << 32 | city_id.index as i64,
-            );
+            let fire = || -> mlua::Result<Table> {
+                let ctx = self.scripts.lua.create_table()?;
+                ctx.set("city_id", city_id_to_lua(city_id))?;
+                ctx.set("food_per_turn", food_per_turn)?;
+                ctx.set("food_stockpile", food_stockpile)?;
+                ctx.set("population", population)?;
+                ctx.set("net_food", 0)?;
+                ctx.set("grew", false)?;
+                ctx.set("starved", false)?;
+                self.scripts.fire_hook("on_city_process_food", ctx)
+            };
 
-            if let Ok(table) = self.scripts.lua.load(&code).eval::<mlua::Table>() {
+            if let Ok(table) = fire() {
                 let new_pop = table.get::<i64>("population").unwrap_or(population as i64) as i32;
                 let new_food_stockpile = table
                     .get::<i64>("food_stockpile")
@@ -807,24 +713,19 @@ impl Engine {
                 _ => continue,
             };
 
-            let code = format!(
-                r#"
-                local ctx = {{
-                    city_id = {city_id_lua},
-                    producing = "{producing_name}",
-                    shields_per_turn = {shields_per_turn},
-                    shield_stockpile = {shield_stockpile},
-                    production_cost = {production_cost},
-                    production_complete = false,
-                    overflow = 0
-                }}
-                ctx = fire_hook("on_city_process_production", ctx)
-                return ctx
-                "#,
-                city_id_lua = (city_id.generation as i64) << 32 | city_id.index as i64,
-            );
+            let fire = || -> mlua::Result<Table> {
+                let ctx = self.scripts.lua.create_table()?;
+                ctx.set("city_id", city_id_to_lua(city_id))?;
+                ctx.set("producing", producing_name.as_str())?;
+                ctx.set("shields_per_turn", shields_per_turn)?;
+                ctx.set("shield_stockpile", shield_stockpile)?;
+                ctx.set("production_cost", production_cost)?;
+                ctx.set("production_complete", false)?;
+                ctx.set("overflow", 0)?;
+                self.scripts.fire_hook("on_city_process_production", ctx)
+            };
 
-            if let Ok(table) = self.scripts.lua.load(&code).eval::<mlua::Table>() {
+            if let Ok(table) = fire() {
                 let new_shield_stockpile = table
                     .get::<i64>("shield_stockpile")
                     .unwrap_or(shield_stockpile as i64)
@@ -883,19 +784,8 @@ impl Engine {
                                 }
                             }
 
-                            // Fire on_complete callback
-                            let city_id_lua =
-                                (city_id.generation as i64) << 32 | city_id.index as i64;
-                            let on_complete_code = format!(
-                                r#"
-                                local handlers = __building_handlers["{bid}"]
-                                if handlers and handlers.on_complete then
-                                    handlers.on_complete({{ city_id = {city_id_lua}, building_id = "{bid}", player_id = {player_id} }})
-                                end
-                                "#,
-                                player_id = player.0 as i64,
-                            );
-                            let _ = self.scripts.lua.load(&on_complete_code).exec();
+                            // Errors in the callback are ignored, as for hooks
+                            let _ = self.building_on_complete(city_id, &bid, player);
 
                             events.push(Event::BuildingCompleted {
                                 city_id,
@@ -946,6 +836,26 @@ impl Engine {
         }
 
         events
+    }
+
+    /// Calls the `on_complete` callback of a building that a city just finished.
+    fn building_on_complete(
+        &self,
+        city_id: CityId,
+        building_id: &str,
+        player: PlayerId,
+    ) -> mlua::Result<()> {
+        let on_complete =
+            self.scripts
+                .callback("__building_handlers", building_id, "on_complete")?;
+        let Some(on_complete) = on_complete else {
+            return Ok(());
+        };
+        let ctx = self.scripts.lua.create_table()?;
+        ctx.set("city_id", city_id_to_lua(city_id))?;
+        ctx.set("building_id", building_id)?;
+        ctx.set("player_id", player.0)?;
+        on_complete.call(ctx)
     }
 
     /// Returns per-tile yields for a city's worked tiles.

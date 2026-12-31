@@ -330,38 +330,27 @@ impl Engine {
             _ => 3,
         };
 
-        let result = self
-            .scripts
-            .lua
-            .load(format!(
-                r#"
-            local ctx = {{
-                unit_id = {unit_id_lua},
-                from_x = {from_x},
-                from_y = {from_y},
-                to_x = {to_x},
-                to_y = {to_y},
-                terrain = "{terrain}",
-                vegetation = "{vegetation}",
-                road_level = {road_level},
-                unit_category = "{unit_category}",
-                cost = {default_cost},
-                blocked = {blocked}
-            }}
-            ctx = fire_hook("on_calculate_movement_cost", ctx)
-            if ctx.blocked then return -1 end
-            return ctx.cost
-            "#,
-                from_x = from.x,
-                from_y = from.y,
-                to_x = to.x,
-                to_y = to.y,
-                road_level = road_level,
-                blocked = if default_cost < 0 { "true" } else { "false" },
-            ))
-            .eval::<i64>();
+        let fire = || -> mlua::Result<i64> {
+            let ctx = self.scripts.lua.create_table()?;
+            ctx.set("unit_id", unit_id_lua)?;
+            ctx.set("from_x", from.x)?;
+            ctx.set("from_y", from.y)?;
+            ctx.set("to_x", to.x)?;
+            ctx.set("to_y", to.y)?;
+            ctx.set("terrain", terrain)?;
+            ctx.set("vegetation", vegetation)?;
+            ctx.set("road_level", road_level)?;
+            ctx.set("unit_category", unit_category)?;
+            ctx.set("cost", default_cost)?;
+            ctx.set("blocked", default_cost < 0)?;
+            let ctx = self.scripts.fire_hook("on_calculate_movement_cost", ctx)?;
+            if ctx.get::<bool>("blocked")? {
+                return Ok(-1);
+            }
+            ctx.get("cost")
+        };
 
-        match result {
+        match fire() {
             Ok(v) => v as i32,
             Err(_) => default_cost,
         }

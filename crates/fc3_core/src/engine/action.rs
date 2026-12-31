@@ -1,8 +1,12 @@
+use mlua::Table;
+
 use crate::id::UnitId;
 use crate::protocol::{CommandResult, Event, GameError};
-use crate::types::PlayerId;
+use crate::scripting::api_city::city_id_to_lua;
+use crate::scripting::api_unit::unit_id_to_lua;
+use crate::types::{PlayerId, TileCoord};
 
-use super::Engine;
+use super::{blocked_reason, Engine};
 
 impl Engine {
     pub(super) fn handle_perform_action(
@@ -11,8 +15,6 @@ impl Engine {
         unit_id: UnitId,
         action_id: String,
     ) -> CommandResult {
-        use crate::scripting::api_unit::unit_id_to_lua;
-
         // Validate unit exists, alive, owned by player
         let (pos, unit_type_id) = {
             let world = self.world.borrow();
@@ -67,58 +69,8 @@ impl Engine {
             }
         };
 
-        // Get terrain string and map info for context
-        let (terrain_str, vegetation_str, map_width, wrap_x) = {
-            let world = self.world.borrow();
-            let tile_idx = world.tiles.idx(pos.x, pos.y);
-            let terrain = super::terrain_to_str(world.tiles.terrain[tile_idx]);
-            let vegetation = super::vegetation_to_str(world.tiles.vegetation[tile_idx]);
-            (
-                terrain.to_string(),
-                vegetation.to_string(),
-                world.tiles.width,
-                world.tiles.wrap_x,
-            )
-        };
-
-        // Build context and call valid_conditions
-        let unit_id_lua = unit_id_to_lua(unit_id);
-        let valid_code = format!(
-            r#"
-            local handlers = __action_handlers["{action_id}"]
-            if not handlers or not handlers.valid_conditions then
-                return {{ blocked = false }}
-            end
-            local ctx = {{
-                unit_id = {unit_id_lua},
-                player_id = {player_id},
-                x = {x},
-                y = {y},
-                terrain = "{terrain}",
-                vegetation = "{vegetation}",
-                action_id = "{action_id}",
-                map_width = {map_width},
-                wrap_x = {wrap_x},
-                blocked = false,
-                reason = ""
-            }}
-            return handlers.valid_conditions(ctx)
-            "#,
-            player_id = player.0 as i64,
-            x = pos.x,
-            y = pos.y,
-            terrain = terrain_str,
-            vegetation = vegetation_str,
-            wrap_x = if wrap_x { "true" } else { "false" },
-        );
-
-        if let Ok(table) = self.scripts.lua.load(&valid_code).eval::<mlua::Table>() {
-            if table.get::<bool>("blocked").unwrap_or(false) {
-                let reason = table
-                    .get::<String>("reason")
-                    .unwrap_or_else(|_| "action blocked".to_string());
-                return CommandResult::err(GameError::Custom(reason));
-            }
+        if let Some(reason) = self.check_action_valid(unit_id, &action_id) {
+            return CommandResult::err(GameError::Custom(reason));
         }
 
         // Clear destination when performing any action
@@ -130,33 +82,8 @@ impl Engine {
         }
 
         if turns == 0 {
-            // Instant action: call on_complete
-            let complete_code = format!(
-                r#"
-                local handlers = __action_handlers["{action_id}"]
-                if handlers and handlers.on_complete then
-                    local ctx = {{
-                        unit_id = {unit_id_lua},
-                        player_id = {player_id},
-                        x = {x},
-                        y = {y},
-                        terrain = "{terrain}",
-                        vegetation = "{vegetation}",
-                        action_id = "{action_id}",
-                        map_width = {map_width},
-                        wrap_x = {wrap_x}
-                    }}
-                    handlers.on_complete(ctx)
-                end
-                "#,
-                player_id = player.0 as i64,
-                x = pos.x,
-                y = pos.y,
-                terrain = terrain_str,
-                vegetation = vegetation_str,
-                wrap_x = if wrap_x { "true" } else { "false" },
-            );
-            let _ = self.scripts.lua.load(&complete_code).exec();
+            // Instant action
+            let _ = self.action_on_complete(unit_id, player, &action_id, pos);
 
             // Post-process
             self.post_process_action(player, unit_id, &action_id, pos, consumes_unit)
@@ -189,7 +116,7 @@ impl Engine {
         player: PlayerId,
         unit_id: UnitId,
         action_id: &str,
-        pos: crate::types::TileCoord,
+        pos: TileCoord,
         consumes_unit: bool,
     ) -> CommandResult {
         let mut events = Vec::new();
@@ -218,20 +145,17 @@ impl Engine {
             std::mem::take(&mut world.pending_city_ids)
         };
         for city_id in &pending_cities {
-            let (city_id_lua, city_pos) = {
+            let city_pos = {
                 let world = self.world.borrow();
-                if let Some(idx) = world.cities.get(*city_id) {
-                    let pos = world.cities.position[idx];
-                    let lua_id = (city_id.generation as i64) << 32 | city_id.index as i64;
-                    (lua_id, pos)
-                } else {
-                    continue;
+                match world.cities.get(*city_id) {
+                    Some(idx) => world.cities.position[idx],
+                    None => continue,
                 }
             };
             self.fire_hook_simple(
                 "on_city_founded",
                 &[
-                    ("city_id", city_id_lua),
+                    ("city_id", city_id_to_lua(*city_id)),
                     ("player_id", player.0 as i64),
                     ("x", city_pos.x as i64),
                     ("y", city_pos.y as i64),
@@ -265,8 +189,6 @@ impl Engine {
     /// Called during handle_end_turn when processing the new active player.
     /// Returns events for any completed actions.
     pub(super) fn process_unit_actions(&mut self, player: PlayerId) -> Vec<Event> {
-        use crate::scripting::api_unit::unit_id_to_lua;
-
         let mut events = Vec::new();
 
         // Collect units with active actions
@@ -310,47 +232,7 @@ impl Engine {
             };
 
             if turns_left <= 0 {
-                // Action complete: call on_complete
-                let (terrain_str, vegetation_str, map_width, wrap_x) = {
-                    let world = self.world.borrow();
-                    let tile_idx = world.tiles.idx(pos.x, pos.y);
-                    let terrain = super::terrain_to_str(world.tiles.terrain[tile_idx]);
-                    let vegetation = super::vegetation_to_str(world.tiles.vegetation[tile_idx]);
-                    (
-                        terrain.to_string(),
-                        vegetation.to_string(),
-                        world.tiles.width,
-                        world.tiles.wrap_x,
-                    )
-                };
-
-                let uid_lua = unit_id_to_lua(uid);
-                let complete_code = format!(
-                    r#"
-                    local handlers = __action_handlers["{action_id}"]
-                    if handlers and handlers.on_complete then
-                        local ctx = {{
-                            unit_id = {uid_lua},
-                            player_id = {player_id},
-                            x = {x},
-                            y = {y},
-                            terrain = "{terrain}",
-                            vegetation = "{vegetation}",
-                            action_id = "{action_id}",
-                            map_width = {map_width},
-                            wrap_x = {wrap_x}
-                        }}
-                        handlers.on_complete(ctx)
-                    end
-                    "#,
-                    player_id = player.0 as i64,
-                    x = pos.x,
-                    y = pos.y,
-                    terrain = terrain_str,
-                    vegetation = vegetation_str,
-                    wrap_x = if wrap_x { "true" } else { "false" },
-                );
-                let _ = self.scripts.lua.load(&complete_code).exec();
+                let _ = self.action_on_complete(uid, player, &action_id, pos);
 
                 let result = self.post_process_action(player, uid, &action_id, pos, consumes_unit);
                 events.extend(result.events);
@@ -360,75 +242,80 @@ impl Engine {
         events
     }
 
+    /// Builds the context that action callbacks receive.
+    fn action_context(
+        &self,
+        unit_id: UnitId,
+        player: PlayerId,
+        action_id: &str,
+        pos: TileCoord,
+    ) -> mlua::Result<Table> {
+        let (terrain, vegetation, map_width, wrap_x) = {
+            let world = self.world.borrow();
+            let tile_idx = world.tiles.idx(pos.x, pos.y);
+            (
+                world.tiles.terrain[tile_idx],
+                world.tiles.vegetation[tile_idx],
+                world.tiles.width,
+                world.tiles.wrap_x,
+            )
+        };
+
+        let ctx = self.scripts.lua.create_table()?;
+        ctx.set("unit_id", unit_id_to_lua(unit_id))?;
+        ctx.set("player_id", player.0)?;
+        ctx.set("x", pos.x)?;
+        ctx.set("y", pos.y)?;
+        ctx.set("terrain", super::terrain_to_str(terrain))?;
+        ctx.set("vegetation", super::vegetation_to_str(vegetation))?;
+        ctx.set("action_id", action_id)?;
+        ctx.set("map_width", map_width)?;
+        ctx.set("wrap_x", wrap_x)?;
+        Ok(ctx)
+    }
+
+    /// Calls an action's `on_complete` callback, if it has one. Callers ignore
+    /// errors in it, as for hooks.
+    fn action_on_complete(
+        &self,
+        unit_id: UnitId,
+        player: PlayerId,
+        action_id: &str,
+        pos: TileCoord,
+    ) -> mlua::Result<()> {
+        let on_complete = self
+            .scripts
+            .callback("__action_handlers", action_id, "on_complete")?;
+        match on_complete {
+            Some(on_complete) => {
+                on_complete.call(self.action_context(unit_id, player, action_id, pos)?)
+            }
+            None => Ok(()),
+        }
+    }
+
     /// Checks action valid_conditions for a specific unit and action.
     /// Returns None if the action is valid, Some(reason) if blocked.
     pub(super) fn check_action_valid(&self, unit_id: UnitId, action_id: &str) -> Option<String> {
-        use crate::scripting::api_unit::unit_id_to_lua;
-
-        let (pos, player, map_width, wrap_x, terrain_str, vegetation_str) = {
+        let (pos, player) = {
             let world = self.world.borrow();
             let idx = match world.units.get(unit_id) {
                 Some(i) => i,
                 None => return Some("invalid unit".to_string()),
             };
-            let pos = world.units.position[idx];
-            let player = world.units.owner[idx];
-            let tile_idx = world.tiles.idx(pos.x, pos.y);
-            let terrain = super::terrain_to_str(world.tiles.terrain[tile_idx]);
-            let vegetation = super::vegetation_to_str(world.tiles.vegetation[tile_idx]);
-            (
-                pos,
-                player,
-                world.tiles.width,
-                world.tiles.wrap_x,
-                terrain.to_string(),
-                vegetation.to_string(),
-            )
+            (world.units.position[idx], world.units.owner[idx])
         };
 
-        let uid_lua = unit_id_to_lua(unit_id);
-        let code = format!(
-            r#"
-            local handlers = __action_handlers["{action_id}"]
-            if not handlers or not handlers.valid_conditions then
-                return {{ blocked = false }}
-            end
-            local ctx = {{
-                unit_id = {uid_lua},
-                player_id = {player_id},
-                x = {x},
-                y = {y},
-                terrain = "{terrain}",
-                vegetation = "{vegetation}",
-                action_id = "{action_id}",
-                map_width = {map_width},
-                wrap_x = {wrap_x},
-                blocked = false,
-                reason = ""
-            }}
-            return handlers.valid_conditions(ctx)
-            "#,
-            player_id = player.0 as i64,
-            x = pos.x,
-            y = pos.y,
-            terrain = terrain_str,
-            vegetation = vegetation_str,
-            wrap_x = if wrap_x { "true" } else { "false" },
-        );
-
-        match self.scripts.lua.load(&code).eval::<mlua::Table>() {
-            Ok(table) => {
-                if table.get::<bool>("blocked").unwrap_or(false) {
-                    Some(
-                        table
-                            .get::<String>("reason")
-                            .unwrap_or_else(|_| "action blocked".to_string()),
-                    )
-                } else {
-                    None
-                }
-            }
-            Err(_) => None,
-        }
+        let valid_conditions = self
+            .scripts
+            .callback("__action_handlers", action_id, "valid_conditions")
+            .ok()??;
+        let check = || -> mlua::Result<Table> {
+            let ctx = self.action_context(unit_id, player, action_id, pos)?;
+            ctx.set("blocked", false)?;
+            ctx.set("reason", "")?;
+            valid_conditions.call(ctx)
+        };
+        blocked_reason(check(), "action blocked")
     }
 }

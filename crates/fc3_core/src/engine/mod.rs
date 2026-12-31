@@ -60,6 +60,20 @@ pub fn vegetation_to_str(v: Vegetation) -> &'static str {
     }
 }
 
+/// Reads the verdict of a validation callback or hook: the reason if it set
+/// `blocked`, or None if it did not or if it failed.
+fn blocked_reason(verdict: mlua::Result<mlua::Table>, default_reason: &str) -> Option<String> {
+    let verdict = verdict.ok()?;
+    if !verdict.get::<bool>("blocked").unwrap_or(false) {
+        return None;
+    }
+    Some(
+        verdict
+            .get("reason")
+            .unwrap_or_else(|_| default_reason.to_string()),
+    )
+}
+
 /// The main game engine. Owns the world, script engine, and turn state.
 pub struct Engine {
     world: Rc<RefCell<World>>,
@@ -845,16 +859,15 @@ impl Engine {
         CommandResult::ok(Event::ResearchSet { player, tech_id })
     }
 
-    /// Fire a simple hook with key-value pairs as the context table.
+    /// Fires a hook that only notifies: its context holds the given fields and
+    /// its result is not used.
     fn fire_hook_simple(&self, hook_name: &str, pairs: &[(&str, i64)]) {
-        let fields: String = pairs
-            .iter()
-            .map(|(k, v)| format!("{k} = {v}"))
-            .collect::<Vec<_>>()
-            .join(", ");
-        let code = format!(r#"fire_hook("{hook_name}", {{ {fields} }})"#,);
-        // Ignore errors from hooks — they shouldn't crash the engine
-        let _ = self.scripts.lua.load(code).exec();
+        // Errors in hooks are ignored: they shouldn't crash the engine
+        let _ = self
+            .scripts
+            .lua
+            .create_table_from(pairs.iter().copied())
+            .and_then(|context| self.scripts.fire_hook(hook_name, context));
     }
 
     /// Extracts a GameLog from the current engine state.
