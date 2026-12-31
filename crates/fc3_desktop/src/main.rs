@@ -78,6 +78,10 @@ const MAX_TURNS: u32 = 100;
 const SEED: u64 = 42;
 const AI_STEP_INTERVAL: f32 = 0.1; // seconds between AI actions
 
+const MINIMAP_W: f32 = 200.0;
+const MINIMAP_H: f32 = 125.0;
+const MINIMAP_MARGIN: f32 = 10.0;
+
 struct TextState {
     font_system: FontSystem,
     swash_cache: SwashCache,
@@ -90,6 +94,107 @@ struct TextState {
 struct RenderState {
     text_state: TextState, // dropped before renderer so GPU resources release while device is alive
     renderer: Renderer,
+    /// What the renderer's map surface and city buffers hold, if it is still the map.
+    uploaded_map: Option<MapKey>,
+    /// What the renderer's minimap tile buffer holds, if it is still the minimap: the
+    /// state version, and the iso center and extent of its tiles.
+    uploaded_minimap: Option<(u64, (f32, f32, f32, f32))>,
+}
+
+/// Everything the instances of the map surface and the cities are built from.
+#[derive(PartialEq)]
+struct MapKey {
+    state_version: u64,
+    wrap_offsets: Vec<f32>,
+    /// None with terrain art, where the tile tints do not show.
+    overlays: Option<TileOverlays>,
+}
+
+impl RenderState {
+    /// Upload the map surface and the cities, unless the buffers already hold them.
+    fn upload_map(
+        &mut self,
+        view: &PlayerView,
+        state_version: u64,
+        wrap_offsets: &[f32],
+        overlays: TileOverlays,
+    ) {
+        let renderer = &mut self.renderer;
+        let key = MapKey {
+            state_version,
+            wrap_offsets: wrap_offsets.to_vec(),
+            overlays: (!renderer.terrain_atlas.has_terrain()).then_some(overlays),
+        };
+        if self.uploaded_map.as_ref() == Some(&key) {
+            return;
+        }
+
+        let map = build_map_instances(view, key.overlays.as_ref(), &renderer.terrain_atlas);
+        renderer.upload_junctions(&apply_wrap_junction(
+            &map.junctions,
+            wrap_offsets,
+            view.map_height,
+            view.wrap_y,
+        ));
+        let wrap_sprites = |sprites: &[SpriteInstance]| {
+            wrap_back_to_front(sprites, wrap_offsets, view.map_height, view.wrap_y)
+        };
+        renderer.upload_features(&wrap_sprites(&map.features));
+        renderer.upload_borders(&wrap_sprites(&map.borders));
+        renderer.upload_tiles(&apply_wrap_tile(&map.tiles, wrap_offsets));
+
+        let city_rect = renderer.city_atlas.get_rect(0, 0); // ancient era town
+        let cities = build_city_instances(view, city_rect);
+        renderer.upload_cities(&apply_wrap_city(&cities, wrap_offsets));
+
+        self.uploaded_map = Some(key);
+    }
+
+    /// Upload the minimap with its left edge at `x`. Returns its rectangle on screen.
+    fn upload_minimap(
+        &mut self,
+        view: &PlayerView,
+        state_version: u64,
+        camera: &Camera,
+        x: f32,
+    ) -> [f32; 4] {
+        let map_height = view.map_height as f32;
+        let (center_x, center_y, iso_w, iso_h) = match self.uploaded_minimap {
+            Some((version, extent)) if version == state_version => extent,
+            _ => {
+                self.renderer
+                    .upload_minimap_tiles(&build_minimap_tiles(view));
+                // Zoom into the revealed area when it's smaller than the full map
+                let map_width = view.map_width as f32;
+                let extent = minimap_visible_extent(view, map_width, map_height, view.wrap_y)
+                    .unwrap_or_else(|| minimap_iso_extent(map_width, map_height, view.wrap_y));
+                self.uploaded_minimap = Some((state_version, extent));
+                extent
+            }
+        };
+
+        let zoom = (MINIMAP_W / iso_w).min(MINIMAP_H / iso_h);
+        self.renderer.update_minimap_camera(&CameraUniform {
+            center: [center_x, center_y],
+            zoom,
+            aspect: MINIMAP_W / MINIMAP_H,
+            viewport_w: MINIMAP_W,
+            viewport_h: MINIMAP_H,
+            map_height,
+            wrap_y: if view.wrap_y { 1.0 } else { 0.0 },
+        });
+        let viewport_indicator = build_minimap_viewport_indicator(
+            camera,
+            [center_x, center_y],
+            zoom,
+            MINIMAP_W,
+            MINIMAP_H,
+        );
+        self.renderer.upload_minimap_overlay(&viewport_indicator);
+
+        let y = self.renderer.config.height as f32 - MINIMAP_H - MINIMAP_MARGIN;
+        [x, y, MINIMAP_W, MINIMAP_H]
+    }
 }
 
 /// A component-based dialog currently active on screen.
@@ -107,6 +212,8 @@ struct GameState {
     /// The viewing player's view and available commands, kept until the state changes.
     cached_view: Option<Rc<PlayerView>>,
     cached_commands: Option<Rc<Vec<AvailableCommand>>>,
+    /// Changes whenever the view may have changed.
+    state_version: u64,
     ai_timer: f32,
     last_frame: Instant,
     game_over: bool,
@@ -189,6 +296,7 @@ impl GameState {
     fn invalidate_cached_state(&mut self) {
         self.cached_view = None;
         self.cached_commands = None;
+        self.state_version += 1;
     }
 }
 
@@ -255,6 +363,7 @@ impl DesktopApp {
             viewing_player,
             cached_view: None,
             cached_commands: None,
+            state_version: 0,
             ai_timer: 0.0,
             last_frame: Instant::now(),
             game_over: false,
@@ -346,8 +455,11 @@ impl DesktopApp {
     }
 }
 
-/// Overlay info passed into tile instance building for hover/selection highlights.
+/// Highlights tinting flat-colored tiles.
+#[derive(Default, PartialEq)]
 struct TileOverlays {
+    /// Combat flashes with their intensity (0-1).
+    flash_tiles: Vec<(TileCoord, f32)>,
     hovered_tile: Option<TileCoord>,
     selected_tile: Option<TileCoord>,
     /// Pulsing alpha for selection highlight (0.0 to 1.0 sine wave).
@@ -376,8 +488,6 @@ const BANNER_FONT_SIZE: f32 = 11.0;
 const BANNER_LINE_H: f32 = 13.0;
 const BANNER_POP_FONT: f32 = 14.0;
 
-/// Build the map surface: junction sprites for base terrain and fog of war, and
-/// per-tile instances for everything that sits on a game tile.
 /// The map surface as GPU instances, before wrapping: one list per render pass.
 struct MapInstances {
     junctions: Vec<JunctionInstance>,
@@ -388,8 +498,7 @@ struct MapInstances {
 
 fn build_map_instances(
     view: &PlayerView,
-    flash_tiles: &[(fc3_core::types::TileCoord, f32)],
-    overlays: &TileOverlays,
+    overlays: Option<&TileOverlays>,
     terrain_atlas: &terrain_atlas::TerrainAtlas,
 ) -> MapInstances {
     // Without terrain sheets there are no sprites: tiles are flat-colored diamonds
@@ -435,29 +544,8 @@ fn build_map_instances(
             color = ownership_tint(color, owner);
         }
 
-        for (flash_tile, intensity) in flash_tiles {
-            if tile.coord == *flash_tile {
-                let flash_color = [1.0, 0.3, 0.2];
-                for i in 0..3 {
-                    color[i] = color[i] * (1.0 - intensity) + flash_color[i] * intensity;
-                }
-            }
-        }
-
-        // Hover highlight: brighten the tile slightly
-        if overlays.hovered_tile == Some(tile.coord) && tile.visibility != Visibility::Unseen {
-            for c in &mut color {
-                *c = (*c + 0.15).min(1.0);
-            }
-        }
-
-        // Selection highlight: pulsing yellow-white tint
-        if overlays.selected_tile == Some(tile.coord) && tile.visibility != Visibility::Unseen {
-            let pulse = overlays.selection_pulse;
-            let sel_color = [1.0, 0.95, 0.4];
-            for i in 0..3 {
-                color[i] = color[i] * (1.0 - pulse * 0.4) + sel_color[i] * pulse * 0.4;
-            }
+        if let Some(overlays) = overlays {
+            color = overlay_tint(color, tile, overlays);
         }
 
         if !textured && tile.visibility == Visibility::Revealed {
@@ -503,6 +591,35 @@ fn build_map_instances(
         tiles: instances,
         borders: borders.unwrap_or_default(),
     }
+}
+
+fn overlay_tint(mut color: [f32; 3], tile: &TileSnapshot, overlays: &TileOverlays) -> [f32; 3] {
+    for (flash_tile, intensity) in &overlays.flash_tiles {
+        if tile.coord == *flash_tile {
+            let flash_color = [1.0, 0.3, 0.2];
+            for i in 0..3 {
+                color[i] = color[i] * (1.0 - intensity) + flash_color[i] * intensity;
+            }
+        }
+    }
+
+    // Hover highlight: brighten the tile slightly
+    if overlays.hovered_tile == Some(tile.coord) && tile.visibility != Visibility::Unseen {
+        for c in &mut color {
+            *c = (*c + 0.15).min(1.0);
+        }
+    }
+
+    // Selection highlight: pulsing yellow-white tint
+    if overlays.selected_tile == Some(tile.coord) && tile.visibility != Visibility::Unseen {
+        let pulse = overlays.selection_pulse;
+        let sel_color = [1.0, 0.95, 0.4];
+        for i in 0..3 {
+            color[i] = color[i] * (1.0 - pulse * 0.4) + sel_color[i] * pulse * 0.4;
+        }
+    }
+
+    color
 }
 
 /// Look up a unit's type name from the engine (for animation duration lookup).
@@ -872,6 +989,8 @@ impl ApplicationHandler for DesktopApp {
                 text_renderer,
                 ui_font_family,
             },
+            uploaded_map: None,
+            uploaded_minimap: None,
         });
 
         self.init_game();
@@ -2465,7 +2584,6 @@ impl DesktopApp {
             (Vec::new(), None)
         };
 
-        let flash_tiles = game.animations.combat_flash_tiles();
         let wrap_offsets = game.camera.wrap_offsets();
 
         let pulse_time = game.frame_count as f32 * 0.016;
@@ -2479,19 +2597,13 @@ impl DesktopApp {
         });
 
         let overlays = TileOverlays {
+            flash_tiles: game.animations.combat_flash_tiles(),
             hovered_tile: game.input.hovered_tile,
             selected_tile,
             selection_pulse,
         };
 
-        let map = build_map_instances(&view, &flash_tiles, &overlays, &rs.renderer.terrain_atlas);
-        let junction_instances =
-            apply_wrap_junction(&map.junctions, &wrap_offsets, view.map_height, view.wrap_y);
-        let feature_instances =
-            wrap_back_to_front(&map.features, &wrap_offsets, view.map_height, view.wrap_y);
-        let border_instances =
-            wrap_back_to_front(&map.borders, &wrap_offsets, view.map_height, view.wrap_y);
-        let tile_instances = apply_wrap_tile(&map.tiles, &wrap_offsets);
+        rs.upload_map(&view, game.state_version, &wrap_offsets, overlays);
         let path_line_instances = apply_wrap_path_line(&path_lines, &wrap_offsets);
 
         // Build selection circle instance for the selected unit's tile
@@ -2519,9 +2631,6 @@ impl DesktopApp {
         );
         let (unit_instances, unit_batches) =
             apply_wrap_unit_batched(&raw_units, &raw_batches, &wrap_offsets);
-        let city_rect = rs.renderer.city_atlas.get_rect(0, 0); // ancient era town
-        let city_instances =
-            apply_wrap_city(&build_city_instances(&view, city_rect), &wrap_offsets);
 
         let camera_uniform = game.camera.to_uniform();
         let turn = game.engine.current_turn();
@@ -2533,7 +2642,7 @@ impl DesktopApp {
         let camera_center_x = game.camera.center_x;
         let camera_center_y = game.camera.center_y;
         let camera_zoom = game.camera.zoom;
-        let map_width_f = view.map_width as f32;
+
         let map_height_f = view.map_height as f32;
 
         // Build action hints and action boxes for selected unit from available commands
@@ -2878,15 +2987,10 @@ impl DesktopApp {
             .viewport
             .update(&rs.renderer.queue, Resolution { width, height });
 
-        rs.renderer.upload_junctions(&junction_instances);
-        rs.renderer.upload_features(&feature_instances);
-        rs.renderer.upload_tiles(&tile_instances);
-        rs.renderer.upload_borders(&border_instances);
         rs.renderer.upload_path_lines(&path_line_instances);
         rs.renderer
             .upload_selection_circles(&selection_circle_instances);
         rs.renderer.upload_units(&unit_instances, unit_batches);
-        rs.renderer.upload_cities(&city_instances);
 
         // Upload dialog 9-slice quads and advisor portrait
         rs.renderer.upload_dialog_nine_slices(&dialog_nine_slices);
@@ -2986,42 +3090,8 @@ impl DesktopApp {
             .collect();
         rs.renderer.upload_menu_buttons(&menu_instances);
 
-        // Minimap
-        let minimap_w = 200.0f32;
-        let minimap_h = 125.0f32;
-        let minimap_margin = 10.0;
-        let minimap_x = minimap_margin;
-        let minimap_y = rs.renderer.config.height as f32 - minimap_h - minimap_margin;
-        let minimap_rect = [minimap_x, minimap_y, minimap_w, minimap_h];
-
-        let minimap_tile_instances = build_minimap_tiles(&view);
-        rs.renderer.upload_minimap_tiles(&minimap_tile_instances);
-
-        // Use adaptive extent: zoom into revealed area when it's smaller than the full map
-        let (iso_map_cx, iso_map_cy, iso_map_w, iso_map_h) =
-            minimap_visible_extent(&view, map_width_f, map_height_f, view.wrap_y)
-                .unwrap_or_else(|| minimap_iso_extent(map_width_f, map_height_f, view.wrap_y));
-        let minimap_zoom = (minimap_w / iso_map_w).min(minimap_h / iso_map_h);
-        let minimap_camera = CameraUniform {
-            center: [iso_map_cx, iso_map_cy],
-            zoom: minimap_zoom,
-            aspect: minimap_w / minimap_h,
-            viewport_w: minimap_w,
-            viewport_h: minimap_h,
-            map_height: map_height_f,
-            wrap_y: if view.wrap_y { 1.0 } else { 0.0 },
-        };
-        rs.renderer.update_minimap_camera(&minimap_camera);
-
-        // Viewport indicator on minimap
-        let viewport_overlay = build_minimap_viewport_indicator(
-            &game.camera,
-            [iso_map_cx, iso_map_cy],
-            minimap_zoom,
-            minimap_w,
-            minimap_h,
-        );
-        rs.renderer.upload_minimap_overlay(&viewport_overlay);
+        let minimap_rect =
+            rs.upload_minimap(&view, game.state_version, &game.camera, MINIMAP_MARGIN);
 
         let width_f = width as f32;
         let height_f = height as f32;
@@ -3423,20 +3493,12 @@ impl DesktopApp {
         let view = game.view();
         let wrap_offsets = game.camera.wrap_offsets();
 
-        let overlays = TileOverlays {
-            hovered_tile: None,
-            selected_tile: None,
-            selection_pulse: 0.0,
-        };
-
-        let map = build_map_instances(&view, &[], &overlays, &rs.renderer.terrain_atlas);
-        let junction_instances =
-            apply_wrap_junction(&map.junctions, &wrap_offsets, view.map_height, view.wrap_y);
-        let feature_instances =
-            wrap_back_to_front(&map.features, &wrap_offsets, view.map_height, view.wrap_y);
-        let border_instances =
-            wrap_back_to_front(&map.borders, &wrap_offsets, view.map_height, view.wrap_y);
-        let tile_instances = apply_wrap_tile(&map.tiles, &wrap_offsets);
+        rs.upload_map(
+            &view,
+            game.state_version,
+            &wrap_offsets,
+            TileOverlays::default(),
+        );
         let (raw_units, raw_batches) = build_unit_instances(
             &view,
             &game.animations,
@@ -3447,17 +3509,11 @@ impl DesktopApp {
         );
         let (unit_instances, unit_batches) =
             apply_wrap_unit_batched(&raw_units, &raw_batches, &wrap_offsets);
-        let city_rect = rs.renderer.city_atlas.get_rect(0, 0); // ancient era town
-        let city_instances =
-            apply_wrap_city(&build_city_instances(&view, city_rect), &wrap_offsets);
 
         let camera_uniform = game.camera.to_uniform();
         let turn = game.engine.current_turn();
         let viewing_player = game.viewing_player;
         let fps = game.current_fps;
-        let map_width_f = view.map_width as f32;
-        let map_height_f = view.map_height as f32;
-
         rs.renderer.update_camera(&camera_uniform);
 
         let width = rs.renderer.config.width;
@@ -3466,14 +3522,10 @@ impl DesktopApp {
             .viewport
             .update(&rs.renderer.queue, Resolution { width, height });
 
-        rs.renderer.upload_junctions(&junction_instances);
-        rs.renderer.upload_features(&feature_instances);
-        rs.renderer.upload_tiles(&tile_instances);
-        rs.renderer.upload_borders(&border_instances);
         rs.renderer.upload_path_lines(&[]);
         rs.renderer.upload_selection_circles(&[]);
         rs.renderer.upload_units(&unit_instances, unit_batches);
-        rs.renderer.upload_cities(&city_instances);
+
         rs.renderer.upload_ui_rects(&[]);
         rs.renderer.upload_ui_textured_rects(&[]);
         rs.renderer.upload_dialog_nine_slices(&[]);
@@ -3482,41 +3534,8 @@ impl DesktopApp {
         rs.renderer.ui_chrome_count = 0;
         rs.renderer.ui_chrome_batches.clear();
 
-        // Minimap
-        let minimap_w = 200.0f32;
-        let minimap_h = 125.0f32;
-        let minimap_margin = 10.0;
-        let minimap_x = width as f32 - minimap_w - minimap_margin;
-        let minimap_y = height as f32 - minimap_h - minimap_margin;
-        let minimap_rect = [minimap_x, minimap_y, minimap_w, minimap_h];
-
-        let minimap_tile_instances = build_minimap_tiles(&view);
-        rs.renderer.upload_minimap_tiles(&minimap_tile_instances);
-
-        let (iso_map_cx, iso_map_cy, iso_map_w, iso_map_h) =
-            minimap_visible_extent(&view, map_width_f, map_height_f, view.wrap_y)
-                .unwrap_or_else(|| minimap_iso_extent(map_width_f, map_height_f, view.wrap_y));
-        let minimap_zoom = (minimap_w / iso_map_w).min(minimap_h / iso_map_h);
-        let minimap_camera = CameraUniform {
-            center: [iso_map_cx, iso_map_cy],
-            zoom: minimap_zoom,
-            aspect: minimap_w / minimap_h,
-            viewport_w: minimap_w,
-            viewport_h: minimap_h,
-            map_height: map_height_f,
-            wrap_y: if view.wrap_y { 1.0 } else { 0.0 },
-        };
-        rs.renderer.update_minimap_camera(&minimap_camera);
-
-        // Viewport indicator on minimap
-        let viewport_overlay = build_minimap_viewport_indicator(
-            &game.camera,
-            [iso_map_cx, iso_map_cy],
-            minimap_zoom,
-            minimap_w,
-            minimap_h,
-        );
-        rs.renderer.upload_minimap_overlay(&viewport_overlay);
+        let minimap_x = width as f32 - MINIMAP_W - MINIMAP_MARGIN;
+        let minimap_rect = rs.upload_minimap(&view, game.state_version, &game.camera, minimap_x);
 
         let width_f = width as f32;
         let height_f = height as f32;
@@ -3775,7 +3794,10 @@ impl DesktopApp {
         let height_f = height as f32;
         let half_h = height_f / 2.0;
 
-        // Use minimap camera buffer for city view tiles (they never coexist)
+        // This screen empties the map buffers, and draws its tiles with the minimap's
+        // buffers (they never coexist)
+        rs.uploaded_map = None;
+        rs.uploaded_minimap = None;
         let city_zoom = half_h / 7.0; // ~7 iso units across the top half
         let city_camera = CameraUniform {
             center: [city_iso_x, city_iso_y],
@@ -4085,7 +4107,6 @@ fn rects_to_instances(
         .collect()
 }
 
-/// Build simplified tile instances for the minimap (no borders, no wrapping).
 /// Compute the iso center and extent for the minimap, accounting for wrap_y.
 fn minimap_iso_extent(map_width: f32, map_height: f32, wrap_y: bool) -> (f32, f32, f32, f32) {
     if wrap_y {
@@ -4103,6 +4124,7 @@ fn minimap_iso_extent(map_width: f32, map_height: f32, wrap_y: bool) -> (f32, f3
     }
 }
 
+/// Build simplified tile instances for the minimap (no borders, no wrapping).
 fn build_minimap_tiles(view: &PlayerView) -> Vec<TileInstance> {
     let mut instances = Vec::with_capacity(view.visible_tiles.len());
 
