@@ -1,10 +1,71 @@
 use super::*;
 use rand::SeedableRng;
 
+/// The first name on the city list of a player's civilization.
+fn first_city_name(engine: &Engine, player: PlayerId) -> String {
+    let civ = engine.world.borrow().players[player.0 as usize]
+        .civilization
+        .clone()
+        .expect("player has a civilization");
+    engine
+        .scripts
+        .lua
+        .load(format!("return CITY_NAMES['{civ}'][1]"))
+        .eval()
+        .unwrap()
+}
+
+/// Founds a city through the rules' naming, without waiting for the player's
+/// turn, and returns its name.
+fn found_named_city(engine: &Engine, player: u8, x: u32, y: u32) -> String {
+    engine
+        .scripts
+        .lua
+        .load(format!(
+            "local name = CityNames.next({player})
+            City.create(name, {player}, {x}, {y})
+            return name"
+        ))
+        .eval()
+        .unwrap()
+}
+
+#[test]
+fn test_city_names_come_from_the_founders_civilization() {
+    let engine = wrapping_grassland_engine();
+    let first = found_named_city(&engine, 0, 1, 1);
+    let second = found_named_city(&engine, 1, 6, 6);
+
+    assert_eq!(first, first_city_name(&engine, PlayerId(0)));
+    assert_eq!(second, first_city_name(&engine, PlayerId(1)));
+    assert_ne!(first, second);
+}
+
+#[test]
+fn test_city_names_are_never_shared_between_living_cities() {
+    let engine = wrapping_grassland_engine();
+    // Both civilizations fall back to one short list
+    engine
+        .scripts
+        .lua
+        .load("CITY_NAMES = { default = { 'Ur', 'Kish' } }")
+        .exec()
+        .unwrap();
+
+    let names = [
+        found_named_city(&engine, 0, 1, 1),
+        found_named_city(&engine, 1, 6, 6),
+        found_named_city(&engine, 0, 1, 6),
+        found_named_city(&engine, 1, 6, 1),
+    ];
+    assert_eq!(names, ["Ur", "Kish", "Ur 2", "Kish 2"]);
+}
+
 #[test]
 fn test_found_city_settler_on_grassland() {
     let mut engine = Engine::new_game(&test_config()).unwrap();
     let settler_id = spawn_settler(&engine, PlayerId(0), TileCoord { x: 5, y: 5 });
+    let capital = first_city_name(&engine, PlayerId(0));
 
     let result = engine.submit_command(
         PlayerId(0),
@@ -23,7 +84,7 @@ fn test_found_city_settler_on_grassland() {
     let has_city_founded = result
         .events
         .iter()
-        .any(|e| matches!(e, Event::CityFounded { name, .. } if name == "Alexandria"));
+        .any(|e| matches!(e, Event::CityFounded { name, .. } if *name == capital));
     let has_unit_consumed = result
         .events
         .iter()
@@ -35,7 +96,7 @@ fn test_found_city_settler_on_grassland() {
     let world = engine.world.borrow();
     assert_eq!(world.cities.count(), 1);
     let (_, idx) = world.cities.iter_alive().next().unwrap();
-    assert_eq!(world.cities.name[idx], "Alexandria");
+    assert_eq!(world.cities.name[idx], capital);
     assert_eq!(world.cities.owner[idx], PlayerId(0));
     assert_eq!(world.cities.position[idx], TileCoord { x: 5, y: 5 });
     assert_eq!(world.cities.population[idx], 1);

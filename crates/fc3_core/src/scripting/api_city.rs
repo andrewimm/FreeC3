@@ -166,6 +166,17 @@ pub fn register(lua: &Lua) -> LuaResult<()> {
         })?,
     )?;
 
+    // City.all() -> array of city_id integers for all alive cities
+    city_table.set(
+        "all",
+        lua.create_function(|lua, ()| {
+            let world = shared_world(lua)?;
+            let world = world.borrow();
+            let cities = world.cities.iter_alive();
+            lua.create_sequence_from(cities.map(|(cid, _)| city_id_to_lua(cid)))
+        })?,
+    )?;
+
     // City.all_positions() -> array of {x, y} tables for all alive cities
     city_table.set(
         "all_positions",

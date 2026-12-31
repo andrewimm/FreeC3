@@ -3,7 +3,8 @@ use mlua::{Lua, Result as LuaResult, Table, Value};
 use crate::civilization::CivDef;
 use crate::scripting::api_engine::shared_world;
 
-/// Register the `Civilization` Lua global table with `define`, `get`, and `all` functions.
+/// Register the `Civilization` Lua global table with `define`, `get`, `all` and
+/// `ofPlayer` functions.
 pub fn register(lua: &Lua) -> LuaResult<()> {
     let civ_table = lua.create_table()?;
 
@@ -66,6 +67,19 @@ pub fn register(lua: &Lua) -> LuaResult<()> {
             let world = world.borrow();
             let civs = world.civilization_registry.all();
             lua.create_sequence_from(civs.iter().map(|civ| civ.id.as_str()))
+        })?,
+    )?;
+
+    // Civilization.ofPlayer(player_id) -> civ ID or nil
+    civ_table.set(
+        "ofPlayer",
+        lua.create_function(|lua, player_id: i64| {
+            let world = shared_world(lua)?;
+            let world = world.borrow();
+            let player = usize::try_from(player_id)
+                .ok()
+                .and_then(|index| world.players.get(index));
+            Ok(player.and_then(|player| player.civilization.clone()))
         })?,
     )?;
 

@@ -1,47 +1,70 @@
--- City name lists for the base mod
+-- City names for the base mod.
+-- Each civilization has its own list, capital first. A new city takes the first
+-- name on its founder's list that no city in the game has.
 
 CITY_NAMES = {
+    rome = {
+        "Rome", "Ostia", "Capua", "Neapolis", "Tarentum", "Brundisium",
+        "Ravenna", "Mediolanum", "Pompeii", "Syracuse", "Arretium", "Pisae",
+        "Genua", "Verona", "Aquileia", "Ariminum",
+    },
+    greece = {
+        "Athens", "Sparta", "Corinth", "Argos", "Delphi", "Olympia",
+        "Miletus", "Ephesus", "Rhodes", "Knossos", "Marathon", "Megara",
+        "Chalcis", "Pylos", "Eretria", "Mycenae",
+    },
+    egypt = {
+        "Memphis", "Thebes", "Heliopolis", "Alexandria", "Giza", "Abydos",
+        "Elephantine", "Edfu", "Avaris", "Tanis", "Hermopolis", "Asyut",
+        "Buto", "Dendera", "Kom Ombo", "Saqqara",
+    },
+    china = {
+        "Beijing", "Nanjing", "Luoyang", "Chengdu", "Hangzhou", "Guangzhou",
+        "Kaifeng", "Suzhou", "Tianjin", "Wuhan", "Chongqing", "Changsha",
+        "Jinan", "Shenyang", "Shanghai", "Datong",
+    },
+    india = {
+        "Delhi", "Pataliputra", "Varanasi", "Madurai", "Ujjain", "Mathura",
+        "Kanchipuram", "Ayodhya", "Agra", "Jaipur", "Hampi", "Mysore",
+        "Kolkata", "Mumbai", "Thanjavur", "Nalanda",
+    },
+    aztecs = {
+        "Tenochtitlan", "Texcoco", "Tlacopan", "Tlatelolco", "Cholula",
+        "Xochimilco", "Chalco", "Azcapotzalco", "Culhuacan", "Coyoacan",
+        "Tlaxcala", "Tula", "Teotihuacan", "Huexotzinco", "Tepoztlan",
+        "Cuauhnahuac",
+    },
     default = {
         "Alexandria", "Byzantium", "Carthage", "Damascus", "Eridu",
         "Florence", "Gao", "Heliopolis", "Isin", "Jerusalem",
         "Lagos", "Memphis", "Nara", "Olympia", "Persepolis",
         "Qarth", "Rome", "Susa", "Thebes", "Uruk",
-        "Venice", "Waset", "Xian", "Yerevan", "Zara"
+        "Venice", "Waset", "Xian", "Yerevan", "Zara",
     },
 }
 
--- Track which names have been used per civ
-local used_names = {}
-
 CityNames = {}
 
---- Returns the next unused city name for the given civilization.
---- Falls back to "default" if the civ has no name list.
---- Returns a generated name if all names are exhausted.
-function CityNames.next(civ_name)
-    civ_name = civ_name or "default"
-    local names = CITY_NAMES[civ_name] or CITY_NAMES["default"]
-    if not names then
-        return "City"
+--- Returns a name for the next city of a player: the first on the list of the
+--- player's civilization that no living city has. A civilization without a list
+--- uses "default". Once a list runs out its names are numbered: "Rome 2".
+function CityNames.next(player_id)
+    local civ = Civilization.ofPlayer(player_id)
+    local names = CITY_NAMES[civ] or CITY_NAMES.default
+
+    local taken = {}
+    for _, city_id in ipairs(City.all()) do
+        taken[City.get(city_id, "name")] = true
     end
 
-    if not used_names[civ_name] then
-        used_names[civ_name] = {}
-    end
-
-    for _, name in ipairs(names) do
-        if not used_names[civ_name][name] then
-            used_names[civ_name][name] = true
-            return name
+    local round = 1
+    while true do
+        for _, name in ipairs(names) do
+            local candidate = round == 1 and name or (name .. " " .. round)
+            if not taken[candidate] then
+                return candidate
+            end
         end
+        round = round + 1
     end
-
-    -- All names used, generate a numbered one
-    local count = 0
-    for _ in pairs(used_names[civ_name]) do
-        count = count + 1
-    end
-    local fallback = "City " .. (count + 1)
-    used_names[civ_name][fallback] = true
-    return fallback
 end
