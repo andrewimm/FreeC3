@@ -61,7 +61,8 @@ pub struct GameState {
     pub city_view_data: Option<CityViewData>,
     /// Stack of UI layers (popups, modals) rendered on top of the current screen.
     pub ui_layers: Vec<UILayer>,
-    /// Debug: when true, all tiles shown as fully visible (no fog of war).
+    /// When true, all tiles shown as fully visible (no fog of war). Always on for a
+    /// spectator, unless switched off in the debug console.
     pub debug_reveal: bool,
     /// When true, select next moveable unit once all queued animations finish.
     pub pending_auto_cycle: bool,
@@ -92,7 +93,8 @@ pub struct GameState {
 }
 
 impl GameState {
-    pub fn new() -> Self {
+    /// With `auto_play` every player is an AI and the user only watches.
+    pub fn new(auto_play: bool) -> Self {
         let config = GameConfig {
             world: WorldConfig {
                 width: MAP_WIDTH,
@@ -124,9 +126,6 @@ impl GameState {
             config.world.wrap_y,
         );
 
-        // Check environment for play mode: AUTOPLAY=1 for spectator, default is human play.
-        let auto_play = std::env::var("AUTOPLAY").is_ok_and(|v| v == "1");
-
         let mut game = GameState {
             engine,
             agents,
@@ -149,7 +148,9 @@ impl GameState {
             exit_requested: false,
             city_view_data: None,
             ui_layers: Vec::new(),
-            debug_reveal: false,
+            // A spectator has no side whose fog of war would apply, and the viewing
+            // player changes with every turn
+            debug_reveal: auto_play,
             pending_auto_cycle: false,
             pending_found_city: None,
             action_boxes: Vec::new(),
@@ -165,9 +166,10 @@ impl GameState {
             dialog_mouse_clicked: false,
         };
 
-        // On game start in human mode, select first moveable unit and center camera
-        if !auto_play {
-            game.select_next_unit();
+        // Start with the camera on the first moveable unit. A spectator only looks at it.
+        game.select_next_unit();
+        if auto_play {
+            game.input.selected_unit = None;
         }
         game
     }
@@ -1195,4 +1197,54 @@ fn is_adjacent(
         dx
     };
     dx <= 1 && (dx + dy) > 0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The tile in the middle of the main view.
+    fn centered_tile(game: &GameState) -> TileCoord {
+        let camera = &game.camera;
+        camera
+            .screen_to_tile(
+                camera.viewport_width / 2.0,
+                camera.viewport_height / 2.0,
+                MAP_WIDTH,
+                MAP_HEIGHT,
+            )
+            .expect("the camera looks at the map")
+    }
+
+    #[test]
+    fn test_spectator_starts_at_a_unit_without_selecting_it() {
+        let mut game = GameState::new(true);
+        let center = centered_tile(&game);
+        let view = game.view();
+        assert!(view.known_units.iter().any(|u| u.position == center));
+        assert_eq!(game.input.selected_unit, None);
+    }
+
+    #[test]
+    fn test_spectator_sees_the_whole_map_in_every_players_turn() {
+        let mut game = GameState::new(true);
+        let mut viewed = Vec::new();
+        for _ in 0..200 {
+            if !viewed.contains(&game.viewing_player) {
+                viewed.push(game.viewing_player);
+            }
+            let view = game.view();
+            assert_eq!(view.visible_tiles.len() as u32, MAP_WIDTH * MAP_HEIGHT);
+            game.step_ai();
+        }
+        assert_eq!(viewed.len(), NUM_PLAYERS as usize);
+    }
+
+    #[test]
+    fn test_human_player_starts_in_the_fog_with_a_unit_selected() {
+        let mut game = GameState::new(false);
+        let view = game.view();
+        assert!((view.visible_tiles.len() as u32) < MAP_WIDTH * MAP_HEIGHT);
+        assert!(game.input.selected_unit.is_some());
+    }
 }

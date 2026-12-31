@@ -261,7 +261,9 @@ impl ApplicationHandler for DesktopApp {
         }
         let text_state = TextState::new(&renderer, font_system, ui_font_family);
 
-        let mut game = GameState::new();
+        // AUTOPLAY=1 for spectator mode, default is human play
+        let auto_play = std::env::var("AUTOPLAY").is_ok_and(|v| v == "1");
+        let mut game = GameState::new(auto_play);
 
         // Load per-unit-type sprite atlases now that the engine knows which unit types exist
         if let Some(dir) = &self.resource_dir {
