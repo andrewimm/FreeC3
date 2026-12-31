@@ -56,7 +56,7 @@ pub fn build_border_instances(
         let Some(owner) = tile.owner else {
             continue;
         };
-        let [r, g, b] = player_color(owner);
+        let [r, g, b] = player_color(owner).to_linear();
         let borders = border_edges(shape, &owners, tile.coord, owner);
         // Where the tile's hill or mountain runs into the neighbor's, the border
         // climbs over the ridge between them

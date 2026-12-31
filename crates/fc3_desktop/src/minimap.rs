@@ -7,7 +7,7 @@ use fc3_core::tile::Visibility;
 use fc3_core::types::PlayerId;
 
 use crate::camera::{adjust_y_for_wrap, logical_to_iso, Camera};
-use crate::colors::{ownership_tint, player_color, terrain_color, vegetation_tint};
+use crate::colors::{ownership_tint, player_color, terrain_color, vegetation_tint, Srgb};
 use crate::instances::{TileInstance, UIRectInstance};
 
 /// Compute the iso center and extent for the minimap, accounting for wrap_y.
@@ -57,8 +57,7 @@ pub fn build_minimap_tiles(view: &PlayerView) -> Vec<TileInstance> {
 
         // City dot: override with bright player color
         if let Some(&owner) = city_positions.get(&(tile.coord.x, tile.coord.y)) {
-            let pc = player_color(owner);
-            color = [pc[0] * 0.9 + 0.1, pc[1] * 0.9 + 0.1, pc[2] * 0.9 + 0.1];
+            color = player_color(owner).mix(Srgb::WHITE, 0.1);
         }
         // Unit dot: override with player color (cities take priority above)
         else if let Some(&owner) = unit_positions.get(&(tile.coord.x, tile.coord.y)) {
@@ -69,7 +68,7 @@ pub fn build_minimap_tiles(view: &PlayerView) -> Vec<TileInstance> {
 
         instances.push(TileInstance {
             position: [tile.coord.x as f32, tile.coord.y as f32],
-            color,
+            color: color.to_linear(),
             border_color: [0.0; 3],
             border_mask: 0.0,
             base_alpha: 1.0,

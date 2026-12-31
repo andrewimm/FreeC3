@@ -2,6 +2,7 @@
 
 use glyphon::cosmic_text::Align;
 
+use crate::colors::Srgb;
 use crate::instances::UIRectInstance;
 use crate::text::Label;
 
@@ -10,7 +11,7 @@ pub struct CityBannerInfo {
     pub screen_x: f32,
     pub screen_y: f32,
     pub pop: i32,
-    pub color: [f32; 3],
+    pub color: Srgb,
     pub line1: String,
     pub line2: String,
     pub text_w: f32,
@@ -47,11 +48,14 @@ impl CityBannerInfo {
         let inner_y = y + BANNER_BORDER;
         let total_w = self.total_w();
         let total_h = BANNER_INNER_H + BANNER_BORDER * 2.0;
-        let [r, g, b] = self.color;
-        let darker = [r * 0.6, g * 0.6, b * 0.6, 1.0];
+        let opaque = |color: Srgb| {
+            let [r, g, b] = color.to_linear();
+            [r, g, b, 1.0]
+        };
+        let darker = opaque(self.color.darken(0.6));
         for (rect, color) in [
             // Outer border (player color)
-            ([x, y, total_w, total_h], [r, g, b, 1.0]),
+            ([x, y, total_w, total_h], opaque(self.color)),
             // Left pop square
             ([inner_x, inner_y, BANNER_POP_W, BANNER_INNER_H], darker),
             // Middle text background (semi-transparent black)

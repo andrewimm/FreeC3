@@ -43,7 +43,7 @@ mod unit_atlas;
 
 use camera::{logical_to_iso, Camera, CameraUniform};
 use city_banner::{CityBannerInfo, BANNER_CHAR_W, BANNER_TEXT_PAD};
-use colors::{improvement_tint, player_color, road_tint, terrain_color, vegetation_tint};
+use colors::{improvement_tint, player_color, road_tint, terrain_color, vegetation_tint, Srgb};
 use features::wrap_back_to_front;
 use game::GameState;
 use instances::{
@@ -1033,20 +1033,15 @@ fn render_city_view(game: &mut GameState, rs: &mut RenderState) {
         }
         // Worked tiles get brighter tint
         if worked_set.contains(&ts.coord) {
-            for c in &mut color {
-                *c = (*c + 0.15).min(1.0);
-            }
+            color = color.brighten(0.15);
         }
         // City center gets special highlight
         if ts.coord == city_pos {
-            let highlight = [1.0, 0.9, 0.3];
-            for i in 0..3 {
-                color[i] = color[i] * 0.6 + highlight[i] * 0.4;
-            }
+            color = color.mix(Srgb([1.0, 0.9, 0.3]), 0.4);
         }
         tile_instances.push(TileInstance {
             position: [ts.coord.x as f32, ts.coord.y as f32],
-            color,
+            color: color.to_linear(),
             border_color: [0.0; 3],
             border_mask: 0.0,
             base_alpha: 1.0,

@@ -10,7 +10,7 @@ use fc3_core::types::{PlayerId, TileCoord};
 use crate::animation::AnimationState;
 use crate::borders::{border_edges, build_border_instances, owners};
 use crate::colors::{
-    improvement_tint, ownership_tint, player_color, road_tint, terrain_color, vegetation_tint,
+    improvement_tint, ownership_tint, player_color, road_tint, terrain_color, vegetation_tint, Srgb,
 };
 use crate::features::build_feature_instances;
 use crate::instances::{
@@ -92,9 +92,7 @@ pub fn build_map_instances(
         }
 
         if !textured && tile.visibility == Visibility::Revealed {
-            for c in &mut color {
-                *c *= 0.6;
-            }
+            color = color.darken(0.6);
         }
 
         let border_mask = match (tile.owner, &borders) {
@@ -103,11 +101,13 @@ pub fn build_map_instances(
             }
             _ => 0,
         };
-        let border_color = tile.owner.map(player_color).unwrap_or([0.0; 3]);
+        let border_color = tile
+            .owner
+            .map_or([0.0; 3], |owner| player_color(owner).to_linear());
 
         instances.push(TileInstance {
             position: [tile.coord.x as f32, tile.coord.y as f32],
-            color,
+            color: color.to_linear(),
             border_color,
             border_mask: border_mask as f32,
             base_alpha: if textured { 0.0 } else { 1.0 },
@@ -136,30 +136,21 @@ pub fn build_map_instances(
     }
 }
 
-fn overlay_tint(mut color: [f32; 3], tile: &TileSnapshot, overlays: &TileOverlays) -> [f32; 3] {
+fn overlay_tint(mut color: Srgb, tile: &TileSnapshot, overlays: &TileOverlays) -> Srgb {
     for (flash_tile, intensity) in &overlays.flash_tiles {
         if tile.coord == *flash_tile {
-            let flash_color = [1.0, 0.3, 0.2];
-            for i in 0..3 {
-                color[i] = color[i] * (1.0 - intensity) + flash_color[i] * intensity;
-            }
+            color = color.mix(Srgb([1.0, 0.3, 0.2]), *intensity);
         }
     }
 
     // Hover highlight: brighten the tile slightly
     if overlays.hovered_tile == Some(tile.coord) && tile.visibility != Visibility::Unseen {
-        for c in &mut color {
-            *c = (*c + 0.15).min(1.0);
-        }
+        color = color.brighten(0.15);
     }
 
     // Selection highlight: pulsing yellow-white tint
     if overlays.selected_tile == Some(tile.coord) && tile.visibility != Visibility::Unseen {
-        let pulse = overlays.selection_pulse;
-        let sel_color = [1.0, 0.95, 0.4];
-        for i in 0..3 {
-            color[i] = color[i] * (1.0 - pulse * 0.4) + sel_color[i] * pulse * 0.4;
-        }
+        color = color.mix(Srgb([1.0, 0.95, 0.4]), overlays.selection_pulse * 0.4);
     }
 
     color
@@ -216,7 +207,7 @@ pub fn build_unit_instances(
     for &(unit_idx, stack_count) in &chosen_units {
         let unit = &view.known_units[unit_idx];
         let visual_pos = animations.visual_position(unit.id, unit.position);
-        let color = player_color(unit.owner);
+        let color = player_color(unit.owner).to_linear();
         let shape = if unit.category == "civilian" {
             1.0
         } else {
@@ -345,7 +336,7 @@ pub fn build_city_instances(view: &PlayerView, city_sprite_rect: [f32; 4]) -> Ve
         .chain(view.known_cities.iter())
         .map(|city| CityInstance {
             position: [city.position.x as f32, city.position.y as f32],
-            color: player_color(city.owner),
+            color: player_color(city.owner).to_linear(),
             population: city.population as f32,
             atlas_rect: city_sprite_rect,
         })

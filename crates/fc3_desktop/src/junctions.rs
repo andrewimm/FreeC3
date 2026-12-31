@@ -222,7 +222,7 @@ pub fn build_junction_instances(
                     junction.origin.1 as f32 + 0.5,
                 ],
                 wrap_band: 0.0,
-                color: terrain_color(junction.terrains[0]),
+                color: terrain_color(junction.terrains[0]).to_linear(),
                 terrain_rect: *terrain_rects
                     .entry(junction.terrains)
                     .or_insert_with(|| terrain_atlas.get_junction_rect(junction.terrains)),
