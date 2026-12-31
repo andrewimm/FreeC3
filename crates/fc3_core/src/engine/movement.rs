@@ -46,10 +46,11 @@ pub(super) struct ZoneOfControl<'a> {
     engine: &'a Engine,
     player: PlayerId,
     mover: UnitId,
-    /// Enemy units with the index of the tile they stand on, sorted by tile
+    /// Enemy units with the index of the tile they stand on, in the order of the
+    /// unit store
     enemies: Vec<(usize, UnitId)>,
-    /// By tile index: whether a neighbouring tile holds enemy units
-    near_enemies: Vec<bool>,
+    /// By tile index: whether the tile holds enemy units
+    has_enemies: Vec<bool>,
     /// Whether the moving unit is subject to zones of control, once asked
     affected: Cell<Option<bool>>,
     /// Tiles holding enemies whose units were asked, with the answer
@@ -59,19 +60,21 @@ pub(super) struct ZoneOfControl<'a> {
 impl ZoneOfControl<'_> {
     /// Whether `tile` lies in an enemy zone of control.
     pub(super) fn contains(&self, tile: TileCoord) -> bool {
+        // The tiles beside it that hold enemies
         let mut beside = [None; 8];
         {
             let world = self.engine.world.borrow();
-            let tiles = &world.tiles;
-            if !self.near_enemies[tiles.idx(tile.x, tile.y)] {
-                return false;
-            }
-            let neighbors = tiles.neighbor_indices(tile.x, tile.y);
-            for (slot, idx) in beside.iter_mut().zip(neighbors) {
+            let held = world
+                .tiles
+                .neighbor_indices(tile.x, tile.y)
+                .filter(|&idx| self.has_enemies[idx]);
+            for (slot, idx) in beside.iter_mut().zip(held) {
                 *slot = Some(idx);
             }
         }
-        self.affected() && beside.into_iter().flatten().any(|idx| self.exerts(idx))
+        beside[0].is_some()
+            && self.affected()
+            && beside.into_iter().flatten().any(|idx| self.exerts(idx))
     }
 
     fn affected(&self) -> bool {
@@ -85,11 +88,8 @@ impl ZoneOfControl<'_> {
         affected
     }
 
+    /// Whether an enemy unit on a tile exerts a zone of control.
     fn exerts(&self, tile_idx: usize) -> bool {
-        let first = self.enemies.partition_point(|&(idx, _)| idx < tile_idx);
-        let units = self.enemies[first..]
-            .iter()
-            .take_while(|&&(idx, _)| idx == tile_idx);
         let known = self
             .exerts
             .borrow()
@@ -99,10 +99,7 @@ impl ZoneOfControl<'_> {
         if let Some(known) = known {
             return known;
         }
-        let mut units = units.peekable();
-        if units.peek().is_none() {
-            return false;
-        }
+        let mut units = self.enemies.iter().filter(|&&(idx, _)| idx == tile_idx);
         let exerts = units.any(|&(_, unit)| {
             self.engine
                 .unit_rule("on_projects_zoc", "projects_zoc", unit)
@@ -562,24 +559,21 @@ impl Engine {
         let world = self.world.borrow();
         let tiles = &world.tiles;
         let mut enemies = Vec::with_capacity(world.units.alive.len());
-        let mut near_enemies = vec![false; tiles.terrain.len()];
+        let mut has_enemies = vec![false; tiles.terrain.len()];
         for (enemy, idx) in world.units.iter_alive() {
             if world.units.owner[idx] != player {
                 let pos = world.units.position[idx];
-                enemies.push((tiles.idx(pos.x, pos.y), enemy));
-                for beside in tiles.neighbor_indices(pos.x, pos.y) {
-                    near_enemies[beside] = true;
-                }
+                let tile_idx = tiles.idx(pos.x, pos.y);
+                enemies.push((tile_idx, enemy));
+                has_enemies[tile_idx] = true;
             }
         }
-        // Stable, so units on one tile are asked in the order of the unit store
-        enemies.sort_by_key(|&(tile_idx, _)| tile_idx);
         ZoneOfControl {
             engine: self,
             player,
             mover: unit_id,
             enemies,
-            near_enemies,
+            has_enemies,
             affected: Cell::new(None),
             exerts: RefCell::default(),
         }
