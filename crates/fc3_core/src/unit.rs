@@ -294,6 +294,7 @@ impl Default for UnitStore {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::dynamic::{AttrValue, ColType};
 
     fn make_warrior_type() -> UnitType {
         UnitType {
@@ -338,6 +339,110 @@ mod tests {
         assert_eq!(store.max_hp[idx], 3);
         assert!(!store.fortified[idx]);
         assert!(!store.has_moved[idx]);
+    }
+
+    #[test]
+    fn test_spawn_at_puts_a_unit_under_the_handle_asked_for() {
+        let mut store = UnitStore::new();
+        let template = make_warrior_type();
+        let pos = TileCoord { x: 2, y: 3 };
+        let id = GenId {
+            index: 3,
+            generation: 7,
+        };
+
+        assert!(store.spawn_at(id, UnitTypeId(0), PlayerId(1), pos, &template));
+        assert_eq!(store.count(), 1);
+        let idx = store.get(id).unwrap();
+        assert_eq!((store.owner[idx], store.position[idx]), (PlayerId(1), pos));
+        // A handle of the same slot from another time is not this unit's
+        let earlier = GenId {
+            index: 3,
+            generation: 6,
+        };
+        assert!(!store.is_alive(earlier));
+        // The slot is taken now
+        assert!(!store.spawn_at(id, UnitTypeId(0), PlayerId(0), pos, &template));
+        assert_eq!(store.count(), 1);
+
+        // The slots before it are free once that is said, the nearest to the
+        // front first
+        assert!(store.set_free_slots(&[]));
+        let next: Vec<u32> = (0..4)
+            .map(|_| {
+                store
+                    .spawn(UnitTypeId(0), PlayerId(0), pos, &template)
+                    .index
+            })
+            .collect();
+        assert_eq!(next, [0, 1, 2, 4]);
+    }
+
+    #[test]
+    fn test_free_slots_set_on_another_store_are_handed_out_alike() {
+        let template = make_warrior_type();
+        let pos = TileCoord { x: 0, y: 0 };
+        let spawn = |store: &mut UnitStore| store.spawn(UnitTypeId(0), PlayerId(0), pos, &template);
+
+        let mut store = UnitStore::new();
+        let ids: Vec<UnitId> = (0..5).map(|_| spawn(&mut store)).collect();
+        for gone in [ids[3], ids[0], ids[2]] {
+            store.destroy(gone);
+        }
+        let free = store.free_slots();
+        assert_eq!(free.len(), 3);
+
+        // The same units in another store, under the same handles
+        let mut copy = UnitStore::new();
+        for id in [ids[1], ids[4]] {
+            assert!(copy.spawn_at(id, UnitTypeId(0), PlayerId(0), pos, &template));
+        }
+        assert!(copy.set_free_slots(&free));
+        assert_eq!(copy.free_slots(), free);
+        for _ in 0..5 {
+            assert_eq!(spawn(&mut copy), spawn(&mut store));
+        }
+        assert!(!copy.is_alive(ids[0]), "an old handle stays dead");
+    }
+
+    #[test]
+    fn test_free_slots_that_cannot_be_are_turned_down() {
+        let mut store = UnitStore::new();
+        let template = make_warrior_type();
+        let pos = TileCoord { x: 0, y: 0 };
+        let alive = store.spawn(UnitTypeId(0), PlayerId(0), pos, &template);
+        let slot = |index, generation| GenId { index, generation };
+
+        assert!(
+            !store.set_free_slots(&[slot(alive.index, 4)]),
+            "a unit is there"
+        );
+        assert!(
+            !store.set_free_slots(&[slot(2, 0), slot(2, 1)]),
+            "named twice"
+        );
+        assert!(store.free_slots().is_empty(), "and nothing has changed");
+        assert!(store.is_alive(alive));
+    }
+
+    #[test]
+    fn test_a_unit_in_a_reused_slot_has_the_default_attributes() {
+        let mut store = UnitStore::new();
+        let template = make_warrior_type();
+        let pos = TileCoord { x: 0, y: 0 };
+        store
+            .dynamic
+            .register("xp", ColType::Int, AttrValue::Int(0))
+            .unwrap();
+
+        let first = store.spawn(UnitTypeId(0), PlayerId(0), pos, &template);
+        let idx = store.get(first).unwrap();
+        store.dynamic.set("xp", idx, AttrValue::Int(9)).unwrap();
+        store.destroy(first);
+
+        let second = store.spawn(UnitTypeId(0), PlayerId(0), pos, &template);
+        assert_eq!(second.index, first.index);
+        assert_eq!(store.dynamic.get("xp", idx), Some(AttrValue::Int(0)));
     }
 
     #[test]

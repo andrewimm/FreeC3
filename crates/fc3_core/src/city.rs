@@ -296,6 +296,58 @@ mod tests {
     }
 
     #[test]
+    fn test_spawn_at_puts_a_city_under_the_handle_asked_for() {
+        let mut store = CityStore::new();
+        let pos = TileCoord { x: 4, y: 1 };
+        let id = GenId {
+            index: 2,
+            generation: 5,
+        };
+
+        assert!(store.spawn_at(id, "Rome".to_string(), PlayerId(1), pos));
+        let idx = store.get(id).unwrap();
+        assert_eq!(store.name[idx], "Rome");
+        assert_eq!((store.owner[idx], store.position[idx]), (PlayerId(1), pos));
+        assert!(!store.spawn_at(id, "Veii".to_string(), PlayerId(0), pos));
+        assert_eq!(store.count(), 1);
+
+        // The slots before it are free once that is said, the nearest to the
+        // front first
+        assert!(store.set_free_slots(&[]));
+        let next = |store: &mut CityStore| store.spawn("X".to_string(), PlayerId(0), pos).index;
+        assert_eq!(
+            [next(&mut store), next(&mut store), next(&mut store)],
+            [0, 1, 3]
+        );
+    }
+
+    #[test]
+    fn test_free_slots_set_on_another_store_are_handed_out_alike() {
+        let pos = TileCoord { x: 0, y: 0 };
+        let spawn = |store: &mut CityStore| store.spawn("X".to_string(), PlayerId(0), pos);
+
+        let mut store = CityStore::new();
+        let ids: Vec<CityId> = (0..4).map(|_| spawn(&mut store)).collect();
+        for gone in [ids[2], ids[0]] {
+            store.destroy(gone);
+        }
+        let free = store.free_slots();
+
+        let mut copy = CityStore::new();
+        for id in [ids[1], ids[3]] {
+            assert!(copy.spawn_at(id, "X".to_string(), PlayerId(0), pos));
+        }
+        assert!(copy.set_free_slots(&free));
+        for _ in 0..4 {
+            assert_eq!(spawn(&mut copy), spawn(&mut store));
+        }
+
+        // A slot that holds a city, or one named twice, is turned down
+        assert!(!copy.set_free_slots(&[ids[1]]));
+        assert!(!copy.set_free_slots(&[free[0], free[0]]));
+    }
+
+    #[test]
     fn test_spawn_destroy_reuse_slot() {
         let mut store = CityStore::new();
         let pos = TileCoord { x: 0, y: 0 };

@@ -99,6 +99,22 @@ mod tests {
     }
 
     #[test]
+    fn test_resume_goes_on_from_the_player_and_turn_given() {
+        let order = vec![PlayerId(0), PlayerId(1), PlayerId(2)];
+        let mut tsm = TurnStateMachine::resume(order.clone(), PlayerId(1), 14).unwrap();
+        assert_eq!(tsm.current_player(), PlayerId(1));
+        assert_eq!(tsm.turn_number, 14);
+        assert_eq!(
+            tsm.advance_player(),
+            TurnTransition::NextPlayer(PlayerId(2))
+        );
+        assert_eq!(tsm.advance_player(), TurnTransition::NewTurn(15));
+
+        // A player who is not in the order has no turn to resume
+        assert!(TurnStateMachine::resume(order, PlayerId(3), 14).is_none());
+    }
+
+    #[test]
     fn test_is_player_turn() {
         let tsm = TurnStateMachine::new(vec![PlayerId(0), PlayerId(1)]);
         assert!(tsm.is_player_turn(PlayerId(0)));

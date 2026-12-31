@@ -228,6 +228,48 @@ mod tests {
     }
 
     #[test]
+    fn test_reset_puts_one_entity_back_to_the_defaults() {
+        let mut dc = DynamicColumns::new();
+        dc.register("xp", ColType::Int, AttrValue::Int(1)).unwrap();
+        dc.register("morale", ColType::Float, AttrValue::Float(0.5))
+            .unwrap();
+        dc.register("blessed", ColType::Bool, AttrValue::Bool(false))
+            .unwrap();
+        dc.grow(2);
+        for entity in 0..2 {
+            dc.set("xp", entity, AttrValue::Int(8)).unwrap();
+            dc.set("morale", entity, AttrValue::Float(2.0)).unwrap();
+            dc.set("blessed", entity, AttrValue::Bool(true)).unwrap();
+        }
+
+        dc.reset(1);
+        assert_eq!(dc.get("xp", 1), Some(AttrValue::Int(1)));
+        assert_eq!(dc.get("morale", 1), Some(AttrValue::Float(0.5)));
+        assert_eq!(dc.get("blessed", 1), Some(AttrValue::Bool(false)));
+        // The other entity keeps what it had
+        assert_eq!(dc.get("xp", 0), Some(AttrValue::Int(8)));
+        assert_eq!(dc.get("blessed", 0), Some(AttrValue::Bool(true)));
+        // An entity that is not there is nothing to reset
+        dc.reset(9);
+    }
+
+    #[test]
+    fn test_columns_are_listed_by_name_with_their_defaults() {
+        let mut dc = DynamicColumns::new();
+        dc.register("xp", ColType::Int, AttrValue::Int(0)).unwrap();
+        dc.register("blessed", ColType::Bool, AttrValue::Bool(true))
+            .unwrap();
+        let columns = dc.columns();
+        assert_eq!(
+            columns,
+            [
+                ("blessed", &AttrValue::Bool(true)),
+                ("xp", &AttrValue::Int(0))
+            ]
+        );
+    }
+
+    #[test]
     fn test_register_multiple_column_types() {
         let mut dc = DynamicColumns::new();
         dc.register("strength", ColType::Int, AttrValue::Int(10))
