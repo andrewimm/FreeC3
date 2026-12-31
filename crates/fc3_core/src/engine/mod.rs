@@ -118,6 +118,7 @@ pub struct Engine {
     pub event_log: Vec<(u32, PlayerId, Command)>,
     max_turns: Option<u32>,
     movement_cache: RefCell<MovementCostCache>,
+    sight_cache: RefCell<visibility::SightCache>,
 }
 
 impl Engine {
@@ -182,6 +183,7 @@ impl Engine {
             event_log: Vec::new(),
             max_turns: config.max_turns,
             movement_cache: RefCell::default(),
+            sight_cache: RefCell::default(),
         };
 
         // Spawn starting units if configured
@@ -558,6 +560,7 @@ impl Engine {
             world.turn = turn;
         }
         self.movement_cache.get_mut().invalidate();
+        self.sight_cache.get_mut().invalidate();
 
         self.fire_hook_simple(
             "on_turn_start",
