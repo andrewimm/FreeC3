@@ -16,6 +16,7 @@ cargo clippy --workspace -- -D warnings
 cargo run -p fc3_headless -- --verbose    # AI-vs-AI in the terminal
 cargo run -p fc3_desktop -- --resource-dir <Civ3 install>
 cargo run -p fc3_headless -- --load game.json --save later.json   # play on from a saved game
+cargo run -p fc3_headless -- --difficulty deity   # also on fc3_desktop; default regent
 tools/replay_check.sh record              # then `check` after a refactor: fixed-seed games must not change
 ```
 
@@ -34,6 +35,10 @@ If a task seems to require breaking one of these, stop and raise it.
 5. **Deterministic execution.** The same seed, config and command sequence give identical results: seeded RNG only (`ChaCha8Rng`), no system time, no `HashMap` iteration in game logic (use `Vec` or `BTreeMap`), integer math rather than floats, hooks fired in a defined order.
 6. **Generational handles.** Public APIs take `UnitId` / `CityId`, never raw indices.
 7. **Mods are sandboxed.** Lua gets no file system, network or process access. `require_mod_file` is the only loader, and it is path-restricted.
+
+## Difficulty
+
+A game is played at one level (`mods/base/difficulty.lua`), and a level holds two sets of the same constants: `human` for the players that people play, `ai` for those the computer plays. A rule that a level changes reads its number with `difficulty_constants(player)`, never from a global, and a new such number gets a standard value there and its value at each level. The engine only knows which level the game has and which players are human (`GameConfig.difficulty`, `GameConfig.human_players`).
 
 ## Saved games
 
