@@ -3,6 +3,16 @@ use mlua::{Lua, Result as LuaResult, Table, Value};
 use crate::building::BuildingDef;
 use crate::scripting::api_engine::shared_world;
 
+/// The global `__building_handlers` table of per-building callbacks, created if absent.
+fn handlers_table(lua: &Lua) -> LuaResult<Table> {
+    if let Ok(table) = lua.globals().get("__building_handlers") {
+        return Ok(table);
+    }
+    let table = lua.create_table()?;
+    lua.globals().set("__building_handlers", table.clone())?;
+    Ok(table)
+}
+
 /// Register the `Building` Lua global table with `define` and `get` functions.
 pub fn register(lua: &Lua) -> LuaResult<()> {
     let building_table = lua.create_table()?;
@@ -20,14 +30,7 @@ pub fn register(lua: &Lua) -> LuaResult<()> {
             let requires: Vec<String> = table.get("requires").unwrap_or_default();
 
             // Store callbacks in __building_handlers[id]
-            let handlers: Table = lua
-                .globals()
-                .get::<Table>("__building_handlers")
-                .unwrap_or_else(|_| {
-                    let t = lua.create_table().unwrap();
-                    lua.globals().set("__building_handlers", t.clone()).unwrap();
-                    t
-                });
+            let handlers = handlers_table(lua)?;
 
             let handler_entry = lua.create_table()?;
             if let Ok(can_produce) = table.get::<mlua::Function>("can_produce") {
@@ -75,11 +78,7 @@ pub fn register(lua: &Lua) -> LuaResult<()> {
         })?,
     )?;
 
-    // Initialize __building_handlers if not present
-    if lua.globals().get::<Value>("__building_handlers")? == Value::Nil {
-        lua.globals()
-            .set("__building_handlers", lua.create_table()?)?;
-    }
+    handlers_table(lua)?;
 
     lua.globals().set("Building", building_table)?;
     Ok(())
