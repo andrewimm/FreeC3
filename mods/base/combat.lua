@@ -55,6 +55,8 @@ RIVER_DEFENSE = 25
 FORTIFIED_DEFENSE = 25
 -- From the size of the city it stands in
 CITY_DEFENSE = { town = 0, city = 50, metropolis = 100 }
+-- From the walls of a town. A city that has outgrown them has its size instead.
+WALLS_DEFENSE = 50
 
 -- The gains are gathered in `ctx.attack_bonus` and `ctx.defense_bonus` by
 -- handlers of on_calculate_combat_strength, and then made part of the strengths
@@ -93,7 +95,12 @@ end)
 register_hook("on_calculate_combat_strength", function(ctx)
     if ctx.defender_in_city then
         local size = city_size(ctx.defender_city_population or 1)
-        add_defense_bonus(ctx, CITY_DEFENSE[size])
+        local city = ctx.defender_city_id
+        if size == "town" and city and City.has_building(city, "walls") then
+            add_defense_bonus(ctx, WALLS_DEFENSE)
+        else
+            add_defense_bonus(ctx, CITY_DEFENSE[size])
+        end
     end
     return ctx
 end)

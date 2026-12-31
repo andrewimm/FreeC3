@@ -21,6 +21,15 @@ Building.define({
     requires = {"pottery"},
 })
 
+-- Walls defend a town as a city's size defends a city: see combat.lua
+Building.define({
+    id = "walls",
+    name = "Walls",
+    cost = 20,
+    maintenance = 0,
+    requires = {"masonry"},
+})
+
 -- Auto-add Palace when founding the player's first city
 register_hook("on_city_founded", function(ctx)
     local cities = City.cities_for_player(ctx.player_id)

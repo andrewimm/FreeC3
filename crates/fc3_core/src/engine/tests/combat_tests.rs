@@ -983,20 +983,24 @@ fn test_a_mod_adds_a_bonus_of_its_own_to_either_side() {
     assert_eq!(strengths, (300, 125));
 }
 
-#[test]
-fn test_a_unit_in_a_city_fights_with_what_the_citys_size_gives() {
-    let mut engine = Engine::load_json(
-        r#"{
-            "map": {"width": 8, "height": 6},
-            "players": [{}, {}],
+/// The strengths with which a warrior attacks a warrior in a city on grassland,
+/// attacker's and defender's.
+fn strengths_against_a_city(population: i32, buildings: &str) -> (i64, i64) {
+    let scenario = format!(
+        r#"{{
+            "map": {{"width": 8, "height": 6}},
+            "players": [{{}}, {{}}],
             "units": [
-                {"type": "warrior", "owner": 0, "at": [2, 2]},
-                {"type": "warrior", "owner": 1, "at": [3, 2]}
+                {{"type": "warrior", "owner": 0, "at": [2, 2]}},
+                {{"type": "warrior", "owner": 1, "at": [3, 2]}}
             ],
-            "cities": [{"name": "Athens", "owner": 1, "at": [3, 2], "population": 7}]
-        }"#,
-    )
-    .unwrap();
+            "cities": [{{
+                "name": "Athens", "owner": 1, "at": [3, 2],
+                "population": {population}, "buildings": [{buildings}]
+            }}]
+        }}"#
+    );
+    let mut engine = Engine::load_json(&scenario).unwrap();
     engine
         .scripts
         .lua
@@ -1017,12 +1021,43 @@ fn test_a_unit_in_a_city_fights_with_what_the_citys_size_gives() {
     assert!(result.is_ok(), "{:?}", result.errors);
 
     let globals = engine.scripts.lua.globals();
-    let strengths: (i64, i64) = (
+    (
         globals.get("ATTACKER").unwrap(),
         globals.get("DEFENDER").unwrap(),
-    );
+    )
+}
+
+#[test]
+fn test_a_unit_in_a_city_fights_with_what_the_citys_size_gives() {
+    // Grassland 10, and nothing from a town
+    assert_eq!(strengths_against_a_city(6, ""), (100, 110));
     // Grassland 10 and the city 50
-    assert_eq!(strengths, (100, 160));
+    assert_eq!(strengths_against_a_city(7, ""), (100, 160));
+}
+
+#[test]
+fn test_walls_defend_a_town_and_add_nothing_to_a_city() {
+    assert_eq!(strengths_against_a_city(6, r#""walls""#), (100, 160));
+    assert_eq!(strengths_against_a_city(7, r#""walls""#), (100, 160));
+    assert_eq!(strengths_against_a_city(13, r#""walls""#), (100, 210));
+}
+
+#[test]
+fn test_walls_are_built_by_those_who_know_masonry() {
+    let mut engine = open_field();
+    let city = found_city(&mut engine, PlayerId(0), ATTACKER_AT, "Rome");
+    let offered = |engine: &Engine| {
+        let options = engine.production_options(PlayerId(0), city);
+        options.iter().find(|o| o.name == "Walls").map(|o| o.cost)
+    };
+    assert_eq!(offered(&engine), None);
+    {
+        let mut world = engine.world.borrow_mut();
+        world.players[0]
+            .researched_techs
+            .push("masonry".to_string());
+    }
+    assert_eq!(offered(&engine), Some(20));
 }
 
 // ── Rivers ──────────────────────────────────────────────────────────────────────

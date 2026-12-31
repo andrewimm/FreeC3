@@ -313,6 +313,10 @@ impl Engine {
             ctx.set("defender_fortified", world.units.fortified[d])?;
             ctx.set("defender_in_city", city.is_some())?;
             ctx.set(
+                "defender_city_id",
+                city.map(|(city_id, _)| city_id_to_lua(city_id)),
+            )?;
+            ctx.set(
                 "defender_city_population",
                 city.map(|(_, idx)| world.cities.population[idx]),
             )?;
