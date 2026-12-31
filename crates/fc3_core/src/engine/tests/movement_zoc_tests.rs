@@ -754,28 +754,83 @@ fn test_pathfinder_avoids_zoc_when_alternate_route_exists() {
     );
 }
 
-// ── is_zoc_tile direct tests ─────────────────────────────────────
+// ── Zone of control rules ────────────────────────────────────────
 
 #[test]
-fn test_is_zoc_tile_adjacent_to_enemy_warrior() {
+fn test_zone_of_control_covers_tiles_beside_enemy_warrior() {
     let engine = Engine::new_game(&test_config()).unwrap();
+    let mover = spawn_warrior(&engine, PlayerId(0), TileCoord { x: 1, y: 1 });
     let _enemy = spawn_warrior(&engine, PlayerId(1), TileCoord { x: 5, y: 5 });
 
-    // Tile (4,5) is adjacent to enemy at (5,5) — should be ZoC for P0
-    assert!(engine.is_zoc_tile(PlayerId(0), TileCoord { x: 4, y: 5 }));
-    assert!(engine.is_zoc_tile(PlayerId(0), TileCoord { x: 6, y: 5 }));
-    assert!(engine.is_zoc_tile(PlayerId(0), TileCoord { x: 5, y: 4 }));
-    // Tile (3,5) is 2 tiles away — NOT ZoC
-    assert!(!engine.is_zoc_tile(PlayerId(0), TileCoord { x: 3, y: 5 }));
+    let zoc = engine.zone_of_control(PlayerId(0), mover);
+    assert!(zoc.contains(TileCoord { x: 4, y: 5 }));
+    assert!(zoc.contains(TileCoord { x: 6, y: 5 }));
+    assert!(zoc.contains(TileCoord { x: 5, y: 4 }));
+    // Two tiles away
+    assert!(!zoc.contains(TileCoord { x: 3, y: 5 }));
 }
 
 #[test]
-fn test_is_zoc_tile_own_unit_does_not_create_zoc() {
+fn test_zone_of_control_is_not_exerted_by_own_unit() {
     let engine = Engine::new_game(&test_config()).unwrap();
+    let mover = spawn_warrior(&engine, PlayerId(0), TileCoord { x: 1, y: 1 });
     let _own = spawn_warrior(&engine, PlayerId(0), TileCoord { x: 5, y: 5 });
 
-    // Own unit should NOT create ZoC for self
-    assert!(!engine.is_zoc_tile(PlayerId(0), TileCoord { x: 4, y: 5 }));
+    let zoc = engine.zone_of_control(PlayerId(0), mover);
+    assert!(!zoc.contains(TileCoord { x: 4, y: 5 }));
+}
+
+#[test]
+fn test_zone_of_control_is_not_exerted_by_enemy_settler() {
+    let engine = Engine::new_game(&test_config()).unwrap();
+    let mover = spawn_warrior(&engine, PlayerId(0), TileCoord { x: 1, y: 1 });
+    let _enemy = spawn_settler(&engine, PlayerId(1), TileCoord { x: 5, y: 5 });
+
+    let zoc = engine.zone_of_control(PlayerId(0), mover);
+    assert!(!zoc.contains(TileCoord { x: 4, y: 5 }));
+}
+
+#[test]
+fn test_zone_of_control_follows_the_projects_zoc_hook() {
+    let engine = Engine::new_game(&test_config()).unwrap();
+    let mover = spawn_warrior(&engine, PlayerId(0), TileCoord { x: 1, y: 1 });
+    let _enemy = spawn_settler(&engine, PlayerId(1), TileCoord { x: 5, y: 5 });
+    // A later rule that makes every unit exert a zone of control
+    engine
+        .scripts
+        .lua
+        .load(
+            r#"register_hook("on_projects_zoc", function(ctx)
+                ctx.projects_zoc = true
+                return ctx
+            end, 900)"#,
+        )
+        .exec()
+        .unwrap();
+
+    let zoc = engine.zone_of_control(PlayerId(0), mover);
+    assert!(zoc.contains(TileCoord { x: 4, y: 5 }));
+}
+
+#[test]
+fn test_zone_of_control_follows_the_affected_by_zoc_hook() {
+    let engine = Engine::new_game(&test_config()).unwrap();
+    let mover = spawn_warrior(&engine, PlayerId(0), TileCoord { x: 1, y: 1 });
+    let _enemy = spawn_warrior(&engine, PlayerId(1), TileCoord { x: 5, y: 5 });
+    engine
+        .scripts
+        .lua
+        .load(
+            r#"register_hook("on_affected_by_zoc", function(ctx)
+                ctx.affected_by_zoc = false
+                return ctx
+            end, 900)"#,
+        )
+        .exec()
+        .unwrap();
+
+    let zoc = engine.zone_of_control(PlayerId(0), mover);
+    assert!(!zoc.contains(TileCoord { x: 4, y: 5 }));
 }
 
 // ── Task 7.9: Naval movement tests ──────────────────────────────

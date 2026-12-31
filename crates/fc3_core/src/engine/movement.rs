@@ -1,10 +1,11 @@
+use std::cell::{Cell, RefCell};
+
 use crate::id::UnitId;
 use crate::pathfinding::{self, PathResult, IMPASSABLE};
 use crate::protocol::{CommandResult, Event, GameError, MoveInterruptReason};
 use crate::scripting::api_unit::unit_id_to_lua;
 use crate::tile::{Terrain, TileStore, Vegetation, Visibility};
 use crate::types::{Direction, PlayerId, TileCoord, UnitTypeId};
-use crate::world::World;
 
 use super::{terrain_to_str, vegetation_to_str, Engine};
 
@@ -37,14 +38,78 @@ fn wrapped_delta(from: TileCoord, to: TileCoord, tiles: &TileStore) -> (i32, i32
     (dx, dy)
 }
 
-/// Whether the living unit at `idx` exerts a zone of control against `player`:
-/// it is an enemy and not a civilian.
-fn projects_zoc(world: &World, player: PlayerId, idx: usize) -> bool {
-    world.units.owner[idx] != player
-        && world
-            .unit_types
-            .get(world.units.unit_type[idx])
-            .is_some_and(|ut| ut.category != "civilian")
+/// The zones of control that enemy units exert against one moving unit, as they
+/// are while one order is carried out. The rules decide which units exert one and whether the moving unit is subject to
+/// them. They are asked only when a tile beside enemy units comes up, and once
+/// for each tile that holds enemies.
+pub(super) struct ZoneOfControl<'a> {
+    engine: &'a Engine,
+    player: PlayerId,
+    mover: UnitId,
+    /// Enemy units with the index of the tile they stand on, sorted by tile
+    enemies: Vec<(usize, UnitId)>,
+    /// By tile index: whether a neighbouring tile holds enemy units
+    near_enemies: Vec<bool>,
+    /// Whether the moving unit is subject to zones of control, once asked
+    affected: Cell<Option<bool>>,
+    /// Tiles holding enemies whose units were asked, with the answer
+    exerts: RefCell<Vec<(usize, bool)>>,
+}
+
+impl ZoneOfControl<'_> {
+    /// Whether `tile` lies in an enemy zone of control.
+    pub(super) fn contains(&self, tile: TileCoord) -> bool {
+        let mut beside = [None; 8];
+        {
+            let world = self.engine.world.borrow();
+            let tiles = &world.tiles;
+            if !self.near_enemies[tiles.idx(tile.x, tile.y)] {
+                return false;
+            }
+            let neighbors = tiles.iter_neighbors(tile.x, tile.y);
+            for (slot, n) in beside.iter_mut().zip(neighbors) {
+                *slot = Some(tiles.idx(n.x, n.y));
+            }
+        }
+        self.affected() && beside.into_iter().flatten().any(|idx| self.exerts(idx))
+    }
+
+    fn affected(&self) -> bool {
+        if let Some(known) = self.affected.get() {
+            return known;
+        }
+        let affected = self
+            .engine
+            .unit_rule("on_affected_by_zoc", "affected_by_zoc", self.mover);
+        self.affected.set(Some(affected));
+        affected
+    }
+
+    fn exerts(&self, tile_idx: usize) -> bool {
+        let first = self.enemies.partition_point(|&(idx, _)| idx < tile_idx);
+        let units = self.enemies[first..]
+            .iter()
+            .take_while(|&&(idx, _)| idx == tile_idx);
+        let known = self
+            .exerts
+            .borrow()
+            .iter()
+            .find(|&&(idx, _)| idx == tile_idx)
+            .map(|&(_, exerts)| exerts);
+        if let Some(known) = known {
+            return known;
+        }
+        let mut units = units.peekable();
+        if units.peek().is_none() {
+            return false;
+        }
+        let exerts = units.any(|&(_, unit)| {
+            self.engine
+                .unit_rule("on_projects_zoc", "projects_zoc", unit)
+        });
+        self.exerts.borrow_mut().push((tile_idx, exerts));
+        exerts
+    }
 }
 
 impl Engine {
@@ -84,7 +149,8 @@ impl Engine {
 
         // Unseen tiles are assumed passable; the walk below uses the real terrain
         // and stops if blocked
-        let path = match self.find_unit_path(player, unit_id, unit_type_id, from, destination) {
+        let zoc = self.zone_of_control(player, unit_id);
+        let path = match self.find_unit_path(&zoc, unit_type_id, from, destination) {
             Some(p) => p,
             None => {
                 self.clear_destination(unit_id);
@@ -100,7 +166,7 @@ impl Engine {
         }
 
         let mut events = Vec::new();
-        if self.walk_path(player, unit_id, unit_type_id, &path.tiles, &mut events) {
+        if self.walk_path(&zoc, unit_type_id, &path.tiles, &mut events) {
             events.push(Event::MoveBlocked {
                 unit_id,
                 reason: "impassable terrain".to_string(),
@@ -114,12 +180,12 @@ impl Engine {
     /// `events`. Returns true if impassable terrain stopped it.
     fn walk_path(
         &self,
-        player: PlayerId,
-        unit_id: UnitId,
+        zoc: &ZoneOfControl,
         unit_type_id: UnitTypeId,
         path: &[TileCoord],
         events: &mut Vec<Event>,
     ) -> bool {
+        let (player, unit_id) = (zoc.player, zoc.mover);
         let unit_id_lua = unit_id_to_lua(unit_id);
 
         for step in 1..path.len() {
@@ -131,10 +197,12 @@ impl Engine {
             }
 
             // A unit cannot move from one tile in an enemy ZoC to another: it is pinned
-            if self.is_zoc_tile(player, from) && self.is_zoc_tile(player, to) {
+            if zoc.contains(from) && zoc.contains(to) {
                 {
                     let mut world = self.world.borrow_mut();
-                    let idx = world.units.get(unit_id).unwrap();
+                    let Some(idx) = world.units.get(unit_id) else {
+                        return false;
+                    };
                     world.units.movement[idx] = 0;
                     world.units.destination[idx] = None;
                 }
@@ -152,7 +220,10 @@ impl Engine {
             let (movement_left, visible_before) = {
                 let mut world = self.world.borrow_mut();
                 let world = &mut *world;
-                let idx = world.units.get(unit_id).unwrap();
+                // A hook fired on an earlier step may have removed the unit
+                let Some(idx) = world.units.get(unit_id) else {
+                    return false;
+                };
                 world.units.position[idx] = to;
                 world.units.movement[idx] = (world.units.movement[idx] - step_cost).max(0);
                 world.units.has_moved[idx] = true;
@@ -330,12 +401,12 @@ impl Engine {
     /// reveal their terrain.
     pub(super) fn find_unit_path(
         &self,
-        player: PlayerId,
-        unit_id: UnitId,
+        zoc: &ZoneOfControl,
         unit_type_id: UnitTypeId,
         from: TileCoord,
         goal: TileCoord,
     ) -> Option<PathResult> {
+        let (player, unit_id) = (zoc.player, zoc.mover);
         let (map_width, wrap_x, map_height, wrap_y) = {
             let world = self.world.borrow();
             (
@@ -345,7 +416,6 @@ impl Engine {
                 world.tiles.wrap_y,
             )
         };
-        let zoc_sources = self.zoc_sources(player);
 
         let cost_fn = |edge_from: TileCoord, edge_to: TileCoord| -> i32 {
             {
@@ -363,13 +433,7 @@ impl Engine {
 
             // Moving between two tiles in enemy ZoC stops a unit, so such steps get a
             // large penalty: the pathfinder avoids them when possible
-            let tiles = &self.world.borrow().tiles;
-            let in_zoc = |tile: TileCoord| {
-                tiles
-                    .iter_neighbors(tile.x, tile.y)
-                    .any(|n| zoc_sources[tiles.idx(n.x, n.y)])
-            };
-            if in_zoc(edge_from) && in_zoc(edge_to) {
+            if zoc.contains(edge_from) && zoc.contains(edge_to) {
                 base_cost.saturating_add(1000)
             } else {
                 base_cost
@@ -433,9 +497,10 @@ impl Engine {
             if movement <= 0 {
                 return;
             }
-            let path = self.find_unit_path(player, unit_id, unit_type_id, from, destination);
+            let zoc = self.zone_of_control(player, unit_id);
+            let path = self.find_unit_path(&zoc, unit_type_id, from, destination);
             if let Some(path) = path {
-                self.walk_path(player, unit_id, unit_type_id, &path.tiles, events);
+                self.walk_path(&zoc, unit_type_id, &path.tiles, events);
                 return;
             }
         }
@@ -445,29 +510,57 @@ impl Engine {
         events.push(Event::DestinationCleared { unit_id });
     }
 
-    /// Returns true if the tile at `coord` is in the zone of control of an enemy
-    /// unit for the given `player`. A tile is ZoC if any adjacent tile contains a
-    /// living enemy military unit (category != "civilian").
-    pub(super) fn is_zoc_tile(&self, player: PlayerId, coord: TileCoord) -> bool {
+    /// Collects where the enemies of `player` stand, for the zones of control
+    /// they may exert against `unit_id`. The `on_affected_by_zoc` hook decides
+    /// whether the unit is subject to them at all, and `on_projects_zoc` which
+    /// enemy units exert one.
+    pub(super) fn zone_of_control(&self, player: PlayerId, unit_id: UnitId) -> ZoneOfControl<'_> {
         let world = self.world.borrow();
-        let neighbors = world.tiles.neighbors(coord.x, coord.y);
-        let mut units = world.units.iter_alive();
-        units.any(|(_, idx)| {
-            neighbors.contains(&world.units.position[idx]) && projects_zoc(&world, player, idx)
-        })
-    }
-
-    /// Marks the tiles, by tile index, that hold a unit exerting a zone of control
-    /// against `player`.
-    fn zoc_sources(&self, player: PlayerId) -> Vec<bool> {
-        let world = self.world.borrow();
-        let mut sources = vec![false; world.tiles.terrain.len()];
-        for (_, idx) in world.units.iter_alive() {
-            if projects_zoc(&world, player, idx) {
+        let tiles = &world.tiles;
+        let mut enemies = Vec::new();
+        let mut near_enemies = vec![false; tiles.terrain.len()];
+        for (enemy, idx) in world.units.iter_alive() {
+            if world.units.owner[idx] != player {
                 let pos = world.units.position[idx];
-                sources[world.tiles.idx(pos.x, pos.y)] = true;
+                enemies.push((tiles.idx(pos.x, pos.y), enemy));
+                for n in tiles.iter_neighbors(pos.x, pos.y) {
+                    near_enemies[tiles.idx(n.x, n.y)] = true;
+                }
             }
         }
-        sources
+        // Stable, so units on one tile are asked in the order of the unit store
+        enemies.sort_by_key(|&(tile_idx, _)| tile_idx);
+        ZoneOfControl {
+            engine: self,
+            player,
+            mover: unit_id,
+            enemies,
+            near_enemies,
+            affected: Cell::new(None),
+            exerts: RefCell::default(),
+        }
+    }
+
+    /// Asks the rules a yes-or-no question about a unit: fires `hook` with the
+    /// unit and its category, and reads `answer` from the context afterwards. The
+    /// answer is yes unless a rule says otherwise.
+    fn unit_rule(&self, hook: &str, answer: &str, unit_id: UnitId) -> bool {
+        let category = {
+            let world = self.world.borrow();
+            world
+                .units
+                .get(unit_id)
+                .and_then(|idx| world.unit_types.get(world.units.unit_type[idx]))
+                .map(|unit_type| unit_type.category.clone())
+                .unwrap_or_default()
+        };
+        let ask = || -> mlua::Result<bool> {
+            let ctx = self.scripts.lua.create_table()?;
+            ctx.set("unit_id", unit_id_to_lua(unit_id))?;
+            ctx.set("unit_category", category)?;
+            ctx.set(answer, true)?;
+            self.scripts.fire_hook(hook, ctx)?.get(answer)
+        };
+        ask().unwrap_or(true)
     }
 }

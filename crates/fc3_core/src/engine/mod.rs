@@ -298,7 +298,8 @@ impl Engine {
             (world.units.position[idx], world.units.unit_type[idx])
         };
 
-        self.find_unit_path(player, unit_id, unit_type_id, from, destination)
+        let zoc = self.zone_of_control(player, unit_id);
+        self.find_unit_path(&zoc, unit_type_id, from, destination)
     }
 
     /// Returns the list of available commands for the given player.
