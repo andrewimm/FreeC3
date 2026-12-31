@@ -13,14 +13,15 @@ use std::rc::Rc;
 
 use serde::{Deserialize, Serialize};
 
+use crate::id::{CityId, UnitId};
 use crate::pathfinding::MovementCostCache;
 use crate::protocol::{
     AvailableCommand, Command, CommandResult, Event, GameError, PlayerView, TechOption,
 };
 use crate::scripting::ScriptEngine;
-use crate::tile::{Terrain, Vegetation};
+use crate::tile::{Terrain, Vegetation, Visibility};
 use crate::turn::{TurnStateMachine, TurnTransition};
-use crate::types::PlayerId;
+use crate::types::{PlayerId, TileCoord};
 use crate::world::{World, WorldConfig};
 
 /// Configuration for starting a new game.
@@ -72,6 +73,19 @@ fn blocked_reason(verdict: mlua::Result<mlua::Table>, default_reason: &str) -> O
             .get("reason")
             .unwrap_or_else(|_| default_reason.to_string()),
     )
+}
+
+/// Whether `player` has a unit that must still be given an order this turn. Units
+/// with a destination count as handled: they auto-move.
+fn has_unhandled_unit(world: &World, player: PlayerId) -> bool {
+    world.units.iter_alive().any(|(_, idx)| {
+        world.units.owner[idx] == player
+            && world.units.movement[idx] > 0
+            && !world.units.fortified[idx]
+            && !world.units.skipped[idx]
+            && world.units.current_action[idx].is_none()
+            && world.units.destination[idx].is_none()
+    })
 }
 
 /// The main game engine. Owns the world, script engine, and turn state.
@@ -318,94 +332,73 @@ impl Engine {
     }
 
     /// Returns the list of available commands for the given player.
-    #[allow(clippy::type_complexity)]
     pub fn available_commands(&self, player: PlayerId) -> Vec<AvailableCommand> {
         let mut commands = Vec::new();
-        let mut action_candidates: Vec<(
-            crate::id::UnitId,
-            String,
-            String,
-            Option<String>,
-            Option<String>,
-            Option<(i32, i32)>,
-        )> = Vec::new();
-        let mut city_ids_for_player: Vec<crate::id::CityId> = Vec::new();
-        let has_unhandled_unit;
+        // What the Lua callbacks below decide on, once the world is not borrowed
+        let mut action_candidates: Vec<(UnitId, String)> = Vec::new();
+        let city_ids: Vec<CityId>;
+        let all_units_handled;
 
         {
             let world = self.world.borrow();
 
+            // Enemy units the player can see, and which tiles they are on
+            let mut enemies: Vec<(UnitId, TileCoord)> = Vec::new();
+            let mut has_enemy = vec![false; world.tiles.terrain.len()];
             for (uid, idx) in world.units.iter_alive() {
-                if world.units.owner[idx] != player {
-                    continue;
+                let pos = world.units.position[idx];
+                if world.units.owner[idx] != player
+                    && world.tiles.get_visibility(player, pos.x, pos.y) == Visibility::Visible
+                {
+                    enemies.push((uid, pos));
+                    has_enemy[world.tiles.idx(pos.x, pos.y)] = true;
                 }
+            }
 
-                let movement = world.units.movement[idx];
-                if movement <= 0 {
-                    continue;
-                }
-
-                if world.units.skipped[idx] {
-                    continue;
-                }
-
-                // Skip units with active multi-turn actions
-                if world.units.current_action[idx].is_some() {
+            for (uid, idx) in world.units.iter_alive() {
+                if world.units.owner[idx] != player
+                    || world.units.movement[idx] <= 0
+                    || world.units.skipped[idx]
+                    || world.units.current_action[idx].is_some()
+                {
                     continue;
                 }
 
                 let pos = world.units.position[idx];
+                let unit_type = world.unit_types.get(world.units.unit_type[idx]);
+                let is_naval = unit_type.is_some_and(|ut| ut.category == "naval");
+                let neighbors = world.tiles.neighbors(pos.x, pos.y);
+
+                // Attack targets: adjacent enemy units
+                let mut targets = Vec::new();
+                if neighbors
+                    .iter()
+                    .any(|n| has_enemy[world.tiles.idx(n.x, n.y)])
+                {
+                    targets.extend(
+                        enemies
+                            .iter()
+                            .filter(|(_, pos)| neighbors.contains(pos))
+                            .map(|(uid, _)| *uid),
+                    );
+                }
 
                 // Move destinations: adjacent passable tiles (category-aware)
-                let neighbors = world.tiles.neighbors(pos.x, pos.y);
-                let type_id = world.units.unit_type[idx];
-                let is_naval = world
-                    .unit_types
-                    .get(type_id)
-                    .is_some_and(|ut| ut.category == "naval");
-                let mut valid_dests = Vec::new();
-                for dest in &neighbors {
-                    let tile_idx = world.tiles.idx(dest.x, dest.y);
-                    let terrain = world.tiles.terrain[tile_idx];
-                    let passable = if is_naval {
-                        matches!(
-                            terrain,
-                            crate::tile::Terrain::Ocean | crate::tile::Terrain::Coast
-                        )
-                    } else {
-                        !matches!(
-                            terrain,
-                            crate::tile::Terrain::Ocean
-                                | crate::tile::Terrain::Coast
-                                | crate::tile::Terrain::Mountain
-                                | crate::tile::Terrain::Ice
-                        )
-                    };
-                    if passable {
-                        valid_dests.push(*dest);
+                let mut valid_destinations = neighbors;
+                valid_destinations.retain(|dest| {
+                    let terrain = world.tiles.terrain[world.tiles.idx(dest.x, dest.y)];
+                    match terrain {
+                        Terrain::Ocean | Terrain::Coast => is_naval,
+                        Terrain::Mountain | Terrain::Ice => false,
+                        _ => !is_naval,
                     }
-                }
-                if !valid_dests.is_empty() {
+                });
+
+                if !valid_destinations.is_empty() {
                     commands.push(AvailableCommand::Move {
                         unit_id: uid,
-                        valid_destinations: valid_dests,
+                        valid_destinations,
                     });
-                }
-
-                // Attack targets: adjacent enemy units on visible tiles
-                let mut targets = Vec::new();
-                for (other_uid, other_idx) in world.units.iter_alive() {
-                    if world.units.owner[other_idx] == player {
-                        continue;
-                    }
-                    let other_pos = world.units.position[other_idx];
-                    if neighbors.contains(&other_pos) {
-                        // Check visibility
-                        let vis = world.tiles.get_visibility(player, other_pos.x, other_pos.y);
-                        if vis == crate::tile::Visibility::Visible {
-                            targets.push(other_uid);
-                        }
-                    }
                 }
                 if !targets.is_empty() {
                     commands.push(AvailableCommand::Attack {
@@ -413,64 +406,40 @@ impl Engine {
                         targets,
                     });
                 }
-
-                // Fortify: if not already fortified
                 if !world.units.fortified[idx] {
                     commands.push(AvailableCommand::Fortify { unit_id: uid });
                 }
-
-                // Skip: always available for units with movement
                 commands.push(AvailableCommand::Skip { unit_id: uid });
 
-                // UnitAction candidates: collect actions from unit type
-                let type_id = world.units.unit_type[idx];
-                if let Some(ut) = world.unit_types.get(type_id) {
-                    for action_id in &ut.actions {
-                        if let Some(def) = world.action_registry.get(action_id) {
-                            action_candidates.push((
-                                uid,
-                                action_id.clone(),
-                                def.name.clone(),
-                                def.hotkey.clone(),
-                                def.animation_name.clone(),
-                                def.icon_atlas_pos,
-                            ));
-                        }
-                    }
+                if let Some(ut) = unit_type {
+                    // An action a unit type lists may not be defined
+                    let defined = ut
+                        .actions
+                        .iter()
+                        .filter(|id| world.action_registry.get(id).is_some());
+                    action_candidates.extend(defined.map(|id| (uid, id.clone())));
                 }
             }
 
-            // Collect city IDs for production options (built outside borrow)
-            for (cid, idx) in world.cities.iter_alive() {
-                if world.cities.owner[idx] == player {
-                    city_ids_for_player.push(cid);
-                }
-            }
-
-            // Check if any unit has movement remaining and hasn't been dealt with.
-            // Units with a destination set are considered "handled" (they'll auto-move).
-            has_unhandled_unit = world.units.iter_alive().any(|(_, idx)| {
-                world.units.owner[idx] == player
-                    && world.units.movement[idx] > 0
-                    && !world.units.fortified[idx]
-                    && !world.units.skipped[idx]
-                    && world.units.current_action[idx].is_none()
-                    && world.units.destination[idx].is_none()
-            });
+            city_ids = world
+                .cities
+                .iter_alive()
+                .filter(|&(_, idx)| world.cities.owner[idx] == player)
+                .map(|(cid, _)| cid)
+                .collect();
+            all_units_handled = !has_unhandled_unit(&world, player);
         }
 
         // SetProduction: build options per city using can_produce callbacks
-        for city_id in &city_ids_for_player {
-            let options = self.buildable_options(*city_id);
+        for &city_id in &city_ids {
             commands.push(AvailableCommand::SetProduction {
-                city_id: *city_id,
-                options,
+                city_id,
+                options: self.buildable_options(city_id),
             });
         }
 
         // SetResearch: offer tech options when player has cities and no research set
-        let has_cities = !city_ids_for_player.is_empty();
-        let needs_research = has_cities && {
+        let needs_research = !city_ids.is_empty() && {
             let world = self.world.borrow();
             world
                 .players
@@ -485,20 +454,23 @@ impl Engine {
         }
 
         // EndTurn is only available when all units have been handled
-        if !has_unhandled_unit {
+        if all_units_handled {
             commands.push(AvailableCommand::EndTurn);
         }
 
         // UnitAction: check valid_conditions for each action candidate
-        for (uid, action_id, name, hotkey, animation_name, icon_atlas_pos) in action_candidates {
-            if self.check_action_valid(uid, &action_id).is_none() {
+        for (unit_id, action_id) in action_candidates {
+            if self.check_action_valid(unit_id, &action_id).is_some() {
+                continue;
+            }
+            if let Some(def) = self.world.borrow().action_registry.get(&action_id) {
                 commands.push(AvailableCommand::UnitAction {
-                    unit_id: uid,
+                    unit_id,
                     action_id,
-                    name,
-                    hotkey,
-                    animation_name,
-                    icon_atlas_pos,
+                    name: def.name.clone(),
+                    hotkey: def.hotkey.clone(),
+                    animation_name: def.animation_name.clone(),
+                    icon_atlas_pos: def.icon_atlas_pos,
                 });
             }
         }
@@ -541,24 +513,10 @@ impl Engine {
     }
 
     fn handle_end_turn(&mut self, player: PlayerId) -> CommandResult {
-        {
-            let world = self.world.borrow();
-
-            // Validate all units have been handled (moved, fortified, skipped, performing an action,
-            // or have a destination set for auto-move)
-            let has_unhandled = world.units.iter_alive().any(|(_, idx)| {
-                world.units.owner[idx] == player
-                    && world.units.movement[idx] > 0
-                    && !world.units.fortified[idx]
-                    && !world.units.skipped[idx]
-                    && world.units.current_action[idx].is_none()
-                    && world.units.destination[idx].is_none()
-            });
-            if has_unhandled {
-                return CommandResult::err(GameError::Custom(
-                    "all units must be moved, fortified, or skipped".to_string(),
-                ));
-            }
+        if has_unhandled_unit(&self.world.borrow(), player) {
+            return CommandResult::err(GameError::Custom(
+                "all units must be moved, fortified, or skipped".to_string(),
+            ));
         }
 
         let mut events = Vec::new();
