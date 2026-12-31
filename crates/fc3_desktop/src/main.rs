@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
+use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -19,7 +20,9 @@ use winit::window::{WindowAttributes, WindowId};
 use fc3_core::ai::{Agent, SimpleAgent};
 use fc3_core::engine::{Engine, GameConfig};
 use fc3_core::id::UnitId;
-use fc3_core::protocol::{Command, Event, PlayerView, TileSnapshot};
+use fc3_core::protocol::{
+    AvailableCommand, Command, CommandResult, Event, PlayerView, TileSnapshot,
+};
 use fc3_core::tile::{Vegetation, Visibility};
 use fc3_core::types::{PlayerId, TileCoord};
 use fc3_core::world::WorldConfig;
@@ -101,7 +104,9 @@ struct GameState {
     animations: AnimationState,
     input: InputState,
     viewing_player: PlayerId,
-    cached_view: Option<PlayerView>,
+    /// The viewing player's view and available commands, kept until the state changes.
+    cached_view: Option<Rc<PlayerView>>,
+    cached_commands: Option<Rc<Vec<AvailableCommand>>>,
     ai_timer: f32,
     last_frame: Instant,
     game_over: bool,
@@ -151,13 +156,39 @@ struct GameState {
 }
 
 impl GameState {
-    /// Get a player view, using debug_view when reveal mode is on.
-    fn get_view(&self) -> PlayerView {
-        if self.debug_reveal {
-            self.engine.debug_view(self.viewing_player)
-        } else {
-            self.engine.player_view(self.viewing_player)
-        }
+    /// The viewing player's view, using debug_view when reveal mode is on.
+    fn view(&mut self) -> Rc<PlayerView> {
+        let view = self.cached_view.get_or_insert_with(|| {
+            Rc::new(if self.debug_reveal {
+                self.engine.debug_view(self.viewing_player)
+            } else {
+                self.engine.player_view(self.viewing_player)
+            })
+        });
+        Rc::clone(view)
+    }
+
+    /// The commands available to the viewing player.
+    fn available_commands(&mut self) -> Rc<Vec<AvailableCommand>> {
+        let commands = self
+            .cached_commands
+            .get_or_insert_with(|| Rc::new(self.engine.available_commands(self.viewing_player)));
+        Rc::clone(commands)
+    }
+
+    /// Submit a command to the engine. Every command goes through here, so that nothing
+    /// cached from the state before it is used again.
+    fn submit(&mut self, player: PlayerId, command: Command) -> CommandResult {
+        let result = self.engine.submit_command(player, command);
+        self.invalidate_cached_state();
+        result
+    }
+
+    /// Drop everything cached from the game state, because the state, the viewing player
+    /// or the reveal mode changed.
+    fn invalidate_cached_state(&mut self) {
+        self.cached_view = None;
+        self.cached_commands = None;
     }
 }
 
@@ -223,6 +254,7 @@ impl DesktopApp {
             input: InputState::new(),
             viewing_player,
             cached_view: None,
+            cached_commands: None,
             ai_timer: 0.0,
             last_frame: Instant::now(),
             game_over: false,
@@ -266,15 +298,13 @@ impl DesktopApp {
 
         if game.engine.is_game_over().is_some() {
             game.game_over = true;
-            game.cached_view = None;
             return;
         }
 
         let current = game.engine.current_player();
 
         if !game.engine.is_player_alive(current) {
-            game.engine.submit_command(current, Command::EndTurn);
-            game.cached_view = None;
+            game.submit(current, Command::EndTurn);
             return;
         }
 
@@ -285,7 +315,7 @@ impl DesktopApp {
 
         let is_end_turn = matches!(cmd, Command::EndTurn);
 
-        let result = game.engine.submit_command(current, cmd);
+        let result = game.submit(current, cmd);
 
         for event in &result.events {
             match event {
@@ -305,14 +335,13 @@ impl DesktopApp {
             }
         }
 
-        game.cached_view = None;
-
         if game.engine.is_game_over().is_some() {
             game.game_over = true;
         }
 
         if is_end_turn {
             game.viewing_player = game.engine.current_player();
+            game.invalidate_cached_state();
         }
     }
 }
@@ -1004,12 +1033,8 @@ impl ApplicationHandler for DesktopApp {
 
                     // Only update hovered tile in overworld
                     if matches!(game.active_screen, UIScreen::Overworld) {
-                        let (mw, mh) = game
-                            .cached_view
-                            .as_ref()
-                            .map(|v| (v.map_width, v.map_height))
-                            .unwrap_or((MAP_WIDTH, MAP_HEIGHT));
-                        game.input.hovered_tile = game.camera.screen_to_tile(sx, sy, mw, mh);
+                        game.input.hovered_tile =
+                            game.camera.screen_to_tile(sx, sy, MAP_WIDTH, MAP_HEIGHT);
 
                         // Update hovered action box and menu button (only when no layers open)
                         if game.ui_layers.is_empty() {
@@ -1091,10 +1116,7 @@ impl DesktopApp {
         };
 
         // Get unit movement info for turns calculation
-        if game.cached_view.is_none() {
-            game.cached_view = Some(game.get_view());
-        }
-        let view = game.cached_view.as_ref().unwrap();
+        let view = game.view();
         let (movement, max_movement) = view
             .known_units
             .iter()
@@ -1271,11 +1293,7 @@ impl DesktopApp {
             None => return,
         };
 
-        // Refresh view if needed
-        if game.cached_view.is_none() {
-            game.cached_view = Some(game.get_view());
-        }
-        let view = game.cached_view.as_ref().unwrap();
+        let view = game.view();
 
         if button == winit::event::MouseButton::Left {
             // Detect double-click: same tile within threshold
@@ -1382,20 +1400,18 @@ impl DesktopApp {
                 _ => return,
             };
 
-            let available = game.engine.available_commands(game.viewing_player);
+            let available = game.available_commands();
             let prod_cmd = available.iter().find(|cmd| {
                 matches!(
                     cmd,
-                    fc3_core::protocol::AvailableCommand::SetProduction {
+                    AvailableCommand::SetProduction {
                         city_id: cid,
                         ..
                     } if *cid == city_id
                 )
             });
 
-            if let Some(fc3_core::protocol::AvailableCommand::SetProduction { options, .. }) =
-                prod_cmd
-            {
+            if let Some(AvailableCommand::SetProduction { options, .. }) = prod_cmd {
                 if options.is_empty() {
                     return;
                 }
@@ -1484,10 +1500,7 @@ impl DesktopApp {
         let player = game.viewing_player;
 
         // Get city data from the player view
-        if game.cached_view.is_none() {
-            game.cached_view = Some(game.get_view());
-        }
-        let view = game.cached_view.as_ref().unwrap();
+        let view = game.view();
 
         let city = match view.own_cities.iter().find(|c| c.id == city_id) {
             Some(c) => c.clone(),
@@ -1526,15 +1539,12 @@ impl DesktopApp {
             None => return,
         };
 
-        let available = game.engine.available_commands(game.viewing_player);
-        let tech_cmd = available.iter().find(|cmd| {
-            matches!(
-                cmd,
-                fc3_core::protocol::AvailableCommand::SetResearch { .. }
-            )
-        });
+        let available = game.available_commands();
+        let tech_cmd = available
+            .iter()
+            .find(|cmd| matches!(cmd, AvailableCommand::SetResearch { .. }));
 
-        if let Some(fc3_core::protocol::AvailableCommand::SetResearch { options }) = tech_cmd {
+        if let Some(AvailableCommand::SetResearch { options }) = tech_cmd {
             if options.is_empty() {
                 return;
             }
@@ -1574,10 +1584,7 @@ impl DesktopApp {
         }
 
         // Determine if there's an adjacent enemy to attack
-        if game.cached_view.is_none() {
-            game.cached_view = Some(game.get_view());
-        }
-        let view = game.cached_view.as_ref().unwrap();
+        let view = game.view();
 
         // Find the selected unit's position
         let unit_pos = match view
@@ -1629,8 +1636,7 @@ impl DesktopApp {
             }
         };
 
-        let result = game.engine.submit_command(game.viewing_player, cmd);
-        game.cached_view = None;
+        let result = game.submit(game.viewing_player, cmd);
 
         // Process events into queued animations
         for event in &result.events {
@@ -1668,8 +1674,8 @@ impl DesktopApp {
 
         // Defer auto-cycle until animations finish
         if let Some(uid) = game.input.selected_unit {
-            let view = game.get_view();
-            let unit_still_moveable = view
+            let unit_still_moveable = game
+                .view()
                 .known_units
                 .iter()
                 .find(|u| u.id == uid)
@@ -1679,7 +1685,6 @@ impl DesktopApp {
             if !unit_still_moveable {
                 game.pending_auto_cycle = true;
             }
-            game.cached_view = Some(view);
         }
     }
 
@@ -1880,10 +1885,10 @@ impl DesktopApp {
         }
 
         // Check if build_city action is available for this unit
-        let available = game.engine.available_commands(game.viewing_player);
+        let available = game.available_commands();
         let can_found = available
             .iter()
-            .any(|cmd| matches!(cmd, fc3_core::protocol::AvailableCommand::UnitAction { unit_id: uid, action_id, .. } if *uid == unit_id && action_id == "build_city"));
+            .any(|cmd| matches!(cmd, AvailableCommand::UnitAction { unit_id: uid, action_id, .. } if *uid == unit_id && action_id == "build_city"));
         if !can_found {
             return;
         }
@@ -1926,11 +1931,10 @@ impl DesktopApp {
                 if game.engine.current_player() != game.viewing_player {
                     return;
                 }
-                let result = game.engine.submit_command(
+                let result = game.submit(
                     game.viewing_player,
                     Command::PerformAction { unit_id, action_id },
                 );
-                game.cached_view = None;
                 if result.errors.is_empty() {
                     game.animations.queue_action_pause(unit_id, 0.3);
                     game.pending_auto_cycle = true;
@@ -1957,9 +1961,7 @@ impl DesktopApp {
 
         let unit_type = lookup_unit_type_name(&game.engine, unit_id);
 
-        game.engine
-            .submit_command(game.viewing_player, Command::FortifyUnit { unit_id });
-        game.cached_view = None;
+        game.submit(game.viewing_player, Command::FortifyUnit { unit_id });
 
         // Queue fortify animation (or fallback pause) and defer auto-cycle
         game.animations.queue_fortify(unit_id, &unit_type);
@@ -1982,9 +1984,7 @@ impl DesktopApp {
             return;
         }
 
-        game.engine
-            .submit_command(game.viewing_player, Command::SkipUnit { unit_id });
-        game.cached_view = None;
+        game.submit(game.viewing_player, Command::SkipUnit { unit_id });
 
         // Queue a brief pause animation and defer auto-cycle
         game.animations.queue_action_pause(unit_id, 0.3);
@@ -2046,9 +2046,9 @@ impl DesktopApp {
             }
 
             // Find an action for this unit with a matching hotkey
-            let available = game.engine.available_commands(game.viewing_player);
+            let available = game.available_commands();
             let matching_action = available.iter().find_map(|cmd| {
-                if let fc3_core::protocol::AvailableCommand::UnitAction {
+                if let AvailableCommand::UnitAction {
                     unit_id: uid,
                     action_id,
                     hotkey,
@@ -2069,11 +2069,10 @@ impl DesktopApp {
             match matching_action {
                 Some(ref id) if id == "build_city" => true,
                 Some(action_id) => {
-                    let result = game.engine.submit_command(
+                    let result = game.submit(
                         game.viewing_player,
                         Command::PerformAction { unit_id, action_id },
                     );
-                    game.cached_view = None;
                     if result.errors.is_empty() {
                         game.animations.queue_action_pause(unit_id, 0.3);
                         game.pending_auto_cycle = true;
@@ -2130,10 +2129,7 @@ impl DesktopApp {
             // Submit EndTurn for the human player
             game.input.selected_unit = None;
             game.input.goto_mode = false;
-            let result = game
-                .engine
-                .submit_command(game.viewing_player, Command::EndTurn);
-            game.cached_view = None;
+            let result = game.submit(game.viewing_player, Command::EndTurn);
 
             if !result.errors.is_empty() {
                 return;
@@ -2148,10 +2144,8 @@ impl DesktopApp {
 
             // Check if tech popup needed at turn start:
             // player has science income but no research selected
-            let view = game.get_view();
-            let needs = view.science_per_turn > 0 && view.researching.is_none();
-            game.cached_view = Some(view);
-            needs
+            let view = game.view();
+            view.science_per_turn > 0 && view.researching.is_none()
         };
 
         if needs_tech {
@@ -2175,7 +2169,7 @@ impl DesktopApp {
 
             let current = game.engine.current_player();
             if !game.engine.is_player_alive(current) {
-                game.engine.submit_command(current, Command::EndTurn);
+                game.submit(current, Command::EndTurn);
                 continue;
             }
 
@@ -2185,7 +2179,7 @@ impl DesktopApp {
             let cmd = game.agents[agent_idx].decide(&view, &available);
             let is_end_turn = matches!(cmd, Command::EndTurn);
 
-            let result = game.engine.submit_command(current, cmd);
+            let result = game.submit(current, cmd);
 
             // Queue animations for events visible to the human player
             let human_view = if game.debug_reveal {
@@ -2239,8 +2233,6 @@ impl DesktopApp {
                 continue;
             }
         }
-
-        game.cached_view = None;
     }
 
     /// Process an event returned from a UI layer.
@@ -2251,11 +2243,10 @@ impl DesktopApp {
                 game.ui_layers.pop();
             }
             LayerEvent::ProductionSelected { city_id, item } => {
-                game.engine.submit_command(
+                game.submit(
                     game.viewing_player,
                     Command::SetProduction { city_id, item },
                 );
-                game.cached_view = None;
                 game.ui_layers.pop();
 
                 // Refresh city view data if we're in city view for this city
@@ -2266,7 +2257,7 @@ impl DesktopApp {
                     if *view_city_id == city_id {
                         // Refresh city view data
                         let player = game.viewing_player;
-                        let view = game.get_view();
+                        let view = game.view();
                         if let Some(city) = view.own_cities.iter().find(|c| c.id == city_id) {
                             let tile_yields = game
                                 .engine
@@ -2289,7 +2280,6 @@ impl DesktopApp {
                                 tile_snapshots,
                             });
                         }
-                        game.cached_view = Some(view);
                     }
                 }
             }
@@ -2303,7 +2293,7 @@ impl DesktopApp {
         let response = match command {
             "reveal" => {
                 game.debug_reveal = !game.debug_reveal;
-                game.cached_view = None;
+                game.invalidate_cached_state();
                 if game.debug_reveal {
                     "Map revealed.".to_string()
                 } else {
@@ -2321,7 +2311,7 @@ impl DesktopApp {
     /// Select the next unhandled unit belonging to the human player, cycling
     /// through them by `unit_cycle_index`. Returns true if a unit was selected.
     fn select_next_unit(game: &mut GameState) -> bool {
-        let view = game.get_view();
+        let view = game.view();
         let mut eligible: Vec<_> = view
             .known_units
             .iter()
@@ -2339,7 +2329,6 @@ impl DesktopApp {
         eligible.sort_by_key(|(id, _)| (id.index, id.generation));
 
         game.input.goto_mode = false;
-        game.cached_view = Some(view);
 
         if eligible.is_empty() {
             game.input.selected_unit = None;
@@ -2446,14 +2435,13 @@ impl DesktopApp {
                 Some(g) => g,
                 None => return,
             };
-            let result = game.engine.submit_command(
+            let result = game.submit(
                 game.viewing_player,
                 Command::PerformAction {
                     unit_id,
                     action_id: "build_city".to_string(),
                 },
             );
-            game.cached_view = None;
             if let Some(cid) = result.events.iter().find_map(|e| match e {
                 Event::CityFounded { city_id, .. } => Some(*city_id),
                 _ => None,
@@ -2469,9 +2457,7 @@ impl DesktopApp {
             _ => return,
         };
 
-        if game.cached_view.is_none() {
-            game.cached_view = Some(game.get_view());
-        }
+        let view = game.view();
 
         let (path_lines, path_turns_info) = if !game.auto_play {
             Self::compute_path_preview(game)
@@ -2480,7 +2466,6 @@ impl DesktopApp {
         };
 
         let flash_tiles = game.animations.combat_flash_tiles();
-        let view = game.cached_view.as_ref().unwrap();
         let wrap_offsets = game.camera.wrap_offsets();
 
         let pulse_time = game.frame_count as f32 * 0.016;
@@ -2499,7 +2484,7 @@ impl DesktopApp {
             selection_pulse,
         };
 
-        let map = build_map_instances(view, &flash_tiles, &overlays, &rs.renderer.terrain_atlas);
+        let map = build_map_instances(&view, &flash_tiles, &overlays, &rs.renderer.terrain_atlas);
         let junction_instances =
             apply_wrap_junction(&map.junctions, &wrap_offsets, view.map_height, view.wrap_y);
         let feature_instances =
@@ -2525,7 +2510,7 @@ impl DesktopApp {
             };
 
         let (raw_units, raw_batches) = build_unit_instances(
-            view,
+            &view,
             &game.animations,
             &rs.renderer.unit_atlas,
             game.input.selected_unit,
@@ -2535,7 +2520,8 @@ impl DesktopApp {
         let (unit_instances, unit_batches) =
             apply_wrap_unit_batched(&raw_units, &raw_batches, &wrap_offsets);
         let city_rect = rs.renderer.city_atlas.get_rect(0, 0); // ancient era town
-        let city_instances = apply_wrap_city(&build_city_instances(view, city_rect), &wrap_offsets);
+        let city_instances =
+            apply_wrap_city(&build_city_instances(&view, city_rect), &wrap_offsets);
 
         let camera_uniform = game.camera.to_uniform();
         let turn = game.engine.current_turn();
@@ -2557,28 +2543,22 @@ impl DesktopApp {
         game.action_boxes.clear();
         if let Some(uid) = game.input.selected_unit {
             if !game.auto_play && !game.game_over {
-                let available = game.engine.available_commands(viewing_player);
+                let available = game.available_commands();
                 let mut has_fortify = false;
                 let mut has_skip = false;
                 let mut has_move = false;
-                for cmd in &available {
+                for cmd in available.iter() {
                     match cmd {
-                        fc3_core::protocol::AvailableCommand::Move { unit_id, .. }
-                            if *unit_id == uid =>
-                        {
+                        AvailableCommand::Move { unit_id, .. } if *unit_id == uid => {
                             has_move = true;
                         }
-                        fc3_core::protocol::AvailableCommand::Fortify { unit_id }
-                            if *unit_id == uid =>
-                        {
+                        AvailableCommand::Fortify { unit_id } if *unit_id == uid => {
                             has_fortify = true;
                         }
-                        fc3_core::protocol::AvailableCommand::Skip { unit_id }
-                            if *unit_id == uid =>
-                        {
+                        AvailableCommand::Skip { unit_id } if *unit_id == uid => {
                             has_skip = true;
                         }
-                        fc3_core::protocol::AvailableCommand::UnitAction {
+                        AvailableCommand::UnitAction {
                             unit_id,
                             name,
                             hotkey,
@@ -3014,12 +2994,12 @@ impl DesktopApp {
         let minimap_y = rs.renderer.config.height as f32 - minimap_h - minimap_margin;
         let minimap_rect = [minimap_x, minimap_y, minimap_w, minimap_h];
 
-        let minimap_tile_instances = build_minimap_tiles(view);
+        let minimap_tile_instances = build_minimap_tiles(&view);
         rs.renderer.upload_minimap_tiles(&minimap_tile_instances);
 
         // Use adaptive extent: zoom into revealed area when it's smaller than the full map
         let (iso_map_cx, iso_map_cy, iso_map_w, iso_map_h) =
-            minimap_visible_extent(view, map_width_f, map_height_f, view.wrap_y)
+            minimap_visible_extent(&view, map_width_f, map_height_f, view.wrap_y)
                 .unwrap_or_else(|| minimap_iso_extent(map_width_f, map_height_f, view.wrap_y));
         let minimap_zoom = (minimap_w / iso_map_w).min(minimap_h / iso_map_h);
         let minimap_camera = CameraUniform {
@@ -3414,9 +3394,7 @@ impl DesktopApp {
 
         // Process deferred component dialog actions (after view borrow is released)
         if let Some(tech_id) = deferred_tech_select {
-            game.engine
-                .submit_command(game.viewing_player, Command::SetResearch { tech_id });
-            game.cached_view = None;
+            game.submit(game.viewing_player, Command::SetResearch { tech_id });
             game.active_dialog = None;
         } else if deferred_dialog_close {
             game.active_dialog = None;
@@ -3442,11 +3420,7 @@ impl DesktopApp {
             _ => return,
         };
 
-        if game.cached_view.is_none() {
-            game.cached_view = Some(game.get_view());
-        }
-
-        let view = game.cached_view.as_ref().unwrap();
+        let view = game.view();
         let wrap_offsets = game.camera.wrap_offsets();
 
         let overlays = TileOverlays {
@@ -3455,7 +3429,7 @@ impl DesktopApp {
             selection_pulse: 0.0,
         };
 
-        let map = build_map_instances(view, &[], &overlays, &rs.renderer.terrain_atlas);
+        let map = build_map_instances(&view, &[], &overlays, &rs.renderer.terrain_atlas);
         let junction_instances =
             apply_wrap_junction(&map.junctions, &wrap_offsets, view.map_height, view.wrap_y);
         let feature_instances =
@@ -3464,7 +3438,7 @@ impl DesktopApp {
             wrap_back_to_front(&map.borders, &wrap_offsets, view.map_height, view.wrap_y);
         let tile_instances = apply_wrap_tile(&map.tiles, &wrap_offsets);
         let (raw_units, raw_batches) = build_unit_instances(
-            view,
+            &view,
             &game.animations,
             &rs.renderer.unit_atlas,
             game.input.selected_unit,
@@ -3474,7 +3448,8 @@ impl DesktopApp {
         let (unit_instances, unit_batches) =
             apply_wrap_unit_batched(&raw_units, &raw_batches, &wrap_offsets);
         let city_rect = rs.renderer.city_atlas.get_rect(0, 0); // ancient era town
-        let city_instances = apply_wrap_city(&build_city_instances(view, city_rect), &wrap_offsets);
+        let city_instances =
+            apply_wrap_city(&build_city_instances(&view, city_rect), &wrap_offsets);
 
         let camera_uniform = game.camera.to_uniform();
         let turn = game.engine.current_turn();
@@ -3515,11 +3490,11 @@ impl DesktopApp {
         let minimap_y = height as f32 - minimap_h - minimap_margin;
         let minimap_rect = [minimap_x, minimap_y, minimap_w, minimap_h];
 
-        let minimap_tile_instances = build_minimap_tiles(view);
+        let minimap_tile_instances = build_minimap_tiles(&view);
         rs.renderer.upload_minimap_tiles(&minimap_tile_instances);
 
         let (iso_map_cx, iso_map_cy, iso_map_w, iso_map_h) =
-            minimap_visible_extent(view, map_width_f, map_height_f, view.wrap_y)
+            minimap_visible_extent(&view, map_width_f, map_height_f, view.wrap_y)
                 .unwrap_or_else(|| minimap_iso_extent(map_width_f, map_height_f, view.wrap_y));
         let minimap_zoom = (minimap_w / iso_map_w).min(minimap_h / iso_map_h);
         let minimap_camera = CameraUniform {
