@@ -1281,7 +1281,13 @@ mod tests {
         let mut game = GameState::new(true);
         let center = centered_tile(&game);
         let view = game.view();
-        assert!(view.known_units.iter().any(|u| u.position == center));
+        // The camera stops at the map's top and bottom, so a unit near them ends up
+        // beside the middle of the view instead of in it
+        let near = |a: u32, b: u32| a.abs_diff(b) <= 3;
+        let in_view = |u: &fc3_core::protocol::UnitSnapshot| {
+            near(u.position.x, center.x) && near(u.position.y, center.y)
+        };
+        assert!(view.known_units.iter().any(in_view));
         assert_eq!(game.input.selected_unit, None);
     }
 
