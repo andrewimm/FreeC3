@@ -9,7 +9,10 @@ use fc3_core::tile::{Terrain, Vegetation};
 /// Base terrain sheets. Each is a 9×9 grid of junction sprites covering every
 /// arrangement of three terrains around a junction. A terrain listed twice fills two
 /// slots; lookups use the first.
-const BASE_SHEETS: [(&str, [Terrain; 3]); 6] = [
+///
+/// The land sheets know only one kind of water. The water sheet has three depths, of
+/// which the game has two: coast and, in the deepest slot, ocean.
+const BASE_SHEETS: [(&str, [Terrain; 3]); 7] = [
     (
         "xggc.pcx",
         [Terrain::Grassland, Terrain::Grassland, Terrain::Coast],
@@ -34,6 +37,7 @@ const BASE_SHEETS: [(&str, [Terrain; 3]); 6] = [
         "xpgc.pcx",
         [Terrain::Plains, Terrain::Grassland, Terrain::Coast],
     ),
+    ("wCSO.pcx", [Terrain::Coast, Terrain::Coast, Terrain::Ocean]),
 ];
 
 /// Every other sheet the map is drawn from.
@@ -216,6 +220,21 @@ impl AtlasLayout {
 /// tiles are `terrains`, ordered [N, W, E, S]. `loaded` says which of `BASE_SHEETS`
 /// are available.
 fn junction_sprite(terrains: [Terrain; 4], loaded: impl Fn(usize) -> bool) -> Option<(usize, u32)> {
+    // Where land is involved the sprite comes from a land sheet, on which ocean can
+    // only be drawn as coast
+    let is_water = |t: &Terrain| matches!(t, Terrain::Coast | Terrain::Ocean);
+    let terrains = if terrains.iter().all(is_water) {
+        terrains
+    } else {
+        terrains.map(|t| {
+            if t == Terrain::Ocean {
+                Terrain::Coast
+            } else {
+                t
+            }
+        })
+    };
+
     // The sheet covering the most corners wins; among equals, one that has the N
     // corner's terrain
     let mut best: Option<(usize, usize)> = None;
@@ -661,6 +680,37 @@ mod tests {
         let without = junction_sprite([Tundra, Tundra, Tundra, Tundra], ALL_LOADED);
         assert_eq!(with_ice, without);
         assert_eq!(junction_sprite([Ice; 4], ALL_LOADED), None);
+    }
+
+    #[test]
+    fn test_open_water_junctions_use_the_water_sheet() {
+        // wCSO slots: Coast = 0, Ocean = 2
+        let water = sheet_named("wCSO.pcx");
+        assert_eq!(
+            junction_sprite([Ocean; 4], ALL_LOADED),
+            Some((water, 2 + 2 * 3 + 2 * 9 + 2 * 27))
+        );
+        assert_eq!(
+            junction_sprite([Coast, Ocean, Coast, Ocean], ALL_LOADED),
+            Some((water, 2 * 3 + 2 * 27))
+        );
+        assert_eq!(junction_sprite([Coast; 4], ALL_LOADED), Some((water, 0)));
+    }
+
+    #[test]
+    fn test_ocean_touching_land_is_drawn_as_coast() {
+        let with_ocean = junction_sprite([Grassland, Ocean, Coast, Ocean], ALL_LOADED);
+        let with_coast = junction_sprite([Grassland, Coast, Coast, Coast], ALL_LOADED);
+        assert_eq!(with_ocean, with_coast);
+        let (sheet, _) = with_ocean.unwrap();
+        assert_ne!(sheet, sheet_named("wCSO.pcx"));
+    }
+
+    #[test]
+    fn test_open_ocean_has_no_sprite_without_the_water_sheet() {
+        // The caller falls back to a flat color
+        let water = sheet_named("wCSO.pcx");
+        assert_eq!(junction_sprite([Ocean; 4], |index| index != water), None);
     }
 
     #[test]
