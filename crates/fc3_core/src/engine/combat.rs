@@ -1,6 +1,7 @@
 use mlua::{Table, Value};
 
 use crate::protocol::{CommandResult, Event, GameError};
+use crate::scripting::api_city::city_id_to_lua;
 use crate::scripting::api_unit::unit_id_to_lua;
 use crate::types::PlayerId;
 
@@ -262,7 +263,7 @@ impl Engine {
                                     && world.units.position[uidx] == defender_pos
                             });
                             if !has_defenders {
-                                found = Some((cid, world.cities.population[idx]));
+                                found = Some(cid);
                             }
                             break;
                         }
@@ -270,39 +271,53 @@ impl Engine {
                     found
                 };
 
-                if let Some((city_id, old_pop)) = capture_info {
-                    // Capture the city: transfer ownership, reduce population by 1 (min 1)
-                    let new_pop = (old_pop - 1).max(1);
+                if let Some(city_id) = capture_info {
+                    // The city and its land change hands, and the new owner has to
+                    // choose what it builds
                     {
                         let mut world = self.world.borrow_mut();
-                        let idx = world.cities.get(city_id).unwrap();
-                        world.cities.owner[idx] = attacker_owner;
-                        world.cities.population[idx] = new_pop;
-                        world.cities.food_stockpile[idx] = 0;
-                        world.cities.shield_stockpile[idx] = 0;
-                        world.cities.producing[idx] = None;
-                        world.cities.production_cost[idx] = 0;
+                        let world = &mut *world;
+                        if let Some(idx) = world.cities.get(city_id) {
+                            world.cities.owner[idx] = attacker_owner;
+                            world.cities.producing[idx] = None;
+                            world.cities.production_cost[idx] = 0;
 
-                        // Update tile ownership
-                        let city_pos = world.cities.position[idx];
-                        let radius = Self::city_radius_static(&world.tiles, city_pos);
-                        for tile_pos in &radius {
-                            let tile_idx = world.tiles.idx(tile_pos.x, tile_pos.y);
-                            if world.tiles.owner[tile_idx] == Some(defender_owner) {
-                                world.tiles.owner[tile_idx] = Some(attacker_owner);
+                            let city_pos = world.cities.position[idx];
+                            for tile in Self::city_radius_static(&world.tiles, city_pos) {
+                                let tile_idx = world.tiles.idx(tile.x, tile.y);
+                                if world.tiles.owner[tile_idx] == Some(defender_owner) {
+                                    world.tiles.owner[tile_idx] = Some(attacker_owner);
+                                }
                             }
                         }
                     }
 
-                    events.push(Event::CityCaptured {
-                        city_id,
-                        old_owner: defender_owner,
-                        new_owner: attacker_owner,
-                        new_population: new_pop,
-                    });
+                    // What else a conquest does to a city is up to the rules
+                    self.fire_hook_simple(
+                        "on_city_captured",
+                        &[
+                            ("city_id", city_id_to_lua(city_id)),
+                            ("old_owner", defender_owner.0 as i64),
+                            ("new_owner", attacker_owner.0 as i64),
+                        ],
+                    );
 
-                    // Reassign tiles for the captured city
-                    self.reassign_city_tiles(city_id);
+                    let new_population = {
+                        let world = self.world.borrow();
+                        let idx = world.cities.get(city_id);
+                        idx.map(|idx| world.cities.population[idx])
+                    };
+                    if let Some(new_population) = new_population {
+                        events.push(Event::CityCaptured {
+                            city_id,
+                            old_owner: defender_owner,
+                            new_owner: attacker_owner,
+                            new_population,
+                        });
+
+                        // Reassign tiles for the captured city
+                        self.reassign_city_tiles(city_id);
+                    }
                 }
             }
         }

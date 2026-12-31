@@ -75,3 +75,13 @@ register_hook("on_resolve_combat", function(ctx)
     ctx.rounds = rounds
     return ctx
 end, 50)
+
+-- A conquered city loses one citizen, though never its last, and whatever it
+-- had stored
+register_hook("on_city_captured", function(ctx)
+    local population = City.get(ctx.city_id, "population")
+    City.set(ctx.city_id, "population", math.max(1, population - 1))
+    City.set(ctx.city_id, "food_stockpile", 0)
+    City.set(ctx.city_id, "shield_stockpile", 0)
+    return ctx
+end)

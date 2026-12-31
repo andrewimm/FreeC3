@@ -1668,6 +1668,86 @@ fn test_city_capture_reduces_population() {
     }
 }
 
+/// Has player 0 conquer a city of player 1 that has 3 citizens and stores of
+/// food and shields. Returns the city and the events of the attack.
+fn conquer_city(engine: &mut Engine) -> (crate::id::CityId, Vec<Event>) {
+    engine
+        .scripts
+        .lua
+        .load(
+            r#"City.create("Target", 1, 5, 5)
+            -- The attacker cannot lose
+            register_hook("on_pre_combat", function(ctx)
+                ctx.defender_strength = 0
+                return ctx
+            end, 900)"#,
+        )
+        .exec()
+        .unwrap();
+    let city_id = {
+        let mut world = engine.world.borrow_mut();
+        let (city_id, idx) = world.cities.iter_alive().next().unwrap();
+        world.cities.population[idx] = 3;
+        world.cities.food_stockpile[idx] = 5;
+        world.cities.shield_stockpile[idx] = 4;
+        city_id
+    };
+    let defender = spawn_warrior(engine, PlayerId(1), TileCoord { x: 5, y: 5 });
+    let attacker = spawn_warrior(engine, PlayerId(0), TileCoord { x: 4, y: 5 });
+
+    let result = engine.submit_command(PlayerId(0), Command::AttackUnit { attacker, defender });
+    assert!(result.is_ok(), "attack should succeed: {:?}", result.errors);
+    (city_id, result.events)
+}
+
+/// The population that a CityCaptured event from player 1 to player 0 reports.
+fn captured_population(events: &[Event], city: crate::id::CityId) -> Option<i32> {
+    events.iter().find_map(|event| match event {
+        Event::CityCaptured {
+            city_id,
+            old_owner: PlayerId(1),
+            new_owner: PlayerId(0),
+            new_population,
+        } if *city_id == city => Some(*new_population),
+        _ => None,
+    })
+}
+
+#[test]
+fn test_captured_city_loses_a_citizen_and_its_stores() {
+    let mut engine = Engine::new_game(&test_config()).unwrap();
+    let (city_id, events) = conquer_city(&mut engine);
+
+    assert_eq!(captured_population(&events, city_id), Some(2));
+    let world = engine.world.borrow();
+    let idx = world.cities.get(city_id).unwrap();
+    assert_eq!(world.cities.owner[idx], PlayerId(0));
+    assert_eq!(world.cities.population[idx], 2);
+    assert_eq!(world.cities.food_stockpile[idx], 0);
+    assert_eq!(world.cities.shield_stockpile[idx], 0);
+    assert_eq!(world.cities.producing[idx], None);
+}
+
+#[test]
+fn test_city_capture_follows_the_capture_hook() {
+    let mut engine = Engine::new_game(&test_config()).unwrap();
+    // A later rule: conquered cities are razed down to one citizen
+    engine
+        .scripts
+        .lua
+        .load(
+            r#"register_hook("on_city_captured", function(ctx)
+                City.set(ctx.city_id, "population", 1)
+                return ctx
+            end, 900)"#,
+        )
+        .exec()
+        .unwrap();
+    let (city_id, events) = conquer_city(&mut engine);
+
+    assert_eq!(captured_population(&events, city_id), Some(1));
+}
+
 #[test]
 fn test_elimination_requires_no_units_and_no_cities() {
     let mut engine = Engine::new_game(&test_config()).unwrap();
