@@ -48,7 +48,9 @@ fn run_single_game(seed: u64, max_turns: u32) -> (Option<PlayerId>, u32, u32) {
         loop {
             let view = engine.player_view(current);
             let available = engine.available_commands(current);
-            let cmd = agents[agent_idx].decide(&view, &available);
+            let cmd = agents[agent_idx].decide(&view, &available, &|city| {
+                engine.production_options(current, city)
+            });
 
             let is_end_turn = matches!(cmd, Command::EndTurn);
             let is_attack = matches!(cmd, Command::AttackUnit { .. });
@@ -178,7 +180,9 @@ fn stress_replay_determinism() {
             loop {
                 let view = engine.player_view(current);
                 let available = engine.available_commands(current);
-                let cmd = agents[agent_idx].decide(&view, &available);
+                let cmd = agents[agent_idx].decide(&view, &available, &|city| {
+                    engine.production_options(current, city)
+                });
 
                 let is_end_turn = matches!(cmd, Command::EndTurn);
                 engine.submit_command(current, cmd);

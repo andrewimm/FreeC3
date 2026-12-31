@@ -13,10 +13,11 @@ use std::rc::Rc;
 
 use serde::{Deserialize, Serialize};
 
-use crate::id::UnitId;
+use crate::id::{CityId, UnitId};
 use crate::pathfinding::{MovementCostCache, PathResult, IMPASSABLE};
 use crate::protocol::{
-    AvailableCommand, Command, CommandResult, Event, GameError, PlayerView, TechOption,
+    AvailableCommand, Command, CommandResult, Event, GameError, PlayerView, ProductionOption,
+    TechOption,
 };
 use crate::scripting::api_unit::unit_id_to_lua;
 use crate::scripting::ScriptEngine;
@@ -303,6 +304,23 @@ impl Engine {
         self.find_unit_path(&zoc, unit_type_id, from, destination)
     }
 
+    /// What a city may produce at the moment, by the rules: the choices for the
+    /// `SetProduction` command. Empty for a city that is not the player's.
+    pub fn production_options(&self, player: PlayerId, city_id: CityId) -> Vec<ProductionOption> {
+        let owned = {
+            let world = self.world.borrow();
+            world
+                .cities
+                .get(city_id)
+                .is_some_and(|idx| world.cities.owner[idx] == player)
+        };
+        if owned {
+            self.buildable_options(city_id)
+        } else {
+            Vec::new()
+        }
+    }
+
     /// Returns the list of available commands for the given player.
     pub fn available_commands(&self, player: PlayerId) -> Vec<AvailableCommand> {
         let mut commands = Vec::new();
@@ -401,13 +419,10 @@ impl Engine {
                 if valid_destinations.is_empty())
         });
 
-        // SetProduction: build options per city using can_produce callbacks
+        // SetProduction: any city of the player may be told what to produce
         let city_ids = self.cities_of(player);
         for &city_id in &city_ids {
-            commands.push(AvailableCommand::SetProduction {
-                city_id,
-                options: self.buildable_options(city_id),
-            });
+            commands.push(AvailableCommand::SetProduction { city_id });
         }
 
         // SetResearch: offer tech options when player has cities and no research set

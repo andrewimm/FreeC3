@@ -123,7 +123,9 @@ fn run_game(
         loop {
             let view = engine.player_view(current);
             let available = engine.available_commands(current);
-            let cmd = agents[agent_idx].decide(&view, &available);
+            let cmd = agents[agent_idx].decide(&view, &available, &|city| {
+                engine.production_options(current, city)
+            });
 
             let is_end_turn = matches!(cmd, Command::EndTurn);
             let is_attack = matches!(cmd, Command::AttackUnit { .. });

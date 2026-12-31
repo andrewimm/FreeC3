@@ -309,9 +309,11 @@ pub enum AvailableCommand {
         animation_name: Option<String>,
         icon_atlas_pos: Option<(i32, i32)>,
     },
+    /// The city may be told what to produce. `Engine::production_options` lists
+    /// what it may: the rules are asked when someone wants to know, not for every
+    /// city each time the commands are listed.
     SetProduction {
         city_id: CityId,
-        options: Vec<ProductionOption>,
     },
     SetResearch {
         options: Vec<TechOption>,
@@ -327,7 +329,7 @@ pub struct TechOption {
     pub cost: i32,
 }
 
-/// An item that can be produced by a city, as presented in available commands.
+/// An item that can be produced by a city, as `Engine::production_options` lists it.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ProductionOption {
     pub name: String,

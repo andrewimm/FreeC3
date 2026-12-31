@@ -1338,15 +1338,18 @@ fn test_wealth_in_production_options() {
     let mut engine = Engine::new_game(&test_config()).unwrap();
     let city_id = found_city(&mut engine, PlayerId(0), TileCoord { x: 5, y: 5 }, "Rome");
 
-    let commands = engine.available_commands(PlayerId(0));
-    let set_prod = commands.iter().find(
-        |c| matches!(c, AvailableCommand::SetProduction { city_id: cid, .. } if *cid == city_id),
-    );
-    assert!(set_prod.is_some());
-    if let Some(AvailableCommand::SetProduction { options, .. }) = set_prod {
-        let has_wealth = options.iter().any(|o| o.name == "wealth" && o.cost == 0);
-        assert!(has_wealth, "production options should include wealth");
-    }
+    let options = engine.production_options(PlayerId(0), city_id);
+    let has_wealth = options.iter().any(|o| o.name == "wealth" && o.cost == 0);
+    assert!(has_wealth, "production options should include wealth");
+}
+
+#[test]
+fn test_production_options_are_for_the_owner_of_the_city_only() {
+    let mut engine = Engine::new_game(&test_config()).unwrap();
+    let city_id = found_city(&mut engine, PlayerId(0), TileCoord { x: 5, y: 5 }, "Rome");
+
+    assert!(!engine.production_options(PlayerId(0), city_id).is_empty());
+    assert!(engine.production_options(PlayerId(1), city_id).is_empty());
 }
 
 #[test]
@@ -1930,7 +1933,9 @@ fn test_deterministic_replay_with_cities() {
         loop {
             let view = engine.player_view(current);
             let available = engine.available_commands(current);
-            let cmd = agents[agent_idx].decide(&view, &available);
+            let cmd = agents[agent_idx].decide(&view, &available, &|city| {
+                engine.production_options(current, city)
+            });
             let is_end = matches!(cmd, Command::EndTurn);
             engine.submit_command(current, cmd);
             if is_end {
@@ -2213,21 +2218,11 @@ fn test_settler_filtered_from_production_options_when_pop_less_than_3() {
     set_production_warrior(&mut engine, PlayerId(0), city_id);
 
     // City has pop 1 (default) — settler should not be in options
-    let available = engine.available_commands(PlayerId(0));
-    for cmd in &available {
-        if let AvailableCommand::SetProduction {
-            city_id: cid,
-            options,
-        } = cmd
-        {
-            if *cid == city_id {
-                assert!(
-                    !options.iter().any(|o| o.name == "settler"),
-                    "settler should not be in production options at pop 1"
-                );
-            }
-        }
-    }
+    let options = engine.production_options(PlayerId(0), city_id);
+    assert!(
+        !options.iter().any(|o| o.name == "settler"),
+        "settler should not be in production options at pop 1"
+    );
 }
 
 #[test]
@@ -2243,21 +2238,11 @@ fn test_settler_available_in_production_options_when_pop_3() {
         world.cities.population[idx] = 3;
     }
 
-    let available = engine.available_commands(PlayerId(0));
-    for cmd in &available {
-        if let AvailableCommand::SetProduction {
-            city_id: cid,
-            options,
-        } = cmd
-        {
-            if *cid == city_id {
-                assert!(
-                    options.iter().any(|o| o.name == "settler"),
-                    "settler should be in production options at pop 3"
-                );
-            }
-        }
-    }
+    let options = engine.production_options(PlayerId(0), city_id);
+    assert!(
+        options.iter().any(|o| o.name == "settler"),
+        "settler should be in production options at pop 3"
+    );
 }
 
 #[test]
@@ -2557,21 +2542,11 @@ fn test_galley_filtered_from_available_commands_in_inland_city() {
     let city_id = found_city(&mut engine, PlayerId(0), TileCoord { x: 5, y: 5 }, "Rome");
     set_production_warrior(&mut engine, PlayerId(0), city_id);
 
-    let available = engine.available_commands(PlayerId(0));
-    for cmd in &available {
-        if let AvailableCommand::SetProduction {
-            city_id: cid,
-            options,
-        } = cmd
-        {
-            if *cid == city_id {
-                assert!(
-                    !options.iter().any(|o| o.name == "galley"),
-                    "galley should not be in production options for inland city"
-                );
-            }
-        }
-    }
+    let options = engine.production_options(PlayerId(0), city_id);
+    assert!(
+        !options.iter().any(|o| o.name == "galley"),
+        "galley should not be in production options for inland city"
+    );
 }
 
 #[test]
@@ -2585,21 +2560,11 @@ fn test_galley_in_available_commands_for_coastal_city() {
     let city_id = found_city(&mut engine, PlayerId(0), TileCoord { x: 5, y: 5 }, "Rome");
     set_production_warrior(&mut engine, PlayerId(0), city_id);
 
-    let available = engine.available_commands(PlayerId(0));
-    for cmd in &available {
-        if let AvailableCommand::SetProduction {
-            city_id: cid,
-            options,
-        } = cmd
-        {
-            if *cid == city_id {
-                assert!(
-                    options.iter().any(|o| o.name == "galley"),
-                    "galley should be in production options for coastal city"
-                );
-            }
-        }
-    }
+    let options = engine.production_options(PlayerId(0), city_id);
+    assert!(
+        options.iter().any(|o| o.name == "galley"),
+        "galley should be in production options for coastal city"
+    );
 }
 
 #[test]

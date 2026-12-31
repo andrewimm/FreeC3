@@ -477,17 +477,10 @@ impl GameState {
 
     /// Offer what the city can make, in a list at a place on the screen.
     fn open_production_popup(&mut self, city_id: CityId, [x, y]: [f32; 2], [w, h]: [f32; 2]) {
-        let available = self.available_commands();
-        let options = available.iter().find_map(|cmd| match cmd {
-            AvailableCommand::SetProduction {
-                city_id: cid,
-                options,
-            } if *cid == city_id => Some(options),
-            _ => None,
-        });
-        let Some(options) = options.filter(|options| !options.is_empty()) else {
+        let options = self.engine.production_options(self.viewing_player, city_id);
+        if options.is_empty() {
             return;
-        };
+        }
 
         let items: Vec<PopupMenuItem> = options
             .iter()
@@ -1052,7 +1045,9 @@ impl GameState {
 
         let view = self.engine.player_view(current);
         let available = self.engine.available_commands(current);
-        let cmd = self.agents[current.0 as usize].decide(&view, &available);
+        let cmd = self.agents[current.0 as usize].decide(&view, &available, &|city| {
+            self.engine.production_options(current, city)
+        });
         let ends_turn = matches!(cmd, Command::EndTurn);
         let result = self.submit(current, cmd);
 

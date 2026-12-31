@@ -2,9 +2,11 @@ use rand::Rng;
 use rand_chacha::ChaCha8Rng;
 
 use crate::city::ProductionItem;
-use crate::id::UnitId;
+use crate::id::{CityId, UnitId};
 use crate::pathfinding::chebyshev_heuristic;
-use crate::protocol::{AvailableCommand, Command, PlayerView, TileSnapshot, UnitSnapshot};
+use crate::protocol::{
+    AvailableCommand, Command, PlayerView, ProductionOption, TileSnapshot, UnitSnapshot,
+};
 use crate::tile::{Terrain, Vegetation, Visibility};
 use crate::types::TileCoord;
 
@@ -24,9 +26,19 @@ impl Wrap {
     }
 }
 
+/// Answers what a city of the agent's player may produce, as
+/// `Engine::production_options` does. An agent asks when it has a city to give
+/// work to.
+pub type ProductionOptions<'a> = dyn Fn(CityId) -> Vec<ProductionOption> + 'a;
+
 /// Trait for AI agents that can decide on commands.
 pub trait Agent {
-    fn decide(&mut self, view: &PlayerView, available: &[AvailableCommand]) -> Command;
+    fn decide(
+        &mut self,
+        view: &PlayerView,
+        available: &[AvailableCommand],
+        production_options: &ProductionOptions,
+    ) -> Command;
 }
 
 /// A simple AI agent that explores, fights, founds cities, and produces units.
@@ -260,15 +272,20 @@ impl SimpleAgent {
     }
 
     /// Give an idle city something to produce.
-    fn set_production(view: &PlayerView, available: &[AvailableCommand]) -> Option<Command> {
+    fn set_production(
+        view: &PlayerView,
+        available: &[AvailableCommand],
+        production_options: &ProductionOptions,
+    ) -> Option<Command> {
         available.iter().find_map(|cmd| {
-            let AvailableCommand::SetProduction { city_id, options } = cmd else {
+            let AvailableCommand::SetProduction { city_id } = cmd else {
                 return None;
             };
             let city = view.own_cities.iter().find(|c| c.id == *city_id);
             if city.is_some_and(|c| c.producing.is_some()) {
                 return None;
             }
+            let options = production_options(*city_id);
 
             // Warriors up to 3 military units, then a worker if there is none, then a
             // settler if there are under 3 cities and none waiting, else warriors
@@ -451,11 +468,16 @@ impl SimpleAgent {
 
 impl Agent for SimpleAgent {
     /// Returns the first command that one of these steps wants, in order of priority.
-    fn decide(&mut self, view: &PlayerView, available: &[AvailableCommand]) -> Command {
+    fn decide(
+        &mut self,
+        view: &PlayerView,
+        available: &[AvailableCommand],
+        production_options: &ProductionOptions,
+    ) -> Command {
         Self::set_research(available)
             .or_else(|| Self::found_city(view, available))
             .or_else(|| Self::improve_tile(available))
-            .or_else(|| Self::set_production(view, available))
+            .or_else(|| Self::set_production(view, available, production_options))
             .or_else(|| Self::attack(view, available))
             .or_else(|| self.move_unit(view, available))
             .or_else(|| Self::skip_unit(available))
@@ -513,7 +535,9 @@ mod tests {
         loop {
             let view = engine.player_view(PlayerId(0));
             let available = engine.available_commands(PlayerId(0));
-            let cmd = agent.decide(&view, &available);
+            let cmd = agent.decide(&view, &available, &|city| {
+                engine.production_options(PlayerId(0), city)
+            });
 
             // Verify the command is valid
             let is_valid = match &cmd {
@@ -610,7 +634,9 @@ mod tests {
                 loop {
                     let view = engine.player_view(player);
                     let available = engine.available_commands(player);
-                    let cmd = agent.decide(&view, &available);
+                    let cmd = agent.decide(&view, &available, &|city| {
+                        engine.production_options(player, city)
+                    });
                     engine.submit_command(player, cmd.clone());
                     if matches!(cmd, Command::EndTurn) {
                         break;
@@ -645,7 +671,9 @@ mod tests {
         let mut agent = SimpleAgent::new(ChaCha8Rng::seed_from_u64(42));
         let view = engine.player_view(PlayerId(0));
         let available = engine.available_commands(PlayerId(0));
-        let cmd = agent.decide(&view, &available);
+        let cmd = agent.decide(&view, &available, &|city| {
+            engine.production_options(PlayerId(0), city)
+        });
 
         assert!(
             matches!(cmd, Command::AttackUnit { .. }),
@@ -663,7 +691,9 @@ mod tests {
         let mut agent = SimpleAgent::new(ChaCha8Rng::seed_from_u64(42));
         let view = engine.player_view(PlayerId(0));
         let available = engine.available_commands(PlayerId(0));
-        let cmd = agent.decide(&view, &available);
+        let cmd = agent.decide(&view, &available, &|city| {
+            engine.production_options(PlayerId(0), city)
+        });
 
         assert!(
             matches!(cmd, Command::PerformAction { ref action_id, .. } if action_id == "build_city"),
@@ -693,7 +723,9 @@ mod tests {
         let mut agent = SimpleAgent::new(ChaCha8Rng::seed_from_u64(42));
         let view = engine.player_view(PlayerId(0));
         let available = engine.available_commands(PlayerId(0));
-        let cmd = agent.decide(&view, &available);
+        let cmd = agent.decide(&view, &available, &|city| {
+            engine.production_options(PlayerId(0), city)
+        });
 
         // Should set research, move the settler, or set production (but not found a city — too close)
         assert!(
@@ -740,7 +772,9 @@ mod tests {
         // AI will set research (its step 0 priority, before other actions)
         let view = engine.player_view(PlayerId(0));
         let available = engine.available_commands(PlayerId(0));
-        let cmd = agent.decide(&view, &available);
+        let cmd = agent.decide(&view, &available, &|city| {
+            engine.production_options(PlayerId(0), city)
+        });
         assert!(
             matches!(cmd, Command::SetResearch { .. }),
             "AI should set research first, got: {:?}",
@@ -751,7 +785,9 @@ mod tests {
         // With auto-production set and research set, AI should be able to EndTurn
         let view = engine.player_view(PlayerId(0));
         let available = engine.available_commands(PlayerId(0));
-        let cmd = agent.decide(&view, &available);
+        let cmd = agent.decide(&view, &available, &|city| {
+            engine.production_options(PlayerId(0), city)
+        });
         assert!(
             matches!(cmd, Command::EndTurn),
             "AI should end turn when production is auto-set, got: {:?}",
@@ -801,7 +837,9 @@ mod tests {
             loop {
                 let view = engine.player_view(current);
                 let available = engine.available_commands(current);
-                let cmd = agents[agent_idx].decide(&view, &available);
+                let cmd = agents[agent_idx].decide(&view, &available, &|city| {
+                    engine.production_options(current, city)
+                });
                 let is_end = matches!(cmd, Command::EndTurn);
                 engine.submit_command(current, cmd);
                 if is_end {
@@ -864,25 +902,27 @@ mod tests {
                 index: 0,
                 generation: 0,
             },
-            options: vec![
-                crate::protocol::ProductionOption {
+        }];
+        let options = |_| {
+            vec![
+                ProductionOption {
                     name: "warrior".to_string(),
                     item: crate::city::ProductionItem::Unit {
                         unit_type_id: warrior_type_id,
                     },
                     cost: 10,
                 },
-                crate::protocol::ProductionOption {
+                ProductionOption {
                     name: "settler".to_string(),
                     item: crate::city::ProductionItem::Unit {
                         unit_type_id: settler_type_id,
                     },
                     cost: 30,
                 },
-            ],
-        }];
+            ]
+        };
 
-        let cmd = agent.decide(&view, &available);
+        let cmd = agent.decide(&view, &available, &options);
 
         // AI should NOT pick settler since it already has one
         if let Command::SetProduction { item, .. } = &cmd {
@@ -959,7 +999,9 @@ mod tests {
         let mut agent = SimpleAgent::new(ChaCha8Rng::seed_from_u64(42));
         let view = engine.player_view(PlayerId(0));
         let available = engine.available_commands(PlayerId(0));
-        let cmd = agent.decide(&view, &available);
+        let cmd = agent.decide(&view, &available, &|city| {
+            engine.production_options(PlayerId(0), city)
+        });
 
         // Should issue a move toward the enemy (adjacent step, closer than start)
         match &cmd {

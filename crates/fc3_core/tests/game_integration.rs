@@ -222,7 +222,9 @@ fn test_full_game_with_pathfinding() {
             loop {
                 let view = engine.player_view(current);
                 let available = engine.available_commands(current);
-                let cmd = agents[agent_idx].decide(&view, &available);
+                let cmd = agents[agent_idx].decide(&view, &available, &|city| {
+                    engine.production_options(current, city)
+                });
 
                 let is_end_turn = matches!(cmd, Command::EndTurn);
                 engine.submit_command(current, cmd);
@@ -299,7 +301,9 @@ fn test_deterministic_replay_with_pathfinding() {
         loop {
             let view = engine.player_view(current);
             let available = engine.available_commands(current);
-            let cmd = agents[agent_idx].decide(&view, &available);
+            let cmd = agents[agent_idx].decide(&view, &available, &|city| {
+                engine.production_options(current, city)
+            });
             let is_end_turn = matches!(cmd, Command::EndTurn);
             engine.submit_command(current, cmd);
 
