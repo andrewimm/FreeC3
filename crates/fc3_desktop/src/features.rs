@@ -1,4 +1,4 @@
-//! Terrain features: hills, mountains, forests and jungle.
+//! Terrain features: hills, mountains, forests, jungle and ice.
 //!
 //! Unlike the base terrain these sit on the game grid, one sprite per tile. The
 //! sprites are taller than a tile's 64 pixels: each stands on the bottom corner of its
@@ -11,7 +11,7 @@ use fc3_core::types::TileCoord;
 
 use crate::instances::SpriteInstance;
 use crate::junctions::{KnownTiles, MapShape};
-use crate::terrain_atlas::{ForestKind, Relief, Sprite, TerrainAtlas};
+use crate::terrain_atlas::{ForestKind, IcePart, Relief, Sprite, TerrainAtlas};
 
 /// Sprite pixels per iso unit: a tile is 2×1 iso units and 128×64 pixels.
 const PIXELS_PER_ISO_UNIT: f32 = 64.0;
@@ -36,6 +36,8 @@ pub enum Feature {
         kind: ForestKind,
         variant: u32,
     },
+    /// Ice covering the tile.
+    Ice { variant: u32 },
 }
 
 pub fn relief_of(terrain: Terrain) -> Option<Relief> {
@@ -106,6 +108,12 @@ pub fn tile_feature(
 ) -> Option<Feature> {
     let neighbors = edge_neighbors(shape, known, coord);
 
+    if terrain == Terrain::Ice {
+        return Some(Feature::Ice {
+            variant: tile_hash(coord.x, coord.y),
+        });
+    }
+
     if let Some(relief) = relief_of(terrain) {
         return Some(Feature::Relief {
             relief,
@@ -131,6 +139,29 @@ pub fn tile_feature(
         kind,
         variant: tile_hash(coord.x, coord.y),
     })
+}
+
+/// The ragged edge of the ice, drawn on a tile that is not ice itself but has ice on
+/// both tiles behind it (NW and NE) or both tiles in front of it (SW and SE).
+/// Without it a row of ice tiles would end in a sawtooth of bare diamonds.
+pub fn ice_edge(
+    shape: MapShape,
+    known: &KnownTiles,
+    coord: TileCoord,
+    terrain: Terrain,
+) -> Option<IcePart> {
+    if terrain == Terrain::Ice {
+        return None;
+    }
+    let [nw, ne, sw, se] = edge_neighbors(shape, known, coord)
+        .map(|neighbor| matches!(neighbor, Some((_, Terrain::Ice))));
+    if nw && ne {
+        Some(IcePart::BehindEdge)
+    } else if sw && se {
+        Some(IcePart::FrontEdge)
+    } else {
+        None
+    }
 }
 
 /// Place a sprite on a tile: centered, with its bottom edge on the bottom corner of
@@ -180,24 +211,33 @@ pub fn build_feature_instances(
         .iter()
         .map(|t| (t.coord, t.terrain, t.vegetation, true));
 
-    discovered
-        .chain(fringe)
-        .filter_map(|(coord, terrain, vegetation, undiscovered)| {
-            let sprite = match tile_feature(shape, known, coord, terrain, vegetation)? {
-                Feature::Relief {
-                    relief,
-                    cover,
-                    mask,
-                } => terrain_atlas.relief_sprite(relief, cover, mask),
-                Feature::Forest {
-                    base,
-                    kind,
-                    variant,
-                } => terrain_atlas.forest_sprite(base, kind, variant),
-            }?;
-            Some(sprite_on_tile(coord, sprite, [1.0; 4], undiscovered))
-        })
-        .collect()
+    let mut instances = Vec::new();
+    for (coord, terrain, vegetation, undiscovered) in discovered.chain(fringe) {
+        // Ice creeping in from a neighbor lies on the ground, under the tile's own
+        // feature
+        let edge = ice_edge(shape, known, coord, terrain)
+            .and_then(|part| terrain_atlas.ice_sprite(part, tile_hash(coord.x, coord.y)));
+        let feature =
+            tile_feature(shape, known, coord, terrain, vegetation).and_then(
+                |feature| match feature {
+                    Feature::Relief {
+                        relief,
+                        cover,
+                        mask,
+                    } => terrain_atlas.relief_sprite(relief, cover, mask),
+                    Feature::Forest {
+                        base,
+                        kind,
+                        variant,
+                    } => terrain_atlas.forest_sprite(base, kind, variant),
+                    Feature::Ice { variant } => terrain_atlas.ice_sprite(IcePart::Solid, variant),
+                },
+            );
+        for sprite in edge.into_iter().chain(feature) {
+            instances.push(sprite_on_tile(coord, sprite, [1.0; 4], undiscovered));
+        }
+    }
+    instances
 }
 
 /// Copy sprites to each x-wrap offset and order them back to front.
@@ -254,6 +294,28 @@ mod tests {
 
     fn at(x: u32, y: u32) -> TileCoord {
         TileCoord { x, y }
+    }
+
+    #[test]
+    fn test_ice_tile_is_covered_in_ice() {
+        let known = map(&[((5, 5), Terrain::Ice)]);
+        assert!(matches!(
+            tile_feature(TORUS, &known, at(5, 5), Terrain::Ice, Vegetation::None),
+            Some(Feature::Ice { .. })
+        ));
+        assert_eq!(ice_edge(TORUS, &known, at(5, 5), Terrain::Ice), None);
+    }
+
+    #[test]
+    fn test_ice_edge_needs_ice_on_both_tiles_behind_or_both_in_front() {
+        // (4, 5) is NW of (5, 5), (5, 4) is NE, (5, 6) is SW, (6, 5) is SE
+        let behind = map(&[((4, 5), Terrain::Ice), ((5, 4), Terrain::Ice)]);
+        let in_front = map(&[((5, 6), Terrain::Ice), ((6, 5), Terrain::Ice)]);
+        let one_side = map(&[((4, 5), Terrain::Ice), ((5, 6), Terrain::Ice)]);
+        let edge = |known: &KnownTiles| ice_edge(TORUS, known, at(5, 5), Terrain::Ocean);
+        assert_eq!(edge(&behind), Some(IcePart::BehindEdge));
+        assert_eq!(edge(&in_front), Some(IcePart::FrontEdge));
+        assert_eq!(edge(&one_side), None);
     }
 
     /// The mask with every pair of raised neighbors joined.

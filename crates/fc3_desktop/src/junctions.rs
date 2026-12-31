@@ -120,11 +120,12 @@ pub struct Junction {
     pub fog_levels: [u32; 4],
 }
 
-/// The terrain sheets have no hills or mountains: those are sprites standing on
-/// grassland (see `features.rs`).
+/// The terrain sheets have no hills, mountains or ice: those are sprites (see
+/// `features.rs`), standing on grassland or lying over tundra.
 fn base_terrain(t: Terrain) -> Terrain {
     match t {
         Terrain::Hill | Terrain::Mountain => Terrain::Grassland,
+        Terrain::Ice => Terrain::Tundra,
         other => other,
     }
 }
@@ -337,6 +338,13 @@ mod tests {
             let junctions = junctions(TORUS, &known);
             assert_eq!(find(&junctions, (5, 5)).terrains[0], Terrain::Grassland);
         }
+    }
+
+    #[test]
+    fn test_ice_uses_tundra_base_terrain() {
+        let known = lone_visible_tile(TORUS, (5, 5), Terrain::Ice);
+        let junctions = junctions(TORUS, &known);
+        assert_eq!(find(&junctions, (5, 5)).terrains[0], Terrain::Tundra);
     }
 
     #[test]

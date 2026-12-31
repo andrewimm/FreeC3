@@ -41,7 +41,7 @@ const BASE_SHEETS: [(&str, [Terrain; 3]); 7] = [
 ];
 
 /// Every other sheet the map is drawn from.
-const OVERLAY_SHEETS: [(Sheet, &str); 10] = [
+const OVERLAY_SHEETS: [(Sheet, &str); 11] = [
     (Sheet::Fog, "FogOfWar.pcx"),
     (Sheet::Hills, "xhills.pcx"),
     (Sheet::HillForests, "hill forests.pcx"),
@@ -52,6 +52,7 @@ const OVERLAY_SHEETS: [(Sheet, &str); 10] = [
     (Sheet::GrasslandForests, "grassland forests.pcx"),
     (Sheet::PlainsForests, "plains forests.pcx"),
     (Sheet::TundraForests, "tundra forests.pcx"),
+    (Sheet::IceCaps, "polarICEcaps-final.pcx"),
 ];
 
 /// Sheets are packed into columns no taller than this.
@@ -65,6 +66,10 @@ const RELIEF_GRID: u32 = 4;
 
 /// Cell size of the forest sheets, which hold rows of differing lengths.
 const FOREST_CELL: (u32, u32) = (128, 88);
+
+/// The ice sheet is four rows of eight tile-sized diamonds.
+const ICE_CELL: (u32, u32) = (128, 64);
+const ICE_COLUMNS: u32 = 8;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Sheet {
@@ -80,6 +85,7 @@ enum Sheet {
     GrasslandForests,
     PlainsForests,
     TundraForests,
+    IceCaps,
 }
 
 /// Raised terrain, drawn as a sprite over the base terrain.
@@ -112,6 +118,42 @@ impl ForestKind {
         };
         let variant = variant % (per_row * 2);
         (variant % per_row, first_row + variant / per_row)
+    }
+}
+
+/// The sprites of the ice sheet: solid ice for an ice tile, and the ragged edge of the
+/// ice for the tile next to it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum IcePart {
+    /// The whole tile is ice.
+    Solid,
+    /// Ice along the top of the tile, for a tile in front of the ice.
+    BehindEdge,
+    /// Ice along the bottom of the tile, for a tile behind the ice.
+    FrontEdge,
+}
+
+impl IcePart {
+    /// (column, row) on the sheet of one of this part's interchangeable sprites.
+    fn cell(self, variant: u32) -> (u32, u32) {
+        let row = match self {
+            // Rows 0 and 2 are both solid
+            IcePart::Solid => (variant / ICE_COLUMNS % 2) * 2,
+            IcePart::BehindEdge => 1,
+            IcePart::FrontEdge => 3,
+        };
+        (variant % ICE_COLUMNS, row)
+    }
+}
+
+/// The ice sheet is drawn with open water around the ice. Make that water
+/// transparent, so that the ice can lie over whatever terrain is really there. Ice is
+/// near white and the water a strong teal, so the red channel tells them apart.
+fn keep_ice_only(rgba: &mut [u8]) {
+    for pixel in rgba.chunks_exact_mut(4) {
+        if pixel[0] < 128 {
+            pixel[3] = 0;
+        }
     }
 }
 
@@ -287,12 +329,17 @@ fn load_sheet(dir: &Path, sheet: Sheet, filename: &str) -> Option<RawSheet> {
         }
     };
     match fc3_pcx::read_pcx(&bytes) {
-        Ok(image) => Some(RawSheet {
-            sheet,
-            width: image.width as u32,
-            height: image.height as u32,
-            rgba: image.data,
-        }),
+        Ok(mut image) => {
+            if sheet == Sheet::IceCaps {
+                keep_ice_only(&mut image.data);
+            }
+            Some(RawSheet {
+                sheet,
+                width: image.width as u32,
+                height: image.height as u32,
+                rgba: image.data,
+            })
+        }
         Err(e) => {
             log::warn!("Failed to decode {}: {}", path.display(), e);
             None
@@ -431,6 +478,13 @@ impl TerrainAtlas {
         };
         self.layout
             .grid_cell(sheet, RELIEF_GRID, mask % (RELIEF_GRID * RELIEF_GRID))
+    }
+
+    /// An ice sprite, the size of a tile. `variant` is any number: it picks one of the
+    /// interchangeable sprites of that part.
+    pub fn ice_sprite(&self, part: IcePart, variant: u32) -> Option<Sprite> {
+        let (col, row) = part.cell(variant);
+        self.layout.cell(Sheet::IceCaps, ICE_CELL, col, row)
     }
 
     /// A forest or jungle sprite for flat land. Each base terrain has its own sheet;
@@ -731,6 +785,27 @@ mod tests {
         // Large jungle: rows 0 and 1, four each; pines: rows 8 and 9, six each
         assert_eq!(ForestKind::LargeJungle.cell(7), (3, 1));
         assert_eq!(ForestKind::Pine.cell(11), (5, 9));
+    }
+
+    #[test]
+    fn test_ice_parts_use_their_rows_of_the_sheet() {
+        assert_eq!(IcePart::Solid.cell(3), (3, 0));
+        assert_eq!(IcePart::Solid.cell(8), (0, 2));
+        assert_eq!(IcePart::Solid.cell(16), (0, 0));
+        assert_eq!(IcePart::BehindEdge.cell(9), (1, 1));
+        assert_eq!(IcePart::FrontEdge.cell(7), (7, 3));
+
+        let layout = AtlasLayout::pack(&[(Sheet::IceCaps, 1024, 256)], 4096);
+        let (col, row) = IcePart::FrontEdge.cell(7);
+        assert!(layout.cell(Sheet::IceCaps, ICE_CELL, col, row).is_some());
+    }
+
+    #[test]
+    fn test_water_around_the_ice_is_made_transparent() {
+        // Ice white, water teal, and an already transparent key pixel
+        let mut rgba = [233, 246, 245, 255, 63, 158, 134, 255, 255, 0, 255, 0];
+        keep_ice_only(&mut rgba);
+        assert_eq!(rgba, [233, 246, 245, 255, 63, 158, 134, 0, 255, 0, 255, 0]);
     }
 
     #[test]
