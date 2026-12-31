@@ -1,9 +1,10 @@
 use mlua::{Table, Value};
 
 use crate::protocol::{CommandResult, Event, GameError};
+use crate::scripting::api_unit::unit_id_to_lua;
 use crate::types::PlayerId;
 
-use super::Engine;
+use super::{alive_players, Engine};
 
 impl Engine {
     pub(super) fn handle_attack_unit(
@@ -12,8 +13,6 @@ impl Engine {
         attacker_id: crate::id::UnitId,
         defender_id: crate::id::UnitId,
     ) -> CommandResult {
-        use crate::scripting::api_unit::unit_id_to_lua;
-
         // Validate attacker
         let (attacker_pos, attacker_owner, attacker_attack) = {
             let world = self.world.borrow();
@@ -341,14 +340,8 @@ impl Engine {
 
                     // Check if only one player remains
                     let world = self.world.borrow();
-                    let alive: Vec<PlayerId> = world
-                        .players
-                        .iter()
-                        .filter(|p| p.alive)
-                        .map(|p| p.id)
-                        .collect();
-                    if alive.len() == 1 {
-                        events.push(Event::GameOver { winner: alive[0] });
+                    if let [winner] = alive_players(&world)[..] {
+                        events.push(Event::GameOver { winner });
                     }
                 }
             }

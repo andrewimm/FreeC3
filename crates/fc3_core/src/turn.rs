@@ -2,13 +2,6 @@ use serde::{Deserialize, Serialize};
 
 use crate::types::PlayerId;
 
-/// The current phase of the turn cycle.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub enum TurnPhase {
-    WaitingForPlayer(PlayerId),
-    BetweenTurns,
-}
-
 /// Result of advancing the turn state machine.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TurnTransition {
@@ -19,7 +12,6 @@ pub enum TurnTransition {
 /// Manages the turn order for all players.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TurnStateMachine {
-    pub phase: TurnPhase,
     player_order: Vec<PlayerId>,
     current_index: usize,
     pub turn_number: u32,
@@ -28,9 +20,7 @@ pub struct TurnStateMachine {
 impl TurnStateMachine {
     /// Creates a new turn state machine starting at turn 1 with the first player.
     pub fn new(player_order: Vec<PlayerId>) -> Self {
-        let first = player_order[0];
         TurnStateMachine {
-            phase: TurnPhase::WaitingForPlayer(first),
             player_order,
             current_index: 0,
             turn_number: 1,
@@ -44,7 +34,7 @@ impl TurnStateMachine {
 
     /// Returns true if it is the given player's turn.
     pub fn is_player_turn(&self, player: PlayerId) -> bool {
-        self.phase == TurnPhase::WaitingForPlayer(player)
+        self.current_player() == player
     }
 
     /// Returns the number of players in the turn order.
@@ -59,13 +49,9 @@ impl TurnStateMachine {
         if self.current_index >= self.player_order.len() {
             self.current_index = 0;
             self.turn_number += 1;
-            let player = self.player_order[self.current_index];
-            self.phase = TurnPhase::WaitingForPlayer(player);
             TurnTransition::NewTurn(self.turn_number)
         } else {
-            let player = self.player_order[self.current_index];
-            self.phase = TurnPhase::WaitingForPlayer(player);
-            TurnTransition::NextPlayer(player)
+            TurnTransition::NextPlayer(self.current_player())
         }
     }
 }

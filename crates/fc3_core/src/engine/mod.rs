@@ -14,13 +14,14 @@ use std::rc::Rc;
 use serde::{Deserialize, Serialize};
 
 use crate::id::UnitId;
-use crate::pathfinding::MovementCostCache;
+use crate::pathfinding::{MovementCostCache, PathResult};
 use crate::protocol::{
     AvailableCommand, Command, CommandResult, Event, GameError, PlayerView, TechOption,
 };
+use crate::scripting::api_unit::unit_id_to_lua;
 use crate::scripting::ScriptEngine;
 use crate::tile::{Terrain, Vegetation, Visibility};
-use crate::turn::{TurnStateMachine, TurnTransition};
+use crate::turn::TurnStateMachine;
 use crate::types::{PlayerId, TileCoord};
 use crate::world::{World, WorldConfig};
 
@@ -88,6 +89,27 @@ fn has_unhandled_unit(world: &World, player: PlayerId) -> bool {
     })
 }
 
+fn alive_players(world: &World) -> Vec<PlayerId> {
+    let alive = world.players.iter().filter(|p| p.alive);
+    alive.map(|p| p.id).collect()
+}
+
+/// Returns the alive player with the most units, the one with the lowest ID in a
+/// tie. This is who wins when the turn limit is reached.
+fn player_with_most_units(world: &World) -> Option<PlayerId> {
+    let count_units = |player: &PlayerId| {
+        let units = world.units.iter_alive();
+        units
+            .filter(|&(_, idx)| world.units.owner[idx] == *player)
+            .count()
+    };
+    // max_by_key returns the last of equal elements
+    alive_players(world)
+        .into_iter()
+        .rev()
+        .max_by_key(count_units)
+}
+
 /// The main game engine. Owns the world, script engine, and turn state.
 pub struct Engine {
     world: Rc<RefCell<World>>,
@@ -144,27 +166,12 @@ impl Engine {
         {
             use rand::seq::SliceRandom;
             let mut w = world.borrow_mut();
-            let mut civ_ids: Vec<String> = w
-                .civilization_registry
-                .all()
-                .iter()
-                .map(|c| c.id.clone())
-                .collect();
-            civ_ids.shuffle(&mut w.rng);
-            // Pre-lookup ruler names to avoid borrow conflict
-            let assignments: Vec<(String, String)> = civ_ids
-                .iter()
-                .filter_map(|cid| {
-                    w.civilization_registry
-                        .get(cid)
-                        .map(|def| (cid.clone(), def.ruler_name.clone()))
-                })
-                .collect();
-            for (i, player) in w.players.iter_mut().enumerate() {
-                if let Some((civ_id, ruler_name)) = assignments.get(i) {
-                    player.civilization = Some(civ_id.clone());
-                    player.name = ruler_name.clone();
-                }
+            let w = &mut *w;
+            let mut civs: Vec<_> = w.civilization_registry.all().iter().collect();
+            civs.shuffle(&mut w.rng);
+            for (player, civ) in w.players.iter_mut().zip(civs) {
+                player.civilization = Some(civ.id.clone());
+                player.name = civ.ruler_name.clone();
             }
         }
 
@@ -179,28 +186,19 @@ impl Engine {
 
         // Spawn starting units if configured
         if !config.units_per_player.is_empty() {
-            let starting_positions = {
-                let w = engine.world.borrow();
-                let mut rng = w.rng.clone();
-                let positions = crate::mapgen::compute_starting_positions(
+            {
+                let mut w = engine.world.borrow_mut();
+                let w = &mut *w;
+                let starting_positions = crate::mapgen::compute_starting_positions(
                     &w.tiles,
                     config.world.num_players,
-                    &mut rng,
+                    &mut w.rng,
                 );
-                drop(w);
-                // Update the rng state in the world
-                engine.world.borrow_mut().rng = rng;
-                positions
-            };
-
-            for (i, player_id) in player_order.iter().enumerate() {
-                let pos = starting_positions[i];
-                let mut w = engine.world.borrow_mut();
-                for unit_name in &config.units_per_player {
-                    if let Some(ut) = w.unit_types.get_by_name(unit_name) {
-                        let type_id = ut.id;
-                        let template = ut.clone();
-                        w.units.spawn(type_id, *player_id, pos, &template);
+                for (player_id, pos) in player_order.iter().zip(starting_positions) {
+                    for unit_name in &config.units_per_player {
+                        if let Some(ut) = w.unit_types.get_by_name(unit_name) {
+                            w.units.spawn(ut.id, *player_id, pos, ut);
+                        }
                     }
                 }
             }
@@ -239,41 +237,13 @@ impl Engine {
     /// Returns the winner if the game is over, or None if still in progress.
     pub fn is_game_over(&self) -> Option<PlayerId> {
         let world = self.world.borrow();
-        let alive: Vec<PlayerId> = world
-            .players
-            .iter()
-            .filter(|p| p.alive)
-            .map(|p| p.id)
-            .collect();
-        if alive.len() == 1 {
-            return Some(alive[0]);
+        if let [winner] = alive_players(&world)[..] {
+            return Some(winner);
         }
-        // Check turn limit
-        if let Some(max) = self.max_turns {
-            if world.turn > max {
-                // Winner is the alive player with the most units (tiebreak: lower ID)
-                return self.player_with_most_units(&alive, &world);
-            }
+        if self.max_turns.is_some_and(|max| world.turn > max) {
+            return player_with_most_units(&world);
         }
         None
-    }
-
-    /// Returns the player with the most alive units among the given candidates.
-    fn player_with_most_units(&self, candidates: &[PlayerId], world: &World) -> Option<PlayerId> {
-        let mut best = None;
-        let mut best_count = 0;
-        for &pid in candidates {
-            let count = world
-                .units
-                .iter_alive()
-                .filter(|&(_, idx)| world.units.owner[idx] == pid)
-                .count();
-            if count > best_count || best.is_none() {
-                best_count = count;
-                best = Some(pid);
-            }
-        }
-        best
     }
 
     /// Builds the player view for the given player (fog-of-war filtered).
@@ -316,9 +286,9 @@ impl Engine {
     pub fn query_path(
         &mut self,
         player: PlayerId,
-        unit_id: crate::id::UnitId,
-        destination: crate::types::TileCoord,
-    ) -> Option<crate::pathfinding::PathResult> {
+        unit_id: UnitId,
+        destination: TileCoord,
+    ) -> Option<PathResult> {
         let (from, unit_type_id) = {
             let world = self.world.borrow();
             let idx = world.units.get(unit_id)?;
@@ -558,93 +528,12 @@ impl Engine {
         // Fire on_turn_end hook
         self.fire_hook_simple("on_turn_end", &[("player_id", player.0 as i64)]);
 
-        // Advance turn state, skipping eliminated players
-        let num_players = self.turn_state.player_count();
-        let mut skipped = 0;
-        loop {
-            let transition = self.turn_state.advance_player();
-            let (next_player, turn) = match transition {
-                TurnTransition::NextPlayer(p) => (p, self.turn_state.turn_number),
-                TurnTransition::NewTurn(t) => (self.turn_state.current_player(), t),
-            };
-
-            // If this player is alive, proceed normally
+        // Pass the turn to the next player who is still alive
+        for _ in 0..self.turn_state.player_count() {
+            self.turn_state.advance_player();
+            let next_player = self.turn_state.current_player();
             if self.is_player_alive(next_player) {
-                // Update world turn tracking
-                {
-                    let mut world = self.world.borrow_mut();
-                    world.current_player = next_player;
-                    world.turn = turn;
-                }
-
-                // Invalidate movement cost cache at turn start
-                self.movement_cache.get_mut().invalidate();
-
-                // Fire on_turn_start hook
-                self.fire_hook_simple(
-                    "on_turn_start",
-                    &[("player_id", next_player.0 as i64), ("turn", turn as i64)],
-                );
-
-                // Fire on_turn_start_unit for each unit belonging to the new player
-                let unit_ids: Vec<i64> = {
-                    let world = self.world.borrow();
-                    world
-                        .units
-                        .iter_alive()
-                        .filter(|&(_, idx)| world.units.owner[idx] == next_player)
-                        .map(|(uid, _)| crate::scripting::api_unit::unit_id_to_lua(uid))
-                        .collect()
-                };
-                for uid_lua in unit_ids {
-                    self.fire_hook_simple(
-                        "on_turn_start_unit",
-                        &[("unit_id", uid_lua), ("player_id", next_player.0 as i64)],
-                    );
-                }
-
-                // Process city food/growth and production
-                let food_events = self.process_city_food(next_player);
-                events.extend(food_events);
-                let prod_events = self.process_city_production(next_player);
-                events.extend(prod_events);
-
-                // Process multi-turn actions
-                let action_events = self.process_unit_actions(next_player);
-                events.extend(action_events);
-
-                // Auto-move units with destinations
-                let auto_events = self.auto_move_units(next_player);
-                events.extend(auto_events);
-
-                events.push(Event::TurnStarted {
-                    player: next_player,
-                    turn,
-                });
-
-                // Check turn limit
-                if let Some(max) = self.max_turns {
-                    if turn > max {
-                        let world = self.world.borrow();
-                        let alive: Vec<PlayerId> = world
-                            .players
-                            .iter()
-                            .filter(|p| p.alive)
-                            .map(|p| p.id)
-                            .collect();
-                        if let Some(winner) = self.player_with_most_units(&alive, &world) {
-                            drop(world);
-                            events.push(Event::GameOver { winner });
-                        }
-                    }
-                }
-                break;
-            }
-
-            // Skip eliminated player
-            skipped += 1;
-            if skipped >= num_players {
-                // All players eliminated — shouldn't happen normally
+                self.begin_turn(next_player, &mut events);
                 break;
             }
         }
@@ -652,13 +541,57 @@ impl Engine {
         CommandResult::with_events(events)
     }
 
-    fn handle_fortify_unit(
-        &mut self,
-        player: PlayerId,
-        unit_id: crate::id::UnitId,
-    ) -> CommandResult {
-        use crate::scripting::api_unit::unit_id_to_lua;
+    /// Starts a player's turn: fires the turn hooks, processes the player's cities
+    /// and moves the units that are on their way somewhere.
+    fn begin_turn(&mut self, player: PlayerId, events: &mut Vec<Event>) {
+        let turn = self.turn_state.turn_number;
+        {
+            let mut world = self.world.borrow_mut();
+            world.current_player = player;
+            world.turn = turn;
+        }
+        self.movement_cache.get_mut().invalidate();
 
+        self.fire_hook_simple(
+            "on_turn_start",
+            &[("player_id", player.0 as i64), ("turn", turn as i64)],
+        );
+
+        let unit_ids: Vec<UnitId> = {
+            let world = self.world.borrow();
+            world
+                .units
+                .iter_alive()
+                .filter(|&(_, idx)| world.units.owner[idx] == player)
+                .map(|(unit_id, _)| unit_id)
+                .collect()
+        };
+        for unit_id in unit_ids {
+            self.fire_hook_simple(
+                "on_turn_start_unit",
+                &[
+                    ("unit_id", unit_id_to_lua(unit_id)),
+                    ("player_id", player.0 as i64),
+                ],
+            );
+        }
+
+        events.extend(self.process_city_food(player));
+        events.extend(self.process_city_production(player));
+        events.extend(self.process_unit_actions(player));
+        events.extend(self.auto_move_units(player));
+
+        events.push(Event::TurnStarted { player, turn });
+
+        if self.max_turns.is_some_and(|max| turn > max) {
+            let world = self.world.borrow();
+            if let Some(winner) = player_with_most_units(&world) {
+                events.push(Event::GameOver { winner });
+            }
+        }
+    }
+
+    fn handle_fortify_unit(&mut self, player: PlayerId, unit_id: UnitId) -> CommandResult {
         {
             let mut world = self.world.borrow_mut();
             let idx = match world.units.get(unit_id) {
@@ -678,9 +611,7 @@ impl Engine {
         CommandResult::ok(Event::UnitFortified { unit_id })
     }
 
-    fn handle_skip_unit(&mut self, player: PlayerId, unit_id: crate::id::UnitId) -> CommandResult {
-        use crate::scripting::api_unit::unit_id_to_lua;
-
+    fn handle_skip_unit(&mut self, player: PlayerId, unit_id: UnitId) -> CommandResult {
         {
             let mut world = self.world.borrow_mut();
             let idx = match world.units.get(unit_id) {
