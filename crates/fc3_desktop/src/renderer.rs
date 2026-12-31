@@ -1,6 +1,7 @@
 use std::path::Path;
 use std::sync::Arc;
 
+use fc3_pcx::PcxImage;
 use wgpu::util::DeviceExt;
 use winit::window::Window;
 
@@ -105,6 +106,9 @@ pub struct Renderer {
     pub minimap_camera_buffer: wgpu::Buffer,
     pub minimap_camera_bind_group: wgpu::BindGroup,
 
+    // Bind group layout shared by every atlas: a texture and its sampler
+    atlas_layout: wgpu::BindGroupLayout,
+
     // Terrain texture atlas
     pub terrain_atlas: TerrainAtlas,
 
@@ -143,7 +147,6 @@ pub struct Renderer {
     // UI chrome atlases (box left / box right)
     pub box_left_atlas: Option<UIAtlas>,
     pub box_right_atlas: Option<UIAtlas>,
-    pub box_left_size: [f32; 2],  // pixel dimensions
     pub box_right_size: [f32; 2], // pixel dimensions
     pub ui_chrome_buffer: Option<wgpu::Buffer>,
     pub ui_chrome_count: u32,
@@ -270,39 +273,64 @@ impl Renderer {
         let (camera_buffer, camera_bind_group) = create_camera("camera");
         let (minimap_camera_buffer, minimap_camera_bind_group) = create_camera("minimap_camera");
 
-        // Terrain texture atlas
+        let atlas_layout = create_atlas_layout(&device);
         let terrain_atlas = match resource_dir {
-            Some(dir) => TerrainAtlas::from_resource_dir(&device, &queue, dir),
-            None => TerrainAtlas::fallback(&device, &queue),
+            Some(dir) => TerrainAtlas::from_resource_dir(&device, &queue, &atlas_layout, dir),
+            None => TerrainAtlas::fallback(&device, &queue, &atlas_layout),
         };
-
-        // City sprite atlas
         let city_atlas = match resource_dir {
-            Some(dir) => CityAtlas::from_resource_dir(&device, &queue, dir),
-            None => CityAtlas::fallback(&device, &queue),
+            Some(dir) => CityAtlas::from_resource_dir(&device, &queue, &atlas_layout, dir),
+            None => CityAtlas::fallback(&device, &queue, &atlas_layout),
         };
+        // Filled in by `load_unit_art` once the mods have said which units exist
+        let unit_atlas = UnitAtlasSet::fallback(&device, &queue, &atlas_layout);
 
-        // Unit sprite atlases (per unit type, loaded from INI → FLIC)
-        let unit_atlas = match resource_dir {
-            Some(dir) => UnitAtlasSet::from_resource_dir(&device, &queue, dir, &[]),
-            None => UnitAtlasSet::fallback(&device, &queue),
+        let art_dir = resource_dir.map(|dir| dir.join("Art"));
+        let load_single = |file: &str| {
+            let path = art_dir.as_ref()?.join(file);
+            UIAtlas::from_pcx_single(&device, &queue, &atlas_layout, &path, |idx| idx >= 254)
+        };
+        let load_box = |side: &str| {
+            let dir = art_dir.as_ref()?.join("interface");
+            UIAtlas::from_color_alpha_pcx(
+                &device,
+                &queue,
+                &atlas_layout,
+                &dir.join(format!("box {side} color.pcx")),
+                &dir.join(format!("box {side} alpha.pcx")),
+            )
         };
 
         // UI texture atlas: stack NormButtons / RollOverButtons / HighlightedButtons
-        let (ui_atlas, ui_atlas_layer_height) = match resource_dir {
-            Some(dir) => {
-                let iface = dir.join("Art").join("interface");
-                let norm = iface.join("NormButtons.pcx");
-                let hover = iface.join("RollOverButtons.pcx");
-                let active = iface.join("HighlightedButtons.pcx");
-                UIAtlas::from_pcx_stacked(
-                    &device,
-                    &queue,
-                    &[norm.as_path(), hover.as_path(), active.as_path()],
-                )
-            }
-            None => (UIAtlas::fallback(&device, &queue), 1),
+        let (ui_atlas, ui_atlas_layer_height) = match &art_dir {
+            Some(dir) => UIAtlas::from_pcx_stacked(
+                &device,
+                &queue,
+                &atlas_layout,
+                &[
+                    "NormButtons.pcx",
+                    "RollOverButtons.pcx",
+                    "HighlightedButtons.pcx",
+                ]
+                .map(|name| dir.join("interface").join(name)),
+            ),
+            None => (UIAtlas::fallback(&device, &queue, &atlas_layout), 1),
         };
+        let box_left_atlas = load_box("left");
+        let box_right_atlas = load_box("right");
+        let box_right_size = box_right_atlas
+            .as_ref()
+            .map_or([0.0; 2], |atlas| [atlas.width as f32, atlas.height as f32]);
+        // Science advisor portrait
+        let advisor_atlas = load_single("SmallHeads/popupSCIENCE.pcx");
+        // Normal, hover and pressed buttons at known offsets of one sheet
+        let menu_button_atlas = load_single("interface/menuButtons.pcx");
+        // Panel backgrounds, cut into 9 slices
+        let dialog_atlas = load_single("popupborders.pcx");
+        let mut nine_slice_registry = NineSliceRegistry::new();
+        let dialog_nine_slice_id = dialog_atlas
+            .as_ref()
+            .map(|atlas| nine_slice_registry.register(dialog_nine_slice(atlas)));
 
         // Pipelines. World-space ones take the camera as group 0 and, when textured, an
         // atlas as group 1; the screen-space UI ones take no camera.
@@ -347,7 +375,7 @@ impl Renderer {
                 surface_format,
                 name,
                 &junction_shader,
-                &[&camera_layout, &terrain_atlas.bind_group_layout],
+                &[&camera_layout, &atlas_layout],
                 JunctionInstance::desc(),
                 fragment,
             )
@@ -358,7 +386,7 @@ impl Renderer {
         let sprite_pipeline = pipeline(
             "map_sprite",
             &shader("map_sprite", include_str!("shaders/map_sprite.wgsl")),
-            &[&camera_layout, &terrain_atlas.bind_group_layout],
+            &[&camera_layout, &atlas_layout],
             SpriteInstance::desc(),
         );
         let tile_pipeline = pipeline(
@@ -370,13 +398,13 @@ impl Renderer {
         let unit_pipeline = pipeline(
             "unit",
             &shader("unit", include_str!("shaders/unit.wgsl")),
-            &[&camera_layout, &unit_atlas.bind_group_layout],
+            &[&camera_layout, &atlas_layout],
             UnitInstance::desc(),
         );
         let city_pipeline = pipeline(
             "city",
             &shader("city", include_str!("shaders/city.wgsl")),
-            &[&camera_layout, &city_atlas.bind_group_layout],
+            &[&camera_layout, &atlas_layout],
             CityInstance::desc(),
         );
         let path_line_pipeline = pipeline(
@@ -406,106 +434,9 @@ impl Renderer {
                 "ui_textured_rect",
                 include_str!("shaders/ui_textured_rect.wgsl"),
             ),
-            &[&ui_atlas.bind_group_layout],
+            &[&atlas_layout],
             UITexturedRectInstance::desc(),
         );
-
-        // Load box left/right chrome atlases (color + alpha PCX pairs)
-        let (box_left_atlas, box_left_size) = match resource_dir {
-            Some(dir) => {
-                let iface = dir.join("Art").join("interface");
-                let color = iface.join("box left color.pcx");
-                let alpha = iface.join("box left alpha.pcx");
-                match UIAtlas::from_color_alpha_pcx(&device, &queue, &color, &alpha) {
-                    Some(atlas) => {
-                        let size = [atlas.width as f32, atlas.height as f32];
-                        (Some(atlas), size)
-                    }
-                    None => (None, [0.0, 0.0]),
-                }
-            }
-            None => (None, [0.0, 0.0]),
-        };
-        let (box_right_atlas, box_right_size) = match resource_dir {
-            Some(dir) => {
-                let iface = dir.join("Art").join("interface");
-                let color = iface.join("box right color.pcx");
-                let alpha = iface.join("box right alpha.pcx");
-                match UIAtlas::from_color_alpha_pcx(&device, &queue, &color, &alpha) {
-                    Some(atlas) => {
-                        let size = [atlas.width as f32, atlas.height as f32];
-                        (Some(atlas), size)
-                    }
-                    None => (None, [0.0, 0.0]),
-                }
-            }
-            None => (None, [0.0, 0.0]),
-        };
-
-        // Load dialog atlas for 9-slice panel backgrounds
-        let mut nine_slice_registry = NineSliceRegistry::new();
-        let (dialog_atlas, dialog_nine_slice_id) = match resource_dir {
-            Some(dir) => {
-                let pcx_path = dir.join("Art").join("popupborders.pcx");
-                match UIAtlas::from_pcx_single(&device, &queue, &pcx_path, |idx| idx >= 254) {
-                    Some(atlas) => {
-                        // The sprite sheet is 500x300 with 9 pieces separated by
-                        // 1px gutters. UV rects use a half-texel inset to prevent
-                        // edge fragments from bleeding into adjacent separator pixels.
-                        //   Col 0: x=251  Col 1: x=313  Col 2: x=375
-                        //   Row 0: y=1    Row 1: y=46   Row 2: y=91
-                        let aw = atlas.width as f32;
-                        let ah = atlas.height as f32;
-                        let pieces: [(f32, f32, f32, f32); 9] = [
-                            (251.0, 1.0, 61.0, 44.0),  // NW
-                            (313.0, 1.0, 61.0, 44.0),  // N
-                            (375.0, 1.0, 61.0, 44.0),  // NE
-                            (251.0, 46.0, 61.0, 44.0), // W
-                            (313.0, 46.0, 61.0, 44.0), // C
-                            (375.0, 46.0, 61.0, 44.0), // E
-                            (251.0, 91.0, 61.0, 44.0), // SW
-                            (313.0, 91.0, 61.0, 44.0), // S
-                            (375.0, 91.0, 61.0, 44.0), // SE
-                        ];
-                        // Half-texel inset: shrink UV rect by 0.5 texels on each
-                        // side so edge samples land on texel centers, not boundaries.
-                        let uv_rects: [[f32; 4]; 9] = pieces.map(|(px, py, pw, ph)| {
-                            [
-                                (px + 0.5) / aw,
-                                (py + 0.5) / ah,
-                                (pw - 1.0) / aw,
-                                (ph - 1.0) / ah,
-                            ]
-                        });
-                        let id = nine_slice_registry.register(NineSliceImage {
-                            uv_rects,
-                            sizes: [61.0, 61.0, 61.0, 44.0, 44.0, 44.0],
-                        });
-                        (Some(atlas), Some(id))
-                    }
-                    None => (None, None),
-                }
-            }
-            None => (None, None),
-        };
-
-        // Load advisor portrait atlas (science advisor for now)
-        let advisor_atlas = match resource_dir {
-            Some(dir) => {
-                let pcx_path = dir.join("Art").join("SmallHeads").join("popupSCIENCE.pcx");
-                UIAtlas::from_pcx_single(&device, &queue, &pcx_path, |idx| idx >= 254)
-            }
-            None => None,
-        };
-
-        // Menu button atlas (single PCX with normal/hover/active states at known offsets)
-        let menu_button_atlas = match resource_dir {
-            Some(dir) => {
-                let pcx_path = dir.join("Art").join("interface").join("menuButtons.pcx");
-                UIAtlas::from_pcx_single(&device, &queue, &pcx_path, |idx| idx >= 254)
-            }
-            None => None,
-        };
 
         Renderer {
             surface,
@@ -517,6 +448,7 @@ impl Renderer {
             camera_bind_group,
             minimap_camera_buffer,
             minimap_camera_bind_group,
+            atlas_layout,
             terrain_atlas,
             sprite_pipeline,
             city_atlas,
@@ -534,7 +466,6 @@ impl Renderer {
             ui_textured_rect_pipeline,
             box_left_atlas,
             box_right_atlas,
-            box_left_size,
             box_right_size,
             ui_chrome_buffer: None,
             ui_chrome_count: 0,
@@ -574,8 +505,13 @@ impl Renderer {
     /// Load per-unit-type sprite atlases from a resource directory.
     /// Called after the game engine has loaded mods and we know which unit types exist.
     pub fn load_unit_art(&mut self, resource_dir: &Path, unit_art: &[(String, String)]) {
-        self.unit_atlas =
-            UnitAtlasSet::from_resource_dir(&self.device, &self.queue, resource_dir, unit_art);
+        self.unit_atlas = UnitAtlasSet::from_resource_dir(
+            &self.device,
+            &self.queue,
+            &self.atlas_layout,
+            resource_dir,
+            unit_art,
+        );
     }
 
     pub fn update_camera(&self, uniform: &CameraUniform) {
@@ -627,34 +563,26 @@ impl Renderer {
     /// Upload UI chrome instances (box left, box right) for the current frame.
     /// Each box is a full-texture quad positioned at the bottom corners.
     pub fn upload_ui_chrome(&mut self, vw: f32, vh: f32) {
-        let mut instances: Vec<UITexturedRectInstance> = Vec::new();
-        let mut batches: Vec<(u32, u32, u32)> = Vec::new(); // (atlas_idx, start, count)
-
-        if self.box_left_atlas.is_some() {
-            let w = self.box_left_size[0];
-            let h = self.box_left_size[1];
-            let start = instances.len() as u32;
+        let mut instances = Vec::with_capacity(2);
+        self.ui_chrome_batches.clear();
+        for (index, atlas) in [&self.box_left_atlas, &self.box_right_atlas]
+            .into_iter()
+            .enumerate()
+        {
+            let Some(atlas) = atlas else {
+                continue;
+            };
+            let (w, h) = (atlas.width as f32, atlas.height as f32);
+            let x = if index == 0 { 0.0 } else { vw - w };
+            self.ui_chrome_batches
+                .push((index as u32, instances.len() as u32, 1));
             instances.push(UITexturedRectInstance {
-                rect: [0.0, vh - h, w, h],
+                rect: [x, vh - h, w, h],
                 atlas_rect: [0.0, 0.0, 1.0, 1.0], // full texture
                 viewport: [vw, vh],
             });
-            batches.push((0, start, 1));
         }
-        if self.box_right_atlas.is_some() {
-            let w = self.box_right_size[0];
-            let h = self.box_right_size[1];
-            let start = instances.len() as u32;
-            instances.push(UITexturedRectInstance {
-                rect: [vw - w, vh - h, w, h],
-                atlas_rect: [0.0, 0.0, 1.0, 1.0], // full texture
-                viewport: [vw, vh],
-            });
-            batches.push((1, start, 1));
-        }
-
         self.ui_chrome_count = instances.len() as u32;
-        self.ui_chrome_batches = batches;
         write_instances(
             &self.device,
             &self.queue,
@@ -969,4 +897,136 @@ fn create_pipeline(
         multiview_mask: None,
         cache: None,
     })
+}
+
+/// The 9 slices of a dialog panel on the `popupborders.pcx` sheet: a 3×3 block of
+/// 61×44 pieces with 1px gutters, whose top left piece is at (251, 1).
+fn dialog_nine_slice(atlas: &UIAtlas) -> NineSliceImage {
+    let (w, h) = (atlas.width as f32, atlas.height as f32);
+    NineSliceImage {
+        // Shrink each UV rect by half a texel per side, so that edge samples land on
+        // texel centers and do not bleed into the gutters
+        uv_rects: std::array::from_fn(|piece| {
+            let x = 251.0 + (piece % 3) as f32 * 62.0;
+            let y = 1.0 + (piece / 3) as f32 * 45.0;
+            [(x + 0.5) / w, (y + 0.5) / h, 60.0 / w, 43.0 / h]
+        }),
+        sizes: [61.0, 61.0, 61.0, 44.0, 44.0, 44.0],
+    }
+}
+
+fn create_atlas_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
+    device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        label: Some("atlas_layout"),
+        entries: &[
+            wgpu::BindGroupLayoutEntry {
+                binding: 0,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Texture {
+                    multisampled: false,
+                    view_dimension: wgpu::TextureViewDimension::D2,
+                    sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                },
+                count: None,
+            },
+            wgpu::BindGroupLayoutEntry {
+                binding: 1,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                count: None,
+            },
+        ],
+    })
+}
+
+/// Upload an RGBA image as a texture sampled without filtering, in a bind group with the
+/// shared atlas layout.
+pub fn create_atlas_bind_group(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    layout: &wgpu::BindGroupLayout,
+    label: &str,
+    width: u32,
+    height: u32,
+    rgba_data: &[u8],
+) -> wgpu::BindGroup {
+    let texture_size = wgpu::Extent3d {
+        width,
+        height,
+        depth_or_array_layers: 1,
+    };
+
+    let texture = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some(label),
+        size: texture_size,
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::Rgba8UnormSrgb,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        view_formats: &[],
+    });
+
+    queue.write_texture(
+        wgpu::TexelCopyTextureInfo {
+            texture: &texture,
+            mip_level: 0,
+            origin: wgpu::Origin3d::ZERO,
+            aspect: wgpu::TextureAspect::All,
+        },
+        rgba_data,
+        wgpu::TexelCopyBufferLayout {
+            offset: 0,
+            bytes_per_row: Some(4 * width),
+            rows_per_image: Some(height),
+        },
+        texture_size,
+    );
+
+    let texture_view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+
+    let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+        label: Some(label),
+        address_mode_u: wgpu::AddressMode::ClampToEdge,
+        address_mode_v: wgpu::AddressMode::ClampToEdge,
+        address_mode_w: wgpu::AddressMode::ClampToEdge,
+        mag_filter: wgpu::FilterMode::Nearest,
+        min_filter: wgpu::FilterMode::Nearest,
+        mipmap_filter: wgpu::MipmapFilterMode::Nearest,
+        ..Default::default()
+    });
+
+    device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some(label),
+        layout,
+        entries: &[
+            wgpu::BindGroupEntry {
+                binding: 0,
+                resource: wgpu::BindingResource::TextureView(&texture_view),
+            },
+            wgpu::BindGroupEntry {
+                binding: 1,
+                resource: wgpu::BindingResource::Sampler(&sampler),
+            },
+        ],
+    })
+}
+
+/// Read and decode a PCX file, or log why that failed. Palette indices for which
+/// `is_transparent` holds become transparent pixels.
+pub fn load_pcx(path: &Path, is_transparent: impl Fn(u8) -> bool) -> Option<PcxImage> {
+    let bytes = match std::fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(e) => {
+            log::warn!("Failed to read {}: {}", path.display(), e);
+            return None;
+        }
+    };
+    match fc3_pcx::read_pcx_with_transparency(&bytes, is_transparent) {
+        Ok(image) => Some(image),
+        Err(e) => {
+            log::warn!("Failed to decode {}: {}", path.display(), e);
+            None
+        }
+    }
 }

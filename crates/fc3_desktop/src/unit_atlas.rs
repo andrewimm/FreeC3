@@ -2,6 +2,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use crate::ini::parse_ini;
+use crate::renderer::create_atlas_bind_group;
 
 /// A single animation entry for a unit type (e.g. DEFAULT, RUN).
 ///
@@ -52,29 +53,14 @@ impl UnitAnimEntry {
     }
 }
 
-/// All animations for a single unit type (e.g. DEFAULT + RUN).
-struct UnitTypeAnims {
-    anims: HashMap<String, UnitAnimEntry>,
-}
-
-impl UnitTypeAnims {
-    fn get_anim(&self, anim: &str) -> Option<&UnitAnimEntry> {
-        self.anims.get(anim).or_else(|| {
-            if anim != "DEFAULT" {
-                self.anims.get("DEFAULT")
-            } else {
-                None
-            }
-        })
-    }
-}
+/// All animations for a single unit type (e.g. DEFAULT + RUN), by name.
+type UnitTypeAnims = HashMap<String, UnitAnimEntry>;
 
 /// Holds per-unit-type GPU texture atlases loaded from Civ3 FLIC animation files.
 ///
 /// Each unit type can have multiple animations (DEFAULT, RUN, etc.).
 /// Unit types without art fall back to a 1x1 transparent texture (SDF rendering).
 pub struct UnitAtlasSet {
-    pub bind_group_layout: wgpu::BindGroupLayout,
     entries: HashMap<String, UnitTypeAnims>,
     fallback_bind_group: wgpu::BindGroup,
 }
@@ -87,14 +73,22 @@ pub struct SpriteInfo {
 
 impl UnitAtlasSet {
     /// Create a set with no loaded sprites (all units use SDF fallback).
-    pub fn fallback(device: &wgpu::Device, queue: &wgpu::Queue) -> Self {
-        let bind_group_layout = create_bind_group_layout(device);
-        let (fallback_bind_group, _) =
-            create_unit_bind_group(device, queue, &bind_group_layout, 1, 1, &[0, 0, 0, 0]);
+    pub fn fallback(
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        layout: &wgpu::BindGroupLayout,
+    ) -> Self {
         UnitAtlasSet {
-            bind_group_layout,
             entries: HashMap::new(),
-            fallback_bind_group,
+            fallback_bind_group: create_atlas_bind_group(
+                device,
+                queue,
+                layout,
+                "unit_atlas",
+                1,
+                1,
+                &[0, 0, 0, 0],
+            ),
         }
     }
 
@@ -105,28 +99,21 @@ impl UnitAtlasSet {
     pub fn from_resource_dir(
         device: &wgpu::Device,
         queue: &wgpu::Queue,
+        layout: &wgpu::BindGroupLayout,
         resource_dir: &Path,
         unit_art: &[(String, String)],
     ) -> Self {
-        // Create the shared bind group layout once
-        let bind_group_layout = create_bind_group_layout(device);
-
-        let (fallback_bind_group, _) =
-            create_unit_bind_group(device, queue, &bind_group_layout, 1, 1, &[0, 0, 0, 0]);
-
-        let mut entries = HashMap::new();
+        let mut set = Self::fallback(device, queue, layout);
 
         for (unit_type_name, art_ini_rel) in unit_art {
-            match load_unit_from_ini(device, queue, &bind_group_layout, resource_dir, art_ini_rel) {
+            match load_unit_from_ini(device, queue, layout, resource_dir, art_ini_rel) {
                 Some(type_anims) => {
-                    let anim_names: Vec<&str> =
-                        type_anims.anims.keys().map(|s| s.as_str()).collect();
                     log::info!(
                         "Loaded unit sprites for '{}': animations {:?}",
                         unit_type_name,
-                        anim_names,
+                        type_anims.keys(),
                     );
-                    entries.insert(unit_type_name.clone(), type_anims);
+                    set.entries.insert(unit_type_name.clone(), type_anims);
                 }
                 None => {
                     log::warn!(
@@ -138,11 +125,14 @@ impl UnitAtlasSet {
             }
         }
 
-        UnitAtlasSet {
-            bind_group_layout,
-            entries,
-            fallback_bind_group,
-        }
+        set
+    }
+
+    /// The requested animation of a unit type, or its DEFAULT one, or None when the unit
+    /// type has no art (it is then drawn with the SDF fallback).
+    fn find(&self, unit_type_name: &str, anim: &str) -> Option<&UnitAnimEntry> {
+        let anims = self.entries.get(unit_type_name)?;
+        anims.get(anim).or_else(|| anims.get("DEFAULT"))
     }
 
     /// Get sprite info (atlas rect and size) for a unit type and animation.
@@ -154,84 +144,53 @@ impl UnitAtlasSet {
         direction: u32,
         frame: u32,
     ) -> SpriteInfo {
-        if let Some(type_anims) = self.entries.get(unit_type_name) {
-            if let Some(entry) = type_anims.get_anim(anim) {
-                return SpriteInfo {
-                    atlas_rect: entry.get_rect(direction, frame),
-                    sprite_size: entry.sprite_iso_size(),
-                };
-            }
-        }
-        SpriteInfo {
-            atlas_rect: [0.0; 4],
-            sprite_size: [0.0, 0.0],
-        }
+        self.find(unit_type_name, anim).map_or(
+            SpriteInfo {
+                atlas_rect: [0.0; 4],
+                sprite_size: [0.0, 0.0],
+            },
+            |entry| SpriteInfo {
+                atlas_rect: entry.get_rect(direction, frame),
+                sprite_size: entry.sprite_iso_size(),
+            },
+        )
     }
 
     /// Get the number of animation frames per direction for a unit type and animation.
     /// Falls back: requested anim → DEFAULT → 1 (SDF fallback).
     pub fn frames_per_dir(&self, unit_type_name: &str, anim: &str) -> u32 {
-        if let Some(type_anims) = self.entries.get(unit_type_name) {
-            if let Some(entry) = type_anims.get_anim(anim) {
-                return entry.frames_per_dir.max(1);
-            }
-        }
-        1
+        self.find(unit_type_name, anim)
+            .map_or(1, |entry| entry.frames_per_dir.max(1))
     }
 
     /// Get the bind group for a given unit type and animation, or the fallback.
     /// Falls back: requested anim → DEFAULT → SDF fallback.
     pub fn bind_group(&self, unit_type_name: &str, anim: &str) -> &wgpu::BindGroup {
-        if let Some(type_anims) = self.entries.get(unit_type_name) {
-            if let Some(entry) = type_anims.get_anim(anim) {
-                return &entry.bind_group;
-            }
-        }
-        &self.fallback_bind_group
+        self.find(unit_type_name, anim)
+            .map_or(&self.fallback_bind_group, |entry| &entry.bind_group)
     }
 
     /// Check if a unit type has a specific animation loaded.
     pub fn has_anim(&self, unit_type_name: &str, anim: &str) -> bool {
         self.entries
             .get(unit_type_name)
-            .is_some_and(|ta| ta.anims.contains_key(anim))
-    }
-
-    /// Get the cycle duration for a unit type's animation (from INI [Timing]).
-    /// Returns 0.0 if not found.
-    #[allow(dead_code)]
-    pub fn cycle_duration(&self, unit_type_name: &str, anim: &str) -> f32 {
-        self.entries
-            .get(unit_type_name)
-            .and_then(|ta| ta.anims.get(anim))
-            .map_or(0.0, |e| e.cycle_duration)
+            .is_some_and(|ta| ta.contains_key(anim))
     }
 
     /// Returns per-unit-type RUN cycle durations for all unit types that have a RUN animation.
     pub fn run_durations(&self) -> HashMap<String, f32> {
-        let mut result = HashMap::new();
-        for (name, type_anims) in &self.entries {
-            if let Some(entry) = type_anims.anims.get("RUN") {
-                if entry.cycle_duration > 0.0 {
-                    result.insert(name.clone(), entry.cycle_duration);
-                }
-            }
-        }
-        result
+        self.anim_durations("RUN")
     }
 
     /// Returns per-unit-type cycle durations for a given animation name
     /// (e.g. "FORTIFY", "ROAD", "MINE").
     pub fn anim_durations(&self, anim_name: &str) -> HashMap<String, f32> {
-        let mut result = HashMap::new();
-        for (name, type_anims) in &self.entries {
-            if let Some(entry) = type_anims.anims.get(anim_name) {
-                if entry.cycle_duration > 0.0 {
-                    result.insert(name.clone(), entry.cycle_duration);
-                }
-            }
-        }
-        result
+        self.entries
+            .iter()
+            .filter_map(|(name, anims)| Some((name, anims.get(anim_name)?.cycle_duration)))
+            .filter(|&(_, duration)| duration > 0.0)
+            .map(|(name, duration)| (name.clone(), duration))
+            .collect()
     }
 
     /// Returns all unique animation names across all unit types, excluding DEFAULT and RUN
@@ -239,7 +198,7 @@ impl UnitAtlasSet {
     pub fn all_anim_names(&self) -> Vec<String> {
         let mut names = std::collections::BTreeSet::new();
         for type_anims in self.entries.values() {
-            for anim_name in type_anims.anims.keys() {
+            for anim_name in type_anims.keys() {
                 if anim_name != "DEFAULT" && anim_name != "RUN" {
                     names.insert(anim_name.clone());
                 }
@@ -312,7 +271,7 @@ fn load_unit_from_ini(
         return None;
     }
 
-    Some(UnitTypeAnims { anims })
+    Some(anims)
 }
 
 /// Load a FLIC file and create a GPU atlas entry from it.
@@ -353,47 +312,38 @@ fn load_flic_atlas(
 
     let atlas_w = sprite_w * num_directions;
     let atlas_h = sprite_h * frames_per_dir;
-    let bytes_per_pixel = 4u32;
-    let bytes_per_frame = (sprite_w * sprite_h * bytes_per_pixel) as usize;
+    let row_bytes = (sprite_w * 4) as usize;
+    let atlas_row_bytes = (atlas_w * 4) as usize;
+    let bytes_per_frame = row_bytes * sprite_h as usize;
 
-    let mut atlas_data = vec![0u8; (atlas_w * atlas_h * bytes_per_pixel) as usize];
+    let mut atlas_data = vec![0u8; atlas_row_bytes * atlas_h as usize];
 
-    // Copy each frame into its grid cell, skipping ring frames.
+    // Copy each frame into its grid cell (column = direction, row = frame).
     // FLIC frames are stored sequentially: direction 0 frames then direction 1 frames, etc.
-    // Each direction has (animation_length + 1) frames; the last is the ring frame (duplicate).
-    let total_per_dir = frames_per_dir + 1; // including ring frame
-    for dir in 0..num_directions {
-        for frame in 0..frames_per_dir {
-            let src_frame_idx = (dir * total_per_dir + frame) as usize;
-            let src_offset = src_frame_idx * bytes_per_frame;
-
-            if src_offset + bytes_per_frame > flic.frame_data.len() {
+    // Each direction has (animation_length + 1) frames; the last is the ring frame
+    // (duplicate), which is skipped.
+    for dir in 0..num_directions as usize {
+        for frame in 0..frames_per_dir as usize {
+            let src = (dir * (frames_per_dir as usize + 1) + frame) * bytes_per_frame;
+            let Some(pixels) = flic.frame_data.get(src..src + bytes_per_frame) else {
                 continue;
-            }
-
-            // Destination: column=dir, row=frame in the atlas grid
-            let dst_x = dir * sprite_w;
-            let dst_y = frame * sprite_h;
-
-            for row in 0..sprite_h {
-                let src_row_start = src_offset + (row * sprite_w * bytes_per_pixel) as usize;
-                let dst_row_start =
-                    ((dst_y + row) * atlas_w + dst_x) as usize * bytes_per_pixel as usize;
-                let row_bytes = (sprite_w * bytes_per_pixel) as usize;
-
-                if src_row_start + row_bytes <= flic.frame_data.len()
-                    && dst_row_start + row_bytes <= atlas_data.len()
-                {
-                    atlas_data[dst_row_start..dst_row_start + row_bytes].copy_from_slice(
-                        &flic.frame_data[src_row_start..src_row_start + row_bytes],
-                    );
-                }
+            };
+            for (row, src_row) in pixels.chunks_exact(row_bytes).enumerate() {
+                let dst = (frame * sprite_h as usize + row) * atlas_row_bytes + dir * row_bytes;
+                atlas_data[dst..dst + row_bytes].copy_from_slice(src_row);
             }
         }
     }
 
-    let (bind_group, _) =
-        create_unit_bind_group(device, queue, layout, atlas_w, atlas_h, &atlas_data);
+    let bind_group = create_atlas_bind_group(
+        device,
+        queue,
+        layout,
+        "unit_atlas",
+        atlas_w,
+        atlas_h,
+        &atlas_data,
+    );
 
     Some(UnitAnimEntry {
         bind_group,
@@ -410,36 +360,11 @@ fn load_flic_atlas(
 /// Resolve a relative path against a base directory, matching each path component
 /// case-insensitively. Returns None if any component can't be matched.
 fn resolve_case_insensitive(base: &Path, relative: &str) -> Option<PathBuf> {
-    // First try the exact path (fast path for case-sensitive filesystems with correct casing)
-    let exact = base.join(relative);
-    if exact.exists() {
-        return Some(exact);
-    }
-
-    // Walk each component case-insensitively
-    let mut current = base.to_path_buf();
-    for component in Path::new(relative).components() {
-        let target = component.as_os_str().to_string_lossy().to_lowercase();
-        let mut found = false;
-        if let Ok(entries) = std::fs::read_dir(&current) {
-            for entry in entries.flatten() {
-                if entry.file_name().to_string_lossy().to_lowercase() == target {
-                    current = entry.path();
-                    found = true;
-                    break;
-                }
-            }
-        }
-        if !found {
-            log::warn!(
-                "Case-insensitive lookup failed for '{}' in {}",
-                component.as_os_str().to_string_lossy(),
-                current.display()
-            );
-            return None;
-        }
-    }
-    Some(current)
+    Path::new(relative)
+        .components()
+        .try_fold(base.to_path_buf(), |dir, component| {
+            find_file_case_insensitive(&dir, &component.as_os_str().to_string_lossy())
+        })
 }
 
 /// Find a file by name in a directory, matching case-insensitively.
@@ -466,102 +391,4 @@ fn find_file_case_insensitive(dir: &Path, filename: &str) -> Option<PathBuf> {
         dir.display()
     );
     None
-}
-
-/// Create the shared bind group layout for unit atlas textures.
-fn create_bind_group_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
-    device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-        label: Some("unit_atlas_layout"),
-        entries: &[
-            wgpu::BindGroupLayoutEntry {
-                binding: 0,
-                visibility: wgpu::ShaderStages::FRAGMENT,
-                ty: wgpu::BindingType::Texture {
-                    multisampled: false,
-                    view_dimension: wgpu::TextureViewDimension::D2,
-                    sample_type: wgpu::TextureSampleType::Float { filterable: true },
-                },
-                count: None,
-            },
-            wgpu::BindGroupLayoutEntry {
-                binding: 1,
-                visibility: wgpu::ShaderStages::FRAGMENT,
-                ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
-                count: None,
-            },
-        ],
-    })
-}
-
-/// Create a GPU texture and bind group for a unit atlas.
-fn create_unit_bind_group(
-    device: &wgpu::Device,
-    queue: &wgpu::Queue,
-    layout: &wgpu::BindGroupLayout,
-    width: u32,
-    height: u32,
-    rgba_data: &[u8],
-) -> (wgpu::BindGroup, wgpu::Texture) {
-    let texture_size = wgpu::Extent3d {
-        width,
-        height,
-        depth_or_array_layers: 1,
-    };
-
-    let texture = device.create_texture(&wgpu::TextureDescriptor {
-        label: Some("unit_atlas"),
-        size: texture_size,
-        mip_level_count: 1,
-        sample_count: 1,
-        dimension: wgpu::TextureDimension::D2,
-        format: wgpu::TextureFormat::Rgba8UnormSrgb,
-        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
-        view_formats: &[],
-    });
-
-    queue.write_texture(
-        wgpu::TexelCopyTextureInfo {
-            texture: &texture,
-            mip_level: 0,
-            origin: wgpu::Origin3d::ZERO,
-            aspect: wgpu::TextureAspect::All,
-        },
-        rgba_data,
-        wgpu::TexelCopyBufferLayout {
-            offset: 0,
-            bytes_per_row: Some(4 * width),
-            rows_per_image: Some(height),
-        },
-        texture_size,
-    );
-
-    let texture_view = texture.create_view(&wgpu::TextureViewDescriptor::default());
-
-    let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
-        label: Some("unit_sampler"),
-        address_mode_u: wgpu::AddressMode::ClampToEdge,
-        address_mode_v: wgpu::AddressMode::ClampToEdge,
-        address_mode_w: wgpu::AddressMode::ClampToEdge,
-        mag_filter: wgpu::FilterMode::Nearest,
-        min_filter: wgpu::FilterMode::Nearest,
-        mipmap_filter: wgpu::MipmapFilterMode::Nearest,
-        ..Default::default()
-    });
-
-    let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-        label: Some("unit_atlas_bind_group"),
-        layout,
-        entries: &[
-            wgpu::BindGroupEntry {
-                binding: 0,
-                resource: wgpu::BindingResource::TextureView(&texture_view),
-            },
-            wgpu::BindGroupEntry {
-                binding: 1,
-                resource: wgpu::BindingResource::Sampler(&sampler),
-            },
-        ],
-    });
-
-    (bind_group, texture)
 }
