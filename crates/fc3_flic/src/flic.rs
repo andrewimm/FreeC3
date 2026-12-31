@@ -255,6 +255,11 @@ fn decode_byte_run(data: &[u8], width: u16, frame: &mut [u8]) {
 /// Convert an indexed frame to RGBA.
 fn write_rgba(indexed: &[u8], palette: &Palette, rgba: &mut [u8]) {
     let mut colors = *palette;
+    // Haze values (224-239), used for smoke and for soft edges: white, more solid as
+    // the index rises. The palette holds no color of its own for them
+    for (step, color) in colors[224..240].iter_mut().enumerate() {
+        *color = [255, 255, 255, ((step + 1) * 255 / 16) as u8];
+    }
     // Shadow values (248-253): semi-transparent black
     for (level, color) in colors[248..254].iter_mut().rev().enumerate() {
         *color = [0, 0, 0, (level * 255 / 5) as u8];
@@ -323,5 +328,19 @@ mod tests {
         let unset = [255; 4];
         let second = [one, two, clear, clear, two, one, faint, unset];
         assert_eq!(animation.frame_data, [first, second].concat().concat());
+    }
+
+    #[test]
+    fn test_haze_indices_are_white_and_more_solid_as_they_rise() {
+        // The palette's own entries for the haze are a filler color
+        let palette: Palette = [[0, 255, 0, 255]; 256];
+        let mut rgba = [0u8; 16];
+
+        write_rgba(&[223, 224, 231, 239], &palette, &mut rgba);
+
+        assert_eq!(rgba[0..4], [0, 255, 0, 255]);
+        assert_eq!(rgba[4..8], [255, 255, 255, 15]);
+        assert_eq!(rgba[8..12], [255, 255, 255, 127]);
+        assert_eq!(rgba[12..16], [255, 255, 255, 255]);
     }
 }
