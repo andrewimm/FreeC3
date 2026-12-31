@@ -63,7 +63,7 @@ struct Cli {
     replay: Option<String>,
 }
 
-fn make_config(cli: &Cli) -> GameConfig {
+fn make_config(cli: &Cli, seed: u64) -> GameConfig {
     GameConfig {
         world: WorldConfig {
             width: cli.width,
@@ -71,7 +71,7 @@ fn make_config(cli: &Cli) -> GameConfig {
             wrap_x: true,
             wrap_y: true,
             num_players: cli.players,
-            seed: cli.seed,
+            seed,
         },
         mod_paths: vec!["base".to_string()],
         units_per_player: vec!["warrior".to_string(), "settler".to_string()],
@@ -93,43 +93,24 @@ fn wait_for_enter() {
     let _ = stdin.lock().lines().next();
 }
 
+/// Plays one game to the end. The engine is returned for the caller to take the log from.
 fn run_game(
     config: &GameConfig,
     agents: &mut [Box<dyn Agent>],
     verbose: bool,
     quiet: bool,
     step: bool,
-) -> GameResult {
+) -> (GameResult, Engine) {
     let mut engine = Engine::new_game(config).unwrap();
     let num_players = config.world.num_players as usize;
     let mut combats = 0u32;
     let show = verbose || step;
 
     if show {
-        let view = engine.player_view(engine.current_player());
-        println!(
-            "{}",
-            render_ascii(&view, config.world.width, config.world.height)
-        );
-        if step {
-            wait_for_enter();
-        }
+        print_map(&engine, config, step);
     }
 
-    loop {
-        if let Some(winner) = engine.is_game_over() {
-            let unit_counts = (0..num_players)
-                .map(|p| count_units(&engine, PlayerId(p as u8)))
-                .collect();
-            return GameResult {
-                winner: Some(winner),
-                turns: engine.current_turn(),
-                combats,
-                unit_counts,
-                seed: config.world.seed,
-            };
-        }
-
+    while engine.is_game_over().is_none() {
         let current = engine.current_player();
         if !engine.is_player_alive(current) {
             engine.submit_command(current, Command::EndTurn);
@@ -154,25 +135,7 @@ fn run_game(
             }
 
             if show {
-                for event in &result.events {
-                    println!("{}", format_event(event));
-                }
-            }
-
-            // Check if a turn started event came (for display)
-            if show {
-                for event in &result.events {
-                    if matches!(event, Event::TurnStarted { .. }) {
-                        let view = engine.player_view(engine.current_player());
-                        println!(
-                            "{}",
-                            render_ascii(&view, config.world.width, config.world.height)
-                        );
-                        if step {
-                            wait_for_enter();
-                        }
-                    }
-                }
+                print_events(&engine, config, &result.events, step);
             }
 
             if is_end_turn {
@@ -184,184 +147,51 @@ fn run_game(
                 // Safety cap to prevent infinite loops
                 let result = engine.submit_command(current, Command::EndTurn);
                 if show {
-                    for event in &result.events {
-                        println!("{}", format_event(event));
-                    }
-                    for event in &result.events {
-                        if matches!(event, Event::TurnStarted { .. }) {
-                            let view = engine.player_view(engine.current_player());
-                            println!(
-                                "{}",
-                                render_ascii(&view, config.world.width, config.world.height)
-                            );
-                            if step {
-                                wait_for_enter();
-                            }
-                        }
-                    }
+                    print_events(&engine, config, &result.events, step);
                 }
                 break;
             }
         }
 
-        if !quiet && !show {
-            // Default mode: brief per-turn summary
-            if engine.current_player().0 == 0 || engine.is_game_over().is_some() {
-                // Print summary at the start of a new round
-            }
-        }
-
-        // Check for game over after turn processing
         if let Some(winner) = engine.is_game_over() {
-            let unit_counts = (0..num_players)
-                .map(|p| count_units(&engine, PlayerId(p as u8)))
-                .collect();
-
             if show || !quiet {
                 println!("*** GAME OVER — Player {} wins! ***", winner.0);
             }
-
-            return GameResult {
-                winner: Some(winner),
-                turns: engine.current_turn(),
-                combats,
-                unit_counts,
-                seed: config.world.seed,
-            };
         }
+    }
+
+    let result = GameResult {
+        winner: engine.is_game_over(),
+        turns: engine.current_turn(),
+        combats,
+        unit_counts: (0..num_players)
+            .map(|p| count_units(&engine, PlayerId(p as u8)))
+            .collect(),
+        seed: config.world.seed,
+    };
+    (result, engine)
+}
+
+/// Prints the map as the current player sees it, then waits if stepping.
+fn print_map(engine: &Engine, config: &GameConfig, step: bool) {
+    let view = engine.player_view(engine.current_player());
+    println!(
+        "{}",
+        render_ascii(&view, config.world.width, config.world.height)
+    );
+    if step {
+        wait_for_enter();
     }
 }
 
-fn run_game_with_log(
-    config: &GameConfig,
-    agents: &mut [Box<dyn Agent>],
-    verbose: bool,
-    quiet: bool,
-    step: bool,
-) -> (GameResult, GameLog) {
-    let mut engine = Engine::new_game(config).unwrap();
-    let num_players = config.world.num_players as usize;
-    let mut combats = 0u32;
-    let show = verbose || step;
-
-    if show {
-        let view = engine.player_view(engine.current_player());
-        println!(
-            "{}",
-            render_ascii(&view, config.world.width, config.world.height)
-        );
-        if step {
-            wait_for_enter();
-        }
+/// Prints the events of a command, followed by the map if a new turn started.
+fn print_events(engine: &Engine, config: &GameConfig, events: &[Event], step: bool) {
+    for event in events {
+        println!("{}", format_event(event));
     }
-
-    loop {
-        if let Some(winner) = engine.is_game_over() {
-            let unit_counts = (0..num_players)
-                .map(|p| count_units(&engine, PlayerId(p as u8)))
-                .collect();
-            let log = engine.to_game_log(config);
-            return (
-                GameResult {
-                    winner: Some(winner),
-                    turns: engine.current_turn(),
-                    combats,
-                    unit_counts,
-                    seed: config.world.seed,
-                },
-                log,
-            );
-        }
-
-        let current = engine.current_player();
-        if !engine.is_player_alive(current) {
-            engine.submit_command(current, Command::EndTurn);
-            continue;
-        }
-
-        let agent_idx = current.0 as usize;
-        let mut commands_this_turn = 0u32;
-
-        loop {
-            let view = engine.player_view(current);
-            let available = engine.available_commands(current);
-            let cmd = agents[agent_idx].decide(&view, &available);
-
-            let is_end_turn = matches!(cmd, Command::EndTurn);
-            let is_attack = matches!(cmd, Command::AttackUnit { .. });
-
-            let result = engine.submit_command(current, cmd);
-
-            if is_attack {
-                combats += 1;
-            }
-
-            if show {
-                for event in &result.events {
-                    println!("{}", format_event(event));
-                }
-                for event in &result.events {
-                    if matches!(event, Event::TurnStarted { .. }) {
-                        let view = engine.player_view(engine.current_player());
-                        println!(
-                            "{}",
-                            render_ascii(&view, config.world.width, config.world.height)
-                        );
-                        if step {
-                            wait_for_enter();
-                        }
-                    }
-                }
-            }
-
-            if is_end_turn {
-                break;
-            }
-
-            commands_this_turn += 1;
-            if commands_this_turn > 500 {
-                let result = engine.submit_command(current, Command::EndTurn);
-                if show {
-                    for event in &result.events {
-                        println!("{}", format_event(event));
-                    }
-                    for event in &result.events {
-                        if matches!(event, Event::TurnStarted { .. }) {
-                            let view = engine.player_view(engine.current_player());
-                            println!(
-                                "{}",
-                                render_ascii(&view, config.world.width, config.world.height)
-                            );
-                            if step {
-                                wait_for_enter();
-                            }
-                        }
-                    }
-                }
-                break;
-            }
-        }
-
-        if let Some(winner) = engine.is_game_over() {
-            let unit_counts = (0..num_players)
-                .map(|p| count_units(&engine, PlayerId(p as u8)))
-                .collect();
-
-            if show || !quiet {
-                println!("*** GAME OVER — Player {} wins! ***", winner.0);
-            }
-
-            let log = engine.to_game_log(config);
-            return (
-                GameResult {
-                    winner: Some(winner),
-                    turns: engine.current_turn(),
-                    combats,
-                    unit_counts,
-                    seed: config.world.seed,
-                },
-                log,
-            );
+    for event in events {
+        if matches!(event, Event::TurnStarted { .. }) {
+            print_map(engine, config, step);
         }
     }
 }
@@ -414,24 +244,11 @@ fn run_batch(cli: &Cli, count: u32) {
 
     for i in 0..count {
         let seed = cli.seed.wrapping_add(i as u64);
-        let batch_cli = Cli {
-            seed,
-            width: cli.width,
-            height: cli.height,
-            players: cli.players,
-            max_turns: cli.max_turns,
-            verbose: false,
-            quiet: true,
-            step: false,
-            batch: None,
-            save_log: None,
-            replay: None,
-        };
-        let config = make_config(&batch_cli);
+        let config = make_config(cli, seed);
 
         let game_result = panic::catch_unwind(panic::AssertUnwindSafe(|| {
-            let mut agents = make_agents(batch_cli.players, seed);
-            run_game(&config, &mut agents, false, true, false)
+            let mut agents = make_agents(cli.players, seed);
+            run_game(&config, &mut agents, false, true, false).0
         }));
 
         match game_result {
@@ -556,21 +373,15 @@ fn main() {
     }
 
     // Single game mode
-    let config = make_config(&cli);
+    let config = make_config(&cli, cli.seed);
     let mut agents = make_agents(cli.players, cli.seed);
+    let (result, engine) = run_game(&config, &mut agents, cli.verbose, cli.quiet, cli.step);
+    print_summary(&result);
 
-    if cli.save_log.is_some() {
-        let (result, log) =
-            run_game_with_log(&config, &mut agents, cli.verbose, cli.quiet, cli.step);
-        print_summary(&result);
-
-        if let Some(ref path) = cli.save_log {
-            let json = serde_json::to_string_pretty(&log).unwrap();
-            std::fs::write(path, json).unwrap();
-            println!("Game log saved to: {}", path);
-        }
-    } else {
-        let result = run_game(&config, &mut agents, cli.verbose, cli.quiet, cli.step);
-        print_summary(&result);
+    if let Some(path) = &cli.save_log {
+        let log = engine.to_game_log(&config);
+        let json = serde_json::to_string_pretty(&log).unwrap();
+        std::fs::write(path, json).unwrap();
+        println!("Game log saved to: {}", path);
     }
 }
