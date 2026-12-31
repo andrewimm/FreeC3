@@ -1125,6 +1125,36 @@ fn test_city_sight_range_follows_the_sight_hook() {
 }
 
 #[test]
+fn test_sight_rule_that_changes_during_a_turn_counts_at_once() {
+    let mut engine = Engine::new_game(&test_config()).unwrap();
+    let grassland = crate::tile::Terrain::Grassland;
+    engine.world.borrow_mut().tiles.terrain.fill(grassland);
+    let rule = r#"SIGHT = 1
+        register_hook("on_calculate_unit_sight", function(ctx)
+            ctx.range = SIGHT
+            return ctx
+        end, 900)"#;
+    engine.scripts.lua.load(rule).exec().unwrap();
+    let warrior = spawn_warrior(&engine, PlayerId(0), TileCoord { x: 2, y: 5 });
+    let seen = |engine: &Engine, x, y| {
+        let world = engine.world.borrow();
+        world.tiles.get_visibility(PlayerId(0), x, y)
+    };
+    assert_eq!(seen(&engine, 2, 8), crate::tile::Visibility::Unseen);
+
+    // The rule changes its mind in the middle of the turn, and the unit takes a step
+    engine.scripts.lua.load("SIGHT = 2").exec().unwrap();
+    let destination = TileCoord { x: 2, y: 6 };
+    let step = Command::MoveUnit {
+        unit_id: warrior,
+        destination,
+    };
+    assert!(engine.submit_command(PlayerId(0), step).is_ok());
+
+    assert_eq!(seen(&engine, 2, 8), crate::tile::Visibility::Visible);
+}
+
+#[test]
 fn test_hill_raised_under_a_unit_lets_it_see_farther_at_once() {
     let mut engine = Engine::new_game(&test_config()).unwrap();
     let grassland = crate::tile::Terrain::Grassland;
