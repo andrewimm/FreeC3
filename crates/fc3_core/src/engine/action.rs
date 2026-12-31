@@ -161,7 +161,7 @@ impl Engine {
                     ("y", city_pos.y as i64),
                 ],
             );
-            self.reassign_city_tiles(*city_id);
+            self.update_city(*city_id);
             // Auto-set cheapest production (after hooks, which may add Palace)
             self.auto_set_cheapest_production(*city_id);
         }

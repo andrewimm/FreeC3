@@ -40,6 +40,7 @@ pub fn register(lua: &Lua) -> LuaResult<()> {
                 "x" => Value::Integer(world.cities.position[idx].x as i64),
                 "y" => Value::Integer(world.cities.position[idx].y as i64),
                 "population" => Value::Integer(world.cities.population[idx] as i64),
+                "idle_citizens" => Value::Integer(world.cities.idle_citizens[idx] as i64),
                 "food_stockpile" => Value::Integer(world.cities.food_stockpile[idx] as i64),
                 "food_per_turn" => Value::Integer(world.cities.food_per_turn[idx] as i64),
                 "shield_stockpile" => Value::Integer(world.cities.shield_stockpile[idx] as i64),

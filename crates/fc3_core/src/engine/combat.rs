@@ -315,8 +315,8 @@ impl Engine {
                             new_population,
                         });
 
-                        // Reassign tiles for the captured city
-                        self.reassign_city_tiles(city_id);
+                        // The new owner's citizens are put to work anew
+                        self.arrange_citizens(city_id);
                     }
                 }
             }

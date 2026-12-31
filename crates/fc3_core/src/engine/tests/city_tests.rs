@@ -414,7 +414,7 @@ fn test_city_pop3_works_center_plus_three() {
         world.cities.population[idx] = 3;
         cid
     };
-    engine.reassign_city_tiles(city_id);
+    engine.update_city(city_id);
 
     let world = engine.world.borrow();
     let idx = world.cities.get(city_id).unwrap();
@@ -1702,7 +1702,7 @@ fn test_growth_threshold_in_view_comes_from_the_rules() {
         )
         .exec()
         .unwrap();
-    engine.reassign_city_tiles(city_id);
+    engine.update_city(city_id);
     assert_eq!(threshold(&engine), Some(24));
 }
 
@@ -1741,7 +1741,7 @@ fn test_city_center_yield_is_what_the_rules_make_of_it() {
         )
         .exec()
         .unwrap();
-    engine.reassign_city_tiles(city_id);
+    engine.update_city(city_id);
     assert_eq!(center_yield(&engine), (2, 1, 0));
     assert_eq!(commerce(&engine), Some(0));
 }
@@ -2705,4 +2705,168 @@ fn test_buildable_options_filters_by_can_produce() {
         !options.iter().any(|o| o.name == "spearman"),
         "spearman should be filtered out without Bronze Working"
     );
+}
+
+// ── Putting citizens to work ───────────────────────────────────
+
+/// A city of player 0 at (5, 5) on a map of nothing but grassland.
+fn grassland_city() -> (Engine, crate::id::CityId) {
+    let mut engine = wrapping_grassland_engine();
+    let city_id = found_city(&mut engine, PlayerId(0), TileCoord { x: 5, y: 5 }, "");
+    (engine, city_id)
+}
+
+/// The tiles the citizens of a city work, without its center.
+fn citizen_tiles(engine: &Engine, city_id: crate::id::CityId) -> Vec<(u32, u32)> {
+    let world = engine.world.borrow();
+    let tiles = &world.cities.worked_tiles[world.cities.get(city_id).unwrap()];
+    assert_eq!(tiles[0], TileCoord { x: 5, y: 5 });
+    tiles[1..].iter().map(|tile| (tile.x, tile.y)).collect()
+}
+
+fn idle_citizens(engine: &Engine, city_id: crate::id::CityId) -> i32 {
+    let world = engine.world.borrow();
+    world.cities.idle_citizens[world.cities.get(city_id).unwrap()]
+}
+
+fn set_population(engine: &Engine, city_id: crate::id::CityId, population: i32) {
+    let cid = crate::scripting::api_city::city_id_to_lua(city_id);
+    let code = format!(r#"City.set({cid}, "population", {population})"#);
+    engine.scripts.lua.load(code).exec().unwrap();
+    engine.settle_changes();
+}
+
+fn lua(engine: &Engine, code: &str) {
+    engine.scripts.lua.load(code).exec().unwrap();
+}
+
+#[test]
+fn test_citizens_work_where_the_rules_put_them() {
+    let (engine, city_id) = grassland_city();
+    // The base rule: the first of the best tiles
+    assert_eq!(citizen_tiles(&engine, city_id), [(4, 3)]);
+
+    // A later rule has its own idea
+    lua(
+        &engine,
+        r#"register_hook("on_assign_citizens", function(ctx)
+            for _, tile in ipairs(ctx.tiles) do
+                tile.worked = tile.x == 6 and tile.y == 6
+            end
+            return ctx
+        end, 900)"#,
+    );
+    engine.arrange_citizens(city_id);
+
+    assert_eq!(citizen_tiles(&engine, city_id), [(6, 6)]);
+    assert_eq!(idle_citizens(&engine, city_id), 0);
+}
+
+#[test]
+fn test_citizen_stays_on_its_tile_until_the_city_is_arranged_anew() {
+    let (engine, city_id) = grassland_city();
+    // Another tile becomes the better one
+    lua(&engine, "Tile.set(6, 6, 'improvement', 2)");
+    engine.settle_changes();
+    assert_eq!(citizen_tiles(&engine, city_id), [(4, 3)]);
+
+    // The next citizen takes it
+    set_population(&engine, city_id, 2);
+    assert_eq!(citizen_tiles(&engine, city_id), [(4, 3), (6, 6)]);
+    let view = engine.player_view(PlayerId(0));
+    assert_eq!(view.own_cities[0].food_per_turn, Some(2 + 2 + 3));
+
+    // And when the city shrinks, the citizen on the worse tile leaves
+    set_population(&engine, city_id, 1);
+    assert_eq!(citizen_tiles(&engine, city_id), [(6, 6)]);
+
+    // Arranged anew, three citizens take the best three
+    set_population(&engine, city_id, 3);
+    lua(&engine, "Tile.set(5, 7, 'improvement', 2)");
+    engine.settle_changes();
+    assert_eq!(citizen_tiles(&engine, city_id), [(4, 3), (5, 3), (6, 6)]);
+    engine.arrange_citizens(city_id);
+    assert_eq!(citizen_tiles(&engine, city_id), [(4, 3), (6, 6), (5, 7)]);
+}
+
+#[test]
+fn test_rule_can_only_put_citizens_on_tiles_it_was_offered() {
+    let (engine, city_id) = grassland_city();
+    // The rule wants every tile worked, and two that are none of the city's
+    lua(
+        &engine,
+        r#"register_hook("on_assign_citizens", function(ctx)
+            table.insert(ctx.tiles, 1, {x = 0, y = 0, worked = true})
+            table.insert(ctx.tiles, 2, {x = 5, y = 5, worked = true})
+            for _, tile in ipairs(ctx.tiles) do tile.worked = true end
+            return ctx
+        end, 900)"#,
+    );
+    set_population(&engine, city_id, 2);
+    engine.arrange_citizens(city_id);
+
+    // Two citizens, two tiles: the first two of those that were offered
+    assert_eq!(citizen_tiles(&engine, city_id), [(4, 3), (5, 3)]);
+}
+
+#[test]
+fn test_citizens_that_the_rules_give_no_tile_are_idle() {
+    let (engine, city_id) = grassland_city();
+    lua(
+        &engine,
+        r#"ASKED = 0
+        register_hook("on_assign_citizens", function(ctx)
+            ASKED = ASKED + 1
+            for _, tile in ipairs(ctx.tiles) do tile.worked = false end
+            return ctx
+        end, 900)"#,
+    );
+    engine.arrange_citizens(city_id);
+
+    assert_eq!(citizen_tiles(&engine, city_id), []);
+    assert_eq!(idle_citizens(&engine, city_id), 1);
+    // The center alone feeds the city
+    let view = engine.player_view(PlayerId(0));
+    assert_eq!(view.own_cities[0].food_per_turn, Some(2));
+
+    // An idle citizen is left alone: only a new one is a reason to ask again
+    engine.update_city(city_id);
+    engine.update_city(city_id);
+    let asked: i32 = engine.scripts.lua.load("return ASKED").eval().unwrap();
+    assert_eq!(asked, 1);
+    set_population(&engine, city_id, 2);
+    let asked: i32 = engine.scripts.lua.load("return ASKED").eval().unwrap();
+    assert_eq!(asked, 2);
+    assert_eq!(idle_citizens(&engine, city_id), 2);
+
+    // Idle citizens are the first to go when the city shrinks
+    set_population(&engine, city_id, 1);
+    assert_eq!(idle_citizens(&engine, city_id), 1);
+}
+
+#[test]
+fn test_city_gives_up_a_tile_that_another_city_works() {
+    let (engine, city_id) = grassland_city();
+    assert_eq!(citizen_tiles(&engine, city_id), [(4, 3)]);
+    // The tile goes to someone else, however that came about
+    {
+        let mut world = engine.world.borrow_mut();
+        let idx = world.tiles.idx(4, 3);
+        world.tiles.worked_by[idx] = None;
+    }
+    engine.update_city(city_id);
+
+    // The citizen has no place any more, and takes the best that is left
+    assert_eq!(citizen_tiles(&engine, city_id), [(4, 3)]);
+    {
+        let mut world = engine.world.borrow_mut();
+        let other = crate::id::GenId {
+            index: 77,
+            generation: 0,
+        };
+        let idx = world.tiles.idx(4, 3);
+        world.tiles.worked_by[idx] = Some(other);
+    }
+    engine.update_city(city_id);
+    assert_eq!(citizen_tiles(&engine, city_id), [(5, 3)]);
 }

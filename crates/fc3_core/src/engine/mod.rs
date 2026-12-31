@@ -591,7 +591,7 @@ impl Engine {
         // rules may give something else than when the cities last changed
         self.settle_changes();
         for city_id in self.cities_of(player) {
-            self.reassign_city_tiles(city_id);
+            self.update_city(city_id);
         }
 
         events.extend(self.process_city_food(player));

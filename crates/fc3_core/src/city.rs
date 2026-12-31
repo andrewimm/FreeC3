@@ -50,8 +50,10 @@ pub struct CityStore {
     pub producing: Vec<Option<ProductionItem>>,
     pub production_cost: Vec<i32>,
 
-    // Worked tiles per city
+    // Worked tiles per city: its center, then the tile of each citizen that has one
     pub worked_tiles: Vec<Vec<TileCoord>>,
+    /// Citizens that work no tile
+    pub idle_citizens: Vec<i32>,
 
     // Buildings constructed in each city
     pub buildings: Vec<Vec<String>>,
@@ -81,6 +83,7 @@ impl CityStore {
             producing: Vec::new(),
             production_cost: Vec::new(),
             worked_tiles: Vec::new(),
+            idle_citizens: Vec::new(),
             buildings: Vec::new(),
             dynamic: DynamicColumns::new(),
         }
@@ -109,6 +112,7 @@ impl CityStore {
             self.producing[i] = None;
             self.production_cost[i] = 0;
             self.worked_tiles[i] = Vec::new();
+            self.idle_citizens[i] = 0;
             self.buildings[i] = Vec::new();
             i
         } else {
@@ -128,6 +132,7 @@ impl CityStore {
             self.producing.push(None);
             self.production_cost.push(0);
             self.worked_tiles.push(Vec::new());
+            self.idle_citizens.push(0);
             self.buildings.push(Vec::new());
             self.dynamic.grow(i + 1);
             i

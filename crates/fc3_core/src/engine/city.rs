@@ -10,6 +10,18 @@ use crate::types::{PlayerId, TileCoord, UnitTypeId};
 
 use super::{blocked_reason, Engine};
 
+/// A tile and the food, shields and commerce it yields.
+type TileYield = (TileCoord, i32, i32, i32);
+
+/// Which citizens of a city the rules are asked to put to work.
+#[derive(Clone, Copy, PartialEq)]
+enum Arrange {
+    /// Those that have no place: the others stay where they are
+    Unplaced,
+    /// All of them
+    Everyone,
+}
+
 impl Engine {
     /// Automatically sets the cheapest available production for a city.
     /// Prefers the cheapest non-Wealth option; falls back to Wealth if nothing else.
@@ -92,95 +104,164 @@ impl Engine {
         }
     }
 
-    /// Reassigns tiles for a city based on its population.
-    /// City of population N works the city center + N best tiles.
-    pub fn reassign_city_tiles(&self, city_id: CityId) {
-        let (city_pos, city_pop) = {
+    /// The tiles a city could put a citizen on, with what each yields: those of its
+    /// radius, but for its center and the tiles another city works.
+    fn workable_tiles(&self, city_id: CityId, center: TileCoord) -> Vec<TileYield> {
+        let free: Vec<TileCoord> = {
             let world = self.world.borrow();
-            let idx = match world.cities.get(city_id) {
-                Some(i) => i,
-                None => return,
+            let radius = Self::city_radius_static(&world.tiles, center);
+            let free = |tile: &TileCoord| {
+                let by = world.tiles.worked_by[world.tiles.idx(tile.x, tile.y)];
+                *tile != center && by.is_none_or(|city| city == city_id)
             };
-            (world.cities.position[idx], world.cities.population[idx])
+            radius.into_iter().filter(free).collect()
         };
-
-        // Get the city radius tiles
-        let radius_tiles = {
-            let world = self.world.borrow();
-            Self::city_radius_static(&world.tiles, city_pos)
+        let tile_yield = |tile: TileCoord| {
+            let (food, shields, commerce) = self.calculate_tile_yield(tile.x, tile.y);
+            (tile, food, shields, commerce)
         };
+        free.into_iter().map(tile_yield).collect()
+    }
 
-        // Calculate yield for each tile, excluding tiles worked by other cities
-        let mut tile_yields: Vec<(TileCoord, i32, i32, i32)> = Vec::new();
-        for tile_pos in &radius_tiles {
-            if *tile_pos == city_pos {
-                continue; // City center handled separately
+    /// Asks the rules which of the tiles a city could work it does work, through the
+    /// `on_assign_citizens` hook. `working` citizens are to have a tile, and those of
+    /// `keep` have one now. The engine has no opinion of its own: with no rule, or
+    /// one that fails, the citizens that have a tile keep it and no others get one.
+    fn ask_who_works(
+        &self,
+        city_id: CityId,
+        population: usize,
+        working: usize,
+        candidates: &[TileYield],
+        keep: &[TileCoord],
+    ) -> Vec<TileCoord> {
+        let ask = || -> mlua::Result<Vec<TileCoord>> {
+            let lua = &self.scripts.lua;
+            let ctx = lua.create_table()?;
+            ctx.set("city_id", city_id_to_lua(city_id))?;
+            ctx.set("population", population)?;
+            ctx.set("citizens", working)?;
+            let tiles = lua.create_table()?;
+            for &(tile, food, shields, commerce) in candidates {
+                let entry = lua.create_table()?;
+                entry.set("x", tile.x)?;
+                entry.set("y", tile.y)?;
+                entry.set("food", food)?;
+                entry.set("shields", shields)?;
+                entry.set("commerce", commerce)?;
+                entry.set("worked", keep.contains(&tile))?;
+                tiles.push(entry)?;
             }
-            let is_available = {
-                let world = self.world.borrow();
-                let tile_idx = world.tiles.idx(tile_pos.x, tile_pos.y);
-                match world.tiles.worked_by[tile_idx] {
-                    None => true,
-                    Some(other_city) => other_city == city_id,
+            ctx.set("tiles", tiles)?;
+
+            let ctx = self.scripts.fire_hook("on_assign_citizens", ctx)?;
+            let mut chosen = Vec::new();
+            for entry in ctx.get::<Table>("tiles")?.sequence_values::<Table>() {
+                let entry = entry?;
+                if !entry.get::<Option<bool>>("worked")?.unwrap_or(false) {
+                    continue;
                 }
-            };
-            if !is_available {
-                continue;
+                let tile = TileCoord {
+                    x: entry.get("x")?,
+                    y: entry.get("y")?,
+                };
+                // Only a tile that was offered, and each of them once
+                let offered = candidates.iter().any(|candidate| candidate.0 == tile);
+                if offered && !chosen.contains(&tile) {
+                    chosen.push(tile);
+                }
             }
-            let (food, shields, commerce) = self.calculate_tile_yield(tile_pos.x, tile_pos.y);
-            tile_yields.push((*tile_pos, food, shields, commerce));
+            Ok(chosen)
+        };
+        let mut chosen = ask().unwrap_or_else(|_| keep.to_vec());
+        chosen.truncate(working);
+        chosen
+    }
+
+    /// Puts every citizen of a city to work anew, as if none had a place.
+    pub fn arrange_citizens(&self, city_id: CityId) {
+        self.update_city_with(city_id, Arrange::Everyone);
+    }
+
+    /// Brings a city up to date with its population and its land. Citizens stay on
+    /// the tiles they work, unless the city lost the tile or shrank; citizens with no
+    /// place, such as a newborn one, are put to work. The `on_assign_citizens` hook
+    /// says where and who leaves; whoever it finds no tile for is idle. Then the
+    /// city's yields and what it needs to grow are worked out again.
+    pub fn update_city(&self, city_id: CityId) {
+        self.update_city_with(city_id, Arrange::Unplaced);
+    }
+
+    fn update_city_with(&self, city_id: CityId, arrange: Arrange) {
+        let state = {
+            let world = self.world.borrow();
+            world.cities.get(city_id).map(|idx| {
+                let center = world.cities.position[idx];
+                let radius = Self::city_radius_static(&world.tiles, center);
+                // The tiles that are still the city's to work
+                let held = |tile: &TileCoord| {
+                    let by = world.tiles.worked_by[world.tiles.idx(tile.x, tile.y)];
+                    *tile != center && radius.contains(tile) && by == Some(city_id)
+                };
+                let worked = world.cities.worked_tiles[idx].iter().copied();
+                let worked: Vec<TileCoord> = worked.filter(held).collect();
+                let population = world.cities.population[idx].max(0) as usize;
+                let idle = world.cities.idle_citizens[idx].max(0) as usize;
+                (center, population, worked, idle)
+            })
+        };
+        let Some((city_pos, population, mut worked, mut idle)) = state else {
+            return;
+        };
+        if arrange == Arrange::Everyone {
+            idle = 0;
         }
 
-        // Sort by food (desc), then shields (desc), then commerce (desc)
-        tile_yields.sort_by(|a, b| b.1.cmp(&a.1).then(b.2.cmp(&a.2)).then(b.3.cmp(&a.3)));
+        // When there are more citizens with a place than citizens, the idle ones are
+        // the first to go
+        let surplus = (worked.len() + idle).saturating_sub(population);
+        idle -= idle.min(surplus);
+        let working = population - idle;
+        if worked.len() != working || arrange == Arrange::Everyone {
+            let candidates = self.workable_tiles(city_id, city_pos);
+            let keep: &[TileCoord] = match arrange {
+                Arrange::Unplaced => &worked,
+                Arrange::Everyone => &[],
+            };
+            worked = self.ask_who_works(city_id, population, working, &candidates, keep);
+        }
 
-        // Pick the top N tiles (population count)
-        let num_tiles = city_pop.max(0) as usize;
-        let selected: Vec<TileCoord> = tile_yields.iter().take(num_tiles).map(|t| t.0).collect();
-
-        // Clear old worked_by for this city, set new ones
         {
             let mut world = self.world.borrow_mut();
-            // The yield hooks ran in between and may have removed the city
+            // The hooks ran in between and may have removed the city
             let Some(city_idx) = world.cities.get(city_id) else {
                 return;
             };
-            // Clear all tiles previously worked by this city
             for worked_by in &mut world.tiles.worked_by {
                 if *worked_by == Some(city_id) {
                     *worked_by = None;
                 }
             }
-
-            // Mark center as worked by this city
-            let center_idx = world.tiles.idx(city_pos.x, city_pos.y);
-            world.tiles.worked_by[center_idx] = Some(city_id);
-
-            // Mark selected tiles as worked
-            for tile_pos in &selected {
-                let tile_idx = world.tiles.idx(tile_pos.x, tile_pos.y);
+            // The center is worked without a citizen
+            let mut all_worked = vec![city_pos];
+            all_worked.extend_from_slice(&worked);
+            for tile in &all_worked {
+                let tile_idx = world.tiles.idx(tile.x, tile.y);
                 world.tiles.worked_by[tile_idx] = Some(city_id);
             }
-
-            // Store worked tiles in city
-            let mut all_worked = vec![city_pos];
-            all_worked.extend_from_slice(&selected);
             world.cities.worked_tiles[city_idx] = all_worked;
+            world.cities.idle_citizens[city_idx] = (population - worked.len()) as i32;
         }
 
-        // Calculate total yields from worked tiles
-        let (center_food, center_shields, center_commerce) =
+        let (mut total_food, mut total_shields, mut total_commerce) =
             self.calculate_tile_yield(city_pos.x, city_pos.y);
-
-        let mut total_food = center_food;
-        let mut total_shields = center_shields;
-        let mut total_commerce = center_commerce;
-
-        for &(_, food, shields, commerce) in tile_yields.iter().take(num_tiles) {
+        for tile in &worked {
+            let (food, shields, commerce) = self.calculate_tile_yield(tile.x, tile.y);
             total_food += food;
             total_shields += shields;
             total_commerce += commerce;
         }
+        let city_pop = population as i32;
 
         // Fire on_calculate_city_yields hook for mod bonuses
         let fire = || -> mlua::Result<Table> {
@@ -253,7 +334,7 @@ impl Engine {
         cities.dedup();
         let changed = !tiles.is_empty() || !cities.is_empty();
         for city_id in cities {
-            self.reassign_city_tiles(city_id);
+            self.update_city(city_id);
         }
         // How far units and cities see may hang on the same things
         if changed {
@@ -590,7 +671,7 @@ impl Engine {
                         city_id,
                         new_population: new_pop,
                     });
-                    self.reassign_city_tiles(city_id);
+                    self.update_city(city_id);
                 }
 
                 if starved {
@@ -598,7 +679,7 @@ impl Engine {
                         city_id,
                         new_population: new_pop,
                     });
-                    self.reassign_city_tiles(city_id);
+                    self.update_city(city_id);
                 }
             }
         }
