@@ -23,6 +23,73 @@ pub struct UnitDrawBatch {
     pub count: u32,
 }
 
+/// Per-instance vertex data for one draw call, rewritten every frame.
+#[derive(Default)]
+struct InstanceBuffer {
+    buffer: Option<wgpu::Buffer>,
+    count: u32,
+}
+
+impl InstanceBuffer {
+    fn upload<T: bytemuck::NoUninit>(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        label: &str,
+        instances: &[T],
+    ) {
+        self.count = instances.len() as u32;
+        write_instances(device, queue, label, &mut self.buffer, instances);
+    }
+
+    /// Draw one quad per instance with `pipeline`, or nothing when there are none.
+    fn draw(
+        &self,
+        pass: &mut wgpu::RenderPass,
+        pipeline: &wgpu::RenderPipeline,
+        bind_groups: &[&wgpu::BindGroup],
+    ) {
+        let Some(buffer) = self.buffer.as_ref().filter(|_| self.count > 0) else {
+            return;
+        };
+        pass.set_pipeline(pipeline);
+        for (index, bind_group) in bind_groups.iter().enumerate() {
+            pass.set_bind_group(index as u32, *bind_group, &[]);
+        }
+        pass.set_vertex_buffer(0, buffer.slice(..));
+        pass.draw(0..6, 0..self.count);
+    }
+}
+
+/// Copy instances into a vertex buffer, creating a new one only when there is none yet
+/// or the data has outgrown it.
+fn write_instances<T: bytemuck::NoUninit>(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    label: &str,
+    buffer: &mut Option<wgpu::Buffer>,
+    instances: &[T],
+) {
+    if instances.is_empty() {
+        return;
+    }
+    let contents: &[u8] = bytemuck::cast_slice(instances);
+    match buffer {
+        Some(buffer) if buffer.size() >= contents.len() as u64 => {
+            queue.write_buffer(buffer, 0, contents);
+        }
+        _ => {
+            *buffer = Some(
+                device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                    label: Some(label),
+                    contents,
+                    usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+                }),
+            );
+        }
+    }
+}
+
 pub struct Renderer {
     pub surface: wgpu::Surface<'static>,
     pub device: wgpu::Device,
@@ -84,49 +151,34 @@ pub struct Renderer {
     // 0 = box_left, 1 = box_right
     pub ui_chrome_batches: Vec<(u32, u32, u32)>,
 
-    // Instance buffers (rebuilt each frame)
-    pub junction_buffer: Option<wgpu::Buffer>,
-    pub junction_count: u32,
-    pub feature_buffer: Option<wgpu::Buffer>,
-    pub feature_count: u32,
-    pub tile_buffer: Option<wgpu::Buffer>,
-    pub tile_count: u32,
-    pub border_buffer: Option<wgpu::Buffer>,
-    pub border_count: u32,
-    pub unit_buffer: Option<wgpu::Buffer>,
-    pub unit_count: u32,
+    // Instance data, one buffer per draw call
+    junctions: InstanceBuffer,
+    features: InstanceBuffer,
+    tiles: InstanceBuffer,
+    borders: InstanceBuffer,
+    units: InstanceBuffer,
     pub unit_batches: Vec<UnitDrawBatch>,
-    pub city_buffer: Option<wgpu::Buffer>,
-    pub city_count: u32,
-    pub minimap_tile_buffer: Option<wgpu::Buffer>,
-    pub minimap_tile_count: u32,
-    pub minimap_overlay_buffer: Option<wgpu::Buffer>,
-    pub minimap_overlay_count: u32,
-    pub path_line_buffer: Option<wgpu::Buffer>,
-    pub path_line_count: u32,
-    pub selection_circle_buffer: Option<wgpu::Buffer>,
-    pub selection_circle_count: u32,
-    pub ui_rect_buffer: Option<wgpu::Buffer>,
-    pub ui_rect_count: u32,
-    pub ui_textured_rect_buffer: Option<wgpu::Buffer>,
-    pub ui_textured_rect_count: u32,
+    cities: InstanceBuffer,
+    minimap_tiles: InstanceBuffer,
+    minimap_overlay: InstanceBuffer,
+    path_lines: InstanceBuffer,
+    selection_circles: InstanceBuffer,
+    ui_rects: InstanceBuffer,
+    ui_textured_rects: InstanceBuffer,
 
     // Dialog atlas (9-slice panel background)
     pub dialog_atlas: Option<UIAtlas>,
     pub nine_slice_registry: NineSliceRegistry,
-    pub dialog_nine_slice_buffer: Option<wgpu::Buffer>,
-    pub dialog_nine_slice_count: u32,
+    dialog_nine_slices: InstanceBuffer,
     pub dialog_nine_slice_id: Option<NineSliceId>,
 
     // Advisor portrait atlas
     pub advisor_atlas: Option<UIAtlas>,
-    pub advisor_buffer: Option<wgpu::Buffer>,
-    pub advisor_count: u32,
+    advisor_rects: InstanceBuffer,
 
     // Menu button atlas (single PCX with all states baked in)
     pub menu_button_atlas: Option<UIAtlas>,
-    pub menu_button_buffer: Option<wgpu::Buffer>,
-    pub menu_button_count: u32,
+    menu_buttons: InstanceBuffer,
 }
 
 impl Renderer {
@@ -457,42 +509,27 @@ impl Renderer {
             ui_chrome_buffer: None,
             ui_chrome_count: 0,
             ui_chrome_batches: Vec::new(),
-            junction_buffer: None,
-            junction_count: 0,
-            feature_buffer: None,
-            feature_count: 0,
-            tile_buffer: None,
-            tile_count: 0,
-            border_buffer: None,
-            border_count: 0,
-            unit_buffer: None,
-            unit_count: 0,
+            junctions: InstanceBuffer::default(),
+            features: InstanceBuffer::default(),
+            tiles: InstanceBuffer::default(),
+            borders: InstanceBuffer::default(),
+            units: InstanceBuffer::default(),
             unit_batches: Vec::new(),
-            city_buffer: None,
-            city_count: 0,
-            minimap_tile_buffer: None,
-            minimap_tile_count: 0,
-            minimap_overlay_buffer: None,
-            minimap_overlay_count: 0,
-            path_line_buffer: None,
-            path_line_count: 0,
-            selection_circle_buffer: None,
-            selection_circle_count: 0,
-            ui_rect_buffer: None,
-            ui_rect_count: 0,
-            ui_textured_rect_buffer: None,
-            ui_textured_rect_count: 0,
+            cities: InstanceBuffer::default(),
+            minimap_tiles: InstanceBuffer::default(),
+            minimap_overlay: InstanceBuffer::default(),
+            path_lines: InstanceBuffer::default(),
+            selection_circles: InstanceBuffer::default(),
+            ui_rects: InstanceBuffer::default(),
+            ui_textured_rects: InstanceBuffer::default(),
             dialog_atlas,
             nine_slice_registry,
-            dialog_nine_slice_buffer: None,
-            dialog_nine_slice_count: 0,
+            dialog_nine_slices: InstanceBuffer::default(),
             dialog_nine_slice_id,
             advisor_atlas,
-            advisor_buffer: None,
-            advisor_count: 0,
+            advisor_rects: InstanceBuffer::default(),
             menu_button_atlas,
-            menu_button_buffer: None,
-            menu_button_count: 0,
+            menu_buttons: InstanceBuffer::default(),
         }
     }
 
@@ -766,81 +803,31 @@ impl Renderer {
     }
 
     pub fn upload_junctions(&mut self, instances: &[JunctionInstance]) {
-        self.junction_count = instances.len() as u32;
-        if instances.is_empty() {
-            self.junction_buffer = None;
-            return;
-        }
-        self.junction_buffer = Some(self.device.create_buffer_init(
-            &wgpu::util::BufferInitDescriptor {
-                label: Some("junction_instances"),
-                contents: bytemuck::cast_slice(instances),
-                usage: wgpu::BufferUsages::VERTEX,
-            },
-        ));
+        self.junctions
+            .upload(&self.device, &self.queue, "junction_instances", instances);
     }
 
     /// Terrain feature sprites, already sorted back to front.
     pub fn upload_features(&mut self, instances: &[SpriteInstance]) {
-        self.feature_count = instances.len() as u32;
-        if instances.is_empty() {
-            self.feature_buffer = None;
-            return;
-        }
-        self.feature_buffer = Some(self.device.create_buffer_init(
-            &wgpu::util::BufferInitDescriptor {
-                label: Some("feature_instances"),
-                contents: bytemuck::cast_slice(instances),
-                usage: wgpu::BufferUsages::VERTEX,
-            },
-        ));
+        self.features
+            .upload(&self.device, &self.queue, "feature_instances", instances);
     }
 
     /// Territory border sprites.
     pub fn upload_borders(&mut self, instances: &[SpriteInstance]) {
-        self.border_count = instances.len() as u32;
-        if instances.is_empty() {
-            self.border_buffer = None;
-            return;
-        }
-        self.border_buffer = Some(self.device.create_buffer_init(
-            &wgpu::util::BufferInitDescriptor {
-                label: Some("border_instances"),
-                contents: bytemuck::cast_slice(instances),
-                usage: wgpu::BufferUsages::VERTEX,
-            },
-        ));
+        self.borders
+            .upload(&self.device, &self.queue, "border_instances", instances);
     }
 
     pub fn upload_tiles(&mut self, instances: &[TileInstance]) {
-        self.tile_count = instances.len() as u32;
-        if instances.is_empty() {
-            self.tile_buffer = None;
-            return;
-        }
-        self.tile_buffer = Some(self.device.create_buffer_init(
-            &wgpu::util::BufferInitDescriptor {
-                label: Some("tile_instances"),
-                contents: bytemuck::cast_slice(instances),
-                usage: wgpu::BufferUsages::VERTEX,
-            },
-        ));
+        self.tiles
+            .upload(&self.device, &self.queue, "tile_instances", instances);
     }
 
     pub fn upload_units(&mut self, instances: &[UnitInstance], batches: Vec<UnitDrawBatch>) {
-        self.unit_count = instances.len() as u32;
         self.unit_batches = batches;
-        if instances.is_empty() {
-            self.unit_buffer = None;
-            return;
-        }
-        self.unit_buffer = Some(self.device.create_buffer_init(
-            &wgpu::util::BufferInitDescriptor {
-                label: Some("unit_instances"),
-                contents: bytemuck::cast_slice(instances),
-                usage: wgpu::BufferUsages::VERTEX,
-            },
-        ));
+        self.units
+            .upload(&self.device, &self.queue, "unit_instances", instances);
     }
 
     pub fn update_minimap_camera(&self, uniform: &CameraUniform) {
@@ -897,18 +884,8 @@ impl Renderer {
     }
 
     pub fn upload_ui_rects(&mut self, instances: &[UIRectInstance]) {
-        self.ui_rect_count = instances.len() as u32;
-        if instances.is_empty() {
-            self.ui_rect_buffer = None;
-            return;
-        }
-        self.ui_rect_buffer = Some(self.device.create_buffer_init(
-            &wgpu::util::BufferInitDescriptor {
-                label: Some("ui_rect_instances"),
-                contents: bytemuck::cast_slice(instances),
-                usage: wgpu::BufferUsages::VERTEX,
-            },
-        ));
+        self.ui_rects
+            .upload(&self.device, &self.queue, "ui_rect_instances", instances);
     }
 
     /// Upload UI chrome instances (box left, box right) for the current frame.
@@ -917,10 +894,9 @@ impl Renderer {
         let mut instances: Vec<UITexturedRectInstance> = Vec::new();
         let mut batches: Vec<(u32, u32, u32)> = Vec::new(); // (atlas_idx, start, count)
 
-        let scale = 1.0;
         if self.box_left_atlas.is_some() {
-            let w = self.box_left_size[0] * scale;
-            let h = self.box_left_size[1] * scale;
+            let w = self.box_left_size[0];
+            let h = self.box_left_size[1];
             let start = instances.len() as u32;
             instances.push(UITexturedRectInstance {
                 rect: [0.0, vh - h, w, h],
@@ -930,8 +906,8 @@ impl Renderer {
             batches.push((0, start, 1));
         }
         if self.box_right_atlas.is_some() {
-            let w = self.box_right_size[0] * scale;
-            let h = self.box_right_size[1] * scale;
+            let w = self.box_right_size[0];
+            let h = self.box_right_size[1];
             let start = instances.len() as u32;
             instances.push(UITexturedRectInstance {
                 rect: [vw - w, vh - h, w, h],
@@ -943,77 +919,45 @@ impl Renderer {
 
         self.ui_chrome_count = instances.len() as u32;
         self.ui_chrome_batches = batches;
-        if instances.is_empty() {
-            self.ui_chrome_buffer = None;
-            return;
-        }
-        self.ui_chrome_buffer = Some(self.device.create_buffer_init(
-            &wgpu::util::BufferInitDescriptor {
-                label: Some("ui_chrome_instances"),
-                contents: bytemuck::cast_slice(&instances),
-                usage: wgpu::BufferUsages::VERTEX,
-            },
-        ));
+        write_instances(
+            &self.device,
+            &self.queue,
+            "ui_chrome_instances",
+            &mut self.ui_chrome_buffer,
+            &instances,
+        );
     }
 
     pub fn upload_ui_textured_rects(&mut self, instances: &[UITexturedRectInstance]) {
-        self.ui_textured_rect_count = instances.len() as u32;
-        if instances.is_empty() {
-            self.ui_textured_rect_buffer = None;
-            return;
-        }
-        self.ui_textured_rect_buffer = Some(self.device.create_buffer_init(
-            &wgpu::util::BufferInitDescriptor {
-                label: Some("ui_textured_rect_instances"),
-                contents: bytemuck::cast_slice(instances),
-                usage: wgpu::BufferUsages::VERTEX,
-            },
-        ));
+        self.ui_textured_rects.upload(
+            &self.device,
+            &self.queue,
+            "ui_textured_rect_instances",
+            instances,
+        );
     }
 
     pub fn upload_menu_buttons(&mut self, instances: &[UITexturedRectInstance]) {
-        self.menu_button_count = instances.len() as u32;
-        if instances.is_empty() {
-            self.menu_button_buffer = None;
-            return;
-        }
-        self.menu_button_buffer = Some(self.device.create_buffer_init(
-            &wgpu::util::BufferInitDescriptor {
-                label: Some("menu_button_instances"),
-                contents: bytemuck::cast_slice(instances),
-                usage: wgpu::BufferUsages::VERTEX,
-            },
-        ));
+        self.menu_buttons.upload(
+            &self.device,
+            &self.queue,
+            "menu_button_instances",
+            instances,
+        );
     }
 
     pub fn upload_advisor_rects(&mut self, instances: &[UITexturedRectInstance]) {
-        self.advisor_count = instances.len() as u32;
-        if instances.is_empty() {
-            self.advisor_buffer = None;
-            return;
-        }
-        self.advisor_buffer = Some(self.device.create_buffer_init(
-            &wgpu::util::BufferInitDescriptor {
-                label: Some("advisor_instances"),
-                contents: bytemuck::cast_slice(instances),
-                usage: wgpu::BufferUsages::VERTEX,
-            },
-        ));
+        self.advisor_rects
+            .upload(&self.device, &self.queue, "advisor_instances", instances);
     }
 
     pub fn upload_dialog_nine_slices(&mut self, instances: &[UITexturedRectInstance]) {
-        self.dialog_nine_slice_count = instances.len() as u32;
-        if instances.is_empty() {
-            self.dialog_nine_slice_buffer = None;
-            return;
-        }
-        self.dialog_nine_slice_buffer = Some(self.device.create_buffer_init(
-            &wgpu::util::BufferInitDescriptor {
-                label: Some("dialog_nine_slice_instances"),
-                contents: bytemuck::cast_slice(instances),
-                usage: wgpu::BufferUsages::VERTEX,
-            },
-        ));
+        self.dialog_nine_slices.upload(
+            &self.device,
+            &self.queue,
+            "dialog_nine_slice_instances",
+            instances,
+        );
     }
 
     fn create_ui_textured_rect_pipeline(
@@ -1063,78 +1007,40 @@ impl Renderer {
     }
 
     pub fn upload_path_lines(&mut self, instances: &[PathLineInstance]) {
-        self.path_line_count = instances.len() as u32;
-        if instances.is_empty() {
-            self.path_line_buffer = None;
-            return;
-        }
-        self.path_line_buffer = Some(self.device.create_buffer_init(
-            &wgpu::util::BufferInitDescriptor {
-                label: Some("path_line_instances"),
-                contents: bytemuck::cast_slice(instances),
-                usage: wgpu::BufferUsages::VERTEX,
-            },
-        ));
+        self.path_lines
+            .upload(&self.device, &self.queue, "path_line_instances", instances);
     }
 
     pub fn upload_selection_circles(&mut self, instances: &[SelectionCircleInstance]) {
-        self.selection_circle_count = instances.len() as u32;
-        if instances.is_empty() {
-            self.selection_circle_buffer = None;
-            return;
-        }
-        self.selection_circle_buffer = Some(self.device.create_buffer_init(
-            &wgpu::util::BufferInitDescriptor {
-                label: Some("selection_circle_instances"),
-                contents: bytemuck::cast_slice(instances),
-                usage: wgpu::BufferUsages::VERTEX,
-            },
-        ));
+        self.selection_circles.upload(
+            &self.device,
+            &self.queue,
+            "selection_circle_instances",
+            instances,
+        );
     }
 
     pub fn upload_minimap_tiles(&mut self, instances: &[TileInstance]) {
-        self.minimap_tile_count = instances.len() as u32;
-        if instances.is_empty() {
-            self.minimap_tile_buffer = None;
-            return;
-        }
-        self.minimap_tile_buffer = Some(self.device.create_buffer_init(
-            &wgpu::util::BufferInitDescriptor {
-                label: Some("minimap_tile_instances"),
-                contents: bytemuck::cast_slice(instances),
-                usage: wgpu::BufferUsages::VERTEX,
-            },
-        ));
+        self.minimap_tiles.upload(
+            &self.device,
+            &self.queue,
+            "minimap_tile_instances",
+            instances,
+        );
     }
 
     pub fn upload_minimap_overlay(&mut self, instances: &[UIRectInstance]) {
-        self.minimap_overlay_count = instances.len() as u32;
-        if instances.is_empty() {
-            self.minimap_overlay_buffer = None;
-            return;
-        }
-        self.minimap_overlay_buffer = Some(self.device.create_buffer_init(
-            &wgpu::util::BufferInitDescriptor {
-                label: Some("minimap_overlay_instances"),
-                contents: bytemuck::cast_slice(instances),
-                usage: wgpu::BufferUsages::VERTEX,
-            },
-        ));
+        self.minimap_overlay.upload(
+            &self.device,
+            &self.queue,
+            "minimap_overlay_instances",
+            instances,
+        );
     }
 
     pub fn upload_cities(&mut self, instances: &[CityInstance]) {
-        self.city_count = instances.len() as u32;
-        if instances.is_empty() {
-            self.city_buffer = None;
-            return;
-        }
-        self.city_buffer = Some(self.device.create_buffer_init(
-            &wgpu::util::BufferInitDescriptor {
-                label: Some("city_instances"),
-                contents: bytemuck::cast_slice(instances),
-                usage: wgpu::BufferUsages::VERTEX,
-            },
-        ));
+        self.cities
+            .upload(&self.device, &self.queue, "city_instances", instances);
     }
 
     pub fn render_with_minimap(
@@ -1180,77 +1086,49 @@ impl Renderer {
                 multiview_mask: None,
             });
 
+            let map_groups = [&self.camera_bind_group, &self.terrain_atlas.bind_group];
+            let camera_group = [&self.camera_bind_group];
+
             // Pass 1a: Base terrain (junction sprites)
-            if let Some(ref buf) = self.junction_buffer {
-                render_pass.set_pipeline(&self.terrain_pipeline);
-                render_pass.set_bind_group(0, &self.camera_bind_group, &[]);
-                render_pass.set_bind_group(1, &self.terrain_atlas.bind_group, &[]);
-                render_pass.set_vertex_buffer(0, buf.slice(..));
-                render_pass.draw(0..6, 0..self.junction_count);
-            }
+            self.junctions
+                .draw(&mut render_pass, &self.terrain_pipeline, &map_groups);
 
             // Pass 1b: Terrain features (hills, mountains, forests), back to front
-            if let Some(ref buf) = self.feature_buffer {
-                render_pass.set_pipeline(&self.sprite_pipeline);
-                render_pass.set_bind_group(0, &self.camera_bind_group, &[]);
-                render_pass.set_bind_group(1, &self.terrain_atlas.bind_group, &[]);
-                render_pass.set_vertex_buffer(0, buf.slice(..));
-                render_pass.draw(0..6, 0..self.feature_count);
-            }
+            self.features
+                .draw(&mut render_pass, &self.sprite_pipeline, &map_groups);
 
             // Pass 1c: Grid lines (and, without the border art, solid territory borders)
-            if let Some(ref buf) = self.tile_buffer {
-                render_pass.set_pipeline(&self.tile_pipeline);
-                render_pass.set_bind_group(0, &self.camera_bind_group, &[]);
-                render_pass.set_vertex_buffer(0, buf.slice(..));
-                render_pass.draw(0..6, 0..self.tile_count);
-            }
+            self.tiles
+                .draw(&mut render_pass, &self.tile_pipeline, &camera_group);
 
             // Pass 1d: Territory borders
-            if let Some(ref buf) = self.border_buffer {
-                render_pass.set_pipeline(&self.sprite_pipeline);
-                render_pass.set_bind_group(0, &self.camera_bind_group, &[]);
-                render_pass.set_bind_group(1, &self.terrain_atlas.bind_group, &[]);
-                render_pass.set_vertex_buffer(0, buf.slice(..));
-                render_pass.draw(0..6, 0..self.border_count);
-            }
+            self.borders
+                .draw(&mut render_pass, &self.sprite_pipeline, &map_groups);
 
             // Pass 1e: Fog of war over the map surface (same junction instances)
-            if let Some(ref buf) = self.junction_buffer {
-                render_pass.set_pipeline(&self.fog_pipeline);
-                render_pass.set_bind_group(0, &self.camera_bind_group, &[]);
-                render_pass.set_bind_group(1, &self.terrain_atlas.bind_group, &[]);
-                render_pass.set_vertex_buffer(0, buf.slice(..));
-                render_pass.draw(0..6, 0..self.junction_count);
-            }
+            self.junctions
+                .draw(&mut render_pass, &self.fog_pipeline, &map_groups);
 
             // Pass 2: Cities
-            if let Some(ref buf) = self.city_buffer {
-                render_pass.set_pipeline(&self.city_pipeline);
-                render_pass.set_bind_group(0, &self.camera_bind_group, &[]);
-                render_pass.set_bind_group(1, &self.city_atlas.bind_group, &[]);
-                render_pass.set_vertex_buffer(0, buf.slice(..));
-                render_pass.draw(0..6, 0..self.city_count);
-            }
+            self.cities.draw(
+                &mut render_pass,
+                &self.city_pipeline,
+                &[&self.camera_bind_group, &self.city_atlas.bind_group],
+            );
 
             // Pass 2.5: Path lines (on top of tiles/cities, below units)
-            if let Some(ref buf) = self.path_line_buffer {
-                render_pass.set_pipeline(&self.path_line_pipeline);
-                render_pass.set_bind_group(0, &self.camera_bind_group, &[]);
-                render_pass.set_vertex_buffer(0, buf.slice(..));
-                render_pass.draw(0..6, 0..self.path_line_count);
-            }
+            self.path_lines
+                .draw(&mut render_pass, &self.path_line_pipeline, &camera_group);
 
             // Pass 2.6: Selection circle (on top of tiles/path lines, below units)
-            if let Some(ref buf) = self.selection_circle_buffer {
-                render_pass.set_pipeline(&self.selection_circle_pipeline);
-                render_pass.set_bind_group(0, &self.camera_bind_group, &[]);
-                render_pass.set_vertex_buffer(0, buf.slice(..));
-                render_pass.draw(0..6, 0..self.selection_circle_count);
-            }
+            self.selection_circles.draw(
+                &mut render_pass,
+                &self.selection_circle_pipeline,
+                &camera_group,
+            );
 
             // Pass 3: Units (batched by unit type for per-type textures)
-            if let Some(ref buf) = self.unit_buffer {
+            if let Some(ref buf) = self.units.buffer {
                 render_pass.set_pipeline(&self.unit_pipeline);
                 render_pass.set_bind_group(0, &self.camera_bind_group, &[]);
                 render_pass.set_vertex_buffer(0, buf.slice(..));
@@ -1264,30 +1142,25 @@ impl Renderer {
             }
 
             // Pass 3.5: UI rectangles (screen-space, alpha-blended)
-            if let Some(ref buf) = self.ui_rect_buffer {
-                render_pass.set_pipeline(&self.ui_rect_pipeline);
-                render_pass.set_vertex_buffer(0, buf.slice(..));
-                render_pass.draw(0..6, 0..self.ui_rect_count);
-            }
+            self.ui_rects
+                .draw(&mut render_pass, &self.ui_rect_pipeline, &[]);
 
             // Pass 3.55: Dialog 9-slice panels (screen-space, dialog atlas)
-            if let Some(ref buf) = self.dialog_nine_slice_buffer {
-                if let Some(ref atlas) = self.dialog_atlas {
-                    render_pass.set_pipeline(&self.ui_textured_rect_pipeline);
-                    render_pass.set_bind_group(0, &atlas.bind_group, &[]);
-                    render_pass.set_vertex_buffer(0, buf.slice(..));
-                    render_pass.draw(0..6, 0..self.dialog_nine_slice_count);
-                }
+            if let Some(ref atlas) = self.dialog_atlas {
+                self.dialog_nine_slices.draw(
+                    &mut render_pass,
+                    &self.ui_textured_rect_pipeline,
+                    &[&atlas.bind_group],
+                );
             }
 
             // Pass 3.56: Advisor portraits (on top of dialog background, below text)
-            if let Some(ref buf) = self.advisor_buffer {
-                if let Some(ref atlas) = self.advisor_atlas {
-                    render_pass.set_pipeline(&self.ui_textured_rect_pipeline);
-                    render_pass.set_bind_group(0, &atlas.bind_group, &[]);
-                    render_pass.set_vertex_buffer(0, buf.slice(..));
-                    render_pass.draw(0..6, 0..self.advisor_count);
-                }
+            if let Some(ref atlas) = self.advisor_atlas {
+                self.advisor_rects.draw(
+                    &mut render_pass,
+                    &self.ui_textured_rect_pipeline,
+                    &[&atlas.bind_group],
+                );
             }
 
             // Pass 3.6: UI chrome boxes (box left, box right — each with own atlas)
@@ -1308,19 +1181,17 @@ impl Renderer {
             }
 
             // Pass 3.7: Minimap (renders on top of left chrome box)
-            if let (Some(ref buf), Some(rect)) = (&self.minimap_tile_buffer, minimap_rect) {
+            if let Some(rect) = minimap_rect.filter(|_| self.minimap_tiles.count > 0) {
                 render_pass.set_viewport(rect[0], rect[1], rect[2], rect[3], 0.0, 1.0);
-                render_pass.set_pipeline(&self.tile_pipeline);
-                render_pass.set_bind_group(0, &self.minimap_camera_bind_group, &[]);
-                render_pass.set_vertex_buffer(0, buf.slice(..));
-                render_pass.draw(0..6, 0..self.minimap_tile_count);
+                self.minimap_tiles.draw(
+                    &mut render_pass,
+                    &self.tile_pipeline,
+                    &[&self.minimap_camera_bind_group],
+                );
 
                 // Pass 3.7b: Minimap viewport overlay (white box showing camera bounds)
-                if let Some(ref overlay_buf) = self.minimap_overlay_buffer {
-                    render_pass.set_pipeline(&self.ui_rect_pipeline);
-                    render_pass.set_vertex_buffer(0, overlay_buf.slice(..));
-                    render_pass.draw(0..6, 0..self.minimap_overlay_count);
-                }
+                self.minimap_overlay
+                    .draw(&mut render_pass, &self.ui_rect_pipeline, &[]);
 
                 // Reset viewport
                 render_pass.set_viewport(
@@ -1331,26 +1202,22 @@ impl Renderer {
                     0.0,
                     1.0,
                 );
-                // Reset camera bind group for text
-                render_pass.set_bind_group(0, &self.camera_bind_group, &[]);
             }
 
             // Pass 3.8: UI textured rectangles (screen-space, atlas-sampled)
-            if let Some(ref buf) = self.ui_textured_rect_buffer {
-                render_pass.set_pipeline(&self.ui_textured_rect_pipeline);
-                render_pass.set_bind_group(0, &self.ui_atlas.bind_group, &[]);
-                render_pass.set_vertex_buffer(0, buf.slice(..));
-                render_pass.draw(0..6, 0..self.ui_textured_rect_count);
-            }
+            self.ui_textured_rects.draw(
+                &mut render_pass,
+                &self.ui_textured_rect_pipeline,
+                &[&self.ui_atlas.bind_group],
+            );
 
             // Pass 3.9: Menu buttons (top-left, own atlas)
-            if let (Some(ref buf), Some(ref atlas)) =
-                (&self.menu_button_buffer, &self.menu_button_atlas)
-            {
-                render_pass.set_pipeline(&self.ui_textured_rect_pipeline);
-                render_pass.set_bind_group(0, &atlas.bind_group, &[]);
-                render_pass.set_vertex_buffer(0, buf.slice(..));
-                render_pass.draw(0..6, 0..self.menu_button_count);
+            if let Some(ref atlas) = self.menu_button_atlas {
+                self.menu_buttons.draw(
+                    &mut render_pass,
+                    &self.ui_textured_rect_pipeline,
+                    &[&atlas.bind_group],
+                );
             }
 
             // Pass 4: Text overlays
