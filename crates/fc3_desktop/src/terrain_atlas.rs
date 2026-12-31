@@ -367,8 +367,7 @@ impl TerrainAtlas {
                 let dst_start = ((y_cursor + row) * atlas_w * 4) as usize;
                 let dst_end = dst_start + (copy_w * 4) as usize;
                 if src_end <= raw.data.len() && dst_end <= atlas_data.len() {
-                    atlas_data[dst_start..dst_end]
-                        .copy_from_slice(&raw.data[src_start..src_end]);
+                    atlas_data[dst_start..dst_end].copy_from_slice(&raw.data[src_start..src_end]);
                 }
             }
             y_cursor += raw.height;
@@ -467,9 +466,7 @@ impl TerrainAtlas {
                 }
             }
 
-            if score > best_score
-                || (score == best_score && file_set.contains(&terrains[0]))
-            {
+            if score > best_score || (score == best_score && file_set.contains(&terrains[0])) {
                 best_score = score;
                 best = Some(file);
             }
@@ -559,7 +556,11 @@ impl TerrainAtlas {
             Some(f) => f,
             None => {
                 // Fall back to grassland for terrains without a specific file
-                match self.veg_files.iter().find(|v| v.terrain == Terrain::Grassland) {
+                match self
+                    .veg_files
+                    .iter()
+                    .find(|v| v.terrain == Terrain::Grassland)
+                {
                     Some(f) => f,
                     None => return [0.0; 4],
                 }

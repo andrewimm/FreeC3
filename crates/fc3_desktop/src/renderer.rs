@@ -387,10 +387,7 @@ impl Renderer {
         // Load advisor portrait atlas (science advisor for now)
         let advisor_atlas = match resource_dir {
             Some(dir) => {
-                let pcx_path = dir
-                    .join("Art")
-                    .join("SmallHeads")
-                    .join("popupSCIENCE.pcx");
+                let pcx_path = dir.join("Art").join("SmallHeads").join("popupSCIENCE.pcx");
                 UIAtlas::from_pcx_single(&device, &queue, &pcx_path, |idx| idx >= 254)
             }
             None => None,
@@ -399,10 +396,7 @@ impl Renderer {
         // Menu button atlas (single PCX with normal/hover/active states at known offsets)
         let menu_button_atlas = match resource_dir {
             Some(dir) => {
-                let pcx_path = dir
-                    .join("Art")
-                    .join("interface")
-                    .join("menuButtons.pcx");
+                let pcx_path = dir.join("Art").join("interface").join("menuButtons.pcx");
                 UIAtlas::from_pcx_single(&device, &queue, &pcx_path, |idx| idx >= 254)
             }
             None => None,

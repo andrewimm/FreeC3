@@ -8,8 +8,8 @@ pub struct TileInstance {
     pub border_mask: f32,
     pub atlas_rect: [f32; 4], // [u, v, w, h] in atlas UV space; [0,0,0,0] = color-only
     pub overlay_rect: [f32; 4], // second atlas layer blended on top; [0,0,0,0] = none
-    pub veg_rect: [f32; 4], // vegetation overlay (forest/jungle); [0,0,0,0] = none
-    pub fog_rect: [f32; 4], // fog of war overlay; [0,0,0,0] = none
+    pub veg_rect: [f32; 4],   // vegetation overlay (forest/jungle); [0,0,0,0] = none
+    pub fog_rect: [f32; 4],   // fog of war overlay; [0,0,0,0] = none
 }
 
 impl TileInstance {

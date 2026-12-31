@@ -264,7 +264,16 @@ pub fn flatten(
                     });
                 }
                 Background::NineSlice { image_id } => {
-                    emit_nine_slice(registry, *image_id, abs_x, abs_y, style.width, style.height, vp, out);
+                    emit_nine_slice(
+                        registry,
+                        *image_id,
+                        abs_x,
+                        abs_y,
+                        style.width,
+                        style.height,
+                        vp,
+                        out,
+                    );
                 }
             }
 

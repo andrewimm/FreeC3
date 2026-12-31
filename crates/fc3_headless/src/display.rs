@@ -137,11 +137,25 @@ pub fn render_ascii(view: &PlayerView, map_width: u32, map_height: u32) -> Strin
                         write!(out, "{}{}{}", PLAYER_COLORS[color_idx], ch, RESET).unwrap();
                     }
                 } else if tile.visibility == Visibility::Revealed {
-                    write!(out, "{}{}{}", DIM, terrain_char(tile.terrain, tile.vegetation), RESET).unwrap();
+                    write!(
+                        out,
+                        "{}{}{}",
+                        DIM,
+                        terrain_char(tile.terrain, tile.vegetation),
+                        RESET
+                    )
+                    .unwrap();
                 } else {
                     // Visible terrain with optional ownership background
                     if let Some(bg_color) = bg {
-                        write!(out, "{}{}{}", bg_color, terrain_char(tile.terrain, tile.vegetation), RESET).unwrap();
+                        write!(
+                            out,
+                            "{}{}{}",
+                            bg_color,
+                            terrain_char(tile.terrain, tile.vegetation),
+                            RESET
+                        )
+                        .unwrap();
                     } else {
                         out.push(terrain_char(tile.terrain, tile.vegetation));
                     }

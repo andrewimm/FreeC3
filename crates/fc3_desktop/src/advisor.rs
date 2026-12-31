@@ -50,7 +50,12 @@ impl AdvisorType {
 
 /// Compute the normalized UV rect `[u, v, w, h]` for a given age + emotion
 /// within an advisor atlas of the given pixel dimensions.
-pub fn advisor_uv_rect(age: Age, emotion: Emotion, atlas_width: u32, atlas_height: u32) -> [f32; 4] {
+pub fn advisor_uv_rect(
+    age: Age,
+    emotion: Emotion,
+    atlas_width: u32,
+    atlas_height: u32,
+) -> [f32; 4] {
     let col = emotion as usize;
     let row = age as usize;
     debug_assert!(col < GRID_COLS);

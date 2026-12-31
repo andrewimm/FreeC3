@@ -76,9 +76,9 @@ pub fn register(lua: &Lua) -> LuaResult<()> {
                 "terrain" => {
                     Value::String(lua.create_string(terrain_to_str(world.tiles.terrain[idx]))?)
                 }
-                "vegetation" => {
-                    Value::String(lua.create_string(vegetation_to_str(world.tiles.vegetation[idx]))?)
-                }
+                "vegetation" => Value::String(
+                    lua.create_string(vegetation_to_str(world.tiles.vegetation[idx]))?,
+                ),
                 "road_level" => Value::Integer(world.tiles.road_level[idx] as i64),
                 "river_edges" => Value::Integer(world.tiles.river_edges[idx] as i64),
                 "owner" => match world.tiles.owner[idx] {
