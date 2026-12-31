@@ -2,7 +2,7 @@
 //
 // ## Design Decision: Movement Cost Cache Key Granularity
 //
-// The `MovementCostCache` is keyed by `(UnitTypeId, destination TileCoord)`,
+// The `MovementCostCache` is keyed by unit type and destination tile,
 // NOT by `(UnitId, from, to)`.
 //
 // Rationale: In Civ3, the movement cost to enter a tile depends on the tile's
@@ -31,42 +31,49 @@ use crate::types::{TileCoord, UnitTypeId};
 /// impassable; we convert to this constant at the boundary.
 pub const IMPASSABLE: i32 = i32::MAX;
 
-/// Caches per-turn movement costs keyed by (unit type, destination tile).
+/// Caches per-turn movement costs by unit type and destination tile.
 /// Avoids redundant Lua hook calls during pathfinding.
+#[derive(Default)]
 pub struct MovementCostCache {
-    pub costs: HashMap<(UnitTypeId, TileCoord), i32>,
+    /// By unit type, then by tile index; `UNKNOWN` where no cost was asked for yet
+    costs: Vec<Vec<i32>>,
 }
+
+/// Marks a tile whose cost is not cached. No cost function returns it.
+const UNKNOWN: i32 = i32::MIN;
 
 impl MovementCostCache {
     pub fn new() -> Self {
-        Self {
-            costs: HashMap::new(),
-        }
+        Self::default()
     }
 
     /// Clears all cached values. Called at turn start or when terrain changes.
     pub fn invalidate(&mut self) {
-        self.costs.clear();
+        for costs in &mut self.costs {
+            costs.clear();
+        }
     }
 
-    /// Returns the cached cost or computes it via `compute_fn`, caches the
-    /// result, and returns it.
+    /// Returns the cached cost of entering the tile with index `tile_idx`, or
+    /// computes it with `compute`, caches the result, and returns it.
     pub fn get_or_compute(
         &mut self,
         unit_type: UnitTypeId,
-        tile: TileCoord,
-        compute_fn: impl FnOnce(UnitTypeId, TileCoord) -> i32,
+        tile_idx: usize,
+        compute: impl FnOnce() -> i32,
     ) -> i32 {
-        *self
-            .costs
-            .entry((unit_type, tile))
-            .or_insert_with(|| compute_fn(unit_type, tile))
-    }
-}
-
-impl Default for MovementCostCache {
-    fn default() -> Self {
-        Self::new()
+        let type_idx = unit_type.0 as usize;
+        if self.costs.len() <= type_idx {
+            self.costs.resize_with(type_idx + 1, Vec::new);
+        }
+        let costs = &mut self.costs[type_idx];
+        if costs.len() <= tile_idx {
+            costs.resize(tile_idx + 1, UNKNOWN);
+        }
+        if costs[tile_idx] == UNKNOWN {
+            costs[tile_idx] = compute();
+        }
+        costs[tile_idx]
     }
 }
 
@@ -258,7 +265,7 @@ mod tests {
     fn test_cache_first_lookup_calls_compute() {
         let mut cache = MovementCostCache::new();
         let mut called = false;
-        let cost = cache.get_or_compute(UnitTypeId(0), TileCoord { x: 1, y: 1 }, |_, _| {
+        let cost = cache.get_or_compute(UnitTypeId(0), 11, || {
             called = true;
             3
         });
@@ -269,16 +276,16 @@ mod tests {
     #[test]
     fn test_cache_second_lookup_uses_cache() {
         let mut cache = MovementCostCache::new();
-        let tile = TileCoord { x: 2, y: 3 };
+        let tile = 32;
         let ut = UnitTypeId(0);
 
         let mut call_count = 0;
-        cache.get_or_compute(ut, tile, |_, _| {
+        cache.get_or_compute(ut, tile, || {
             call_count += 1;
             5
         });
         // Second call should NOT invoke compute_fn
-        let cost = cache.get_or_compute(ut, tile, |_, _| {
+        let cost = cache.get_or_compute(ut, tile, || {
             call_count += 1;
             99
         });
@@ -289,14 +296,14 @@ mod tests {
     #[test]
     fn test_cache_invalidate_forces_recompute() {
         let mut cache = MovementCostCache::new();
-        let tile = TileCoord { x: 0, y: 0 };
+        let tile = 0;
         let ut = UnitTypeId(0);
 
-        cache.get_or_compute(ut, tile, |_, _| 3);
+        cache.get_or_compute(ut, tile, || 3);
         cache.invalidate();
 
         let mut called_after = false;
-        let cost = cache.get_or_compute(ut, tile, |_, _| {
+        let cost = cache.get_or_compute(ut, tile, || {
             called_after = true;
             7
         });
@@ -307,10 +314,10 @@ mod tests {
     #[test]
     fn test_cache_different_unit_types_independent() {
         let mut cache = MovementCostCache::new();
-        let tile = TileCoord { x: 1, y: 1 };
+        let tile = 11;
 
-        let cost_a = cache.get_or_compute(UnitTypeId(0), tile, |_, _| 3);
-        let cost_b = cache.get_or_compute(UnitTypeId(1), tile, |_, _| 6);
+        let cost_a = cache.get_or_compute(UnitTypeId(0), tile, || 3);
+        let cost_b = cache.get_or_compute(UnitTypeId(1), tile, || 6);
 
         assert_eq!(cost_a, 3);
         assert_eq!(cost_b, 6);

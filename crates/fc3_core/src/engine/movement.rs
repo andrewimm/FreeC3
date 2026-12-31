@@ -4,7 +4,7 @@ use crate::id::UnitId;
 use crate::pathfinding::{self, PathResult, IMPASSABLE};
 use crate::protocol::{CommandResult, Event, GameError, MoveInterruptReason};
 use crate::scripting::api_unit::unit_id_to_lua;
-use crate::tile::{Terrain, TileStore, Vegetation, Visibility};
+use crate::tile::{TileStore, Visibility};
 use crate::types::{Direction, PlayerId, TileCoord, UnitTypeId};
 
 use super::{terrain_to_str, vegetation_to_str, Engine};
@@ -343,12 +343,8 @@ impl Engine {
             )
         };
 
-        // Default costs if no hook modifies (integer-thirds: 3 = 1 movement point)
-        let default_cost = match (terrain, vegetation) {
-            (Terrain::Mountain | Terrain::Ocean, _) => -1,
-            (Terrain::Hill, _) | (_, Vegetation::Forest | Vegetation::Jungle) => 6,
-            _ => 3,
-        };
+        // Without a rule every tile costs one movement point (3 thirds)
+        let default_cost = 3;
 
         let fire = || -> mlua::Result<i64> {
             let ctx = self.scripts.lua.create_table()?;
@@ -362,7 +358,7 @@ impl Engine {
             ctx.set("road_level", road_level)?;
             ctx.set("unit_category", category)?;
             ctx.set("cost", default_cost)?;
-            ctx.set("blocked", default_cost < 0)?;
+            ctx.set("blocked", false)?;
             let ctx = self.scripts.fire_hook("on_calculate_movement_cost", ctx)?;
             if ctx.get::<bool>("blocked")? {
                 return Ok(-1);
@@ -380,17 +376,18 @@ impl Engine {
 
     /// Returns the movement cost for a unit type entering a tile, from the cache
     /// or the Lua hook. Returns IMPASSABLE for blocked tiles.
-    fn tile_cost(
+    pub(super) fn tile_cost(
         &self,
         unit_id: UnitId,
         unit_type_id: UnitTypeId,
         from: TileCoord,
         to: TileCoord,
     ) -> i32 {
+        let tile_idx = self.world.borrow().tiles.idx(to.x, to.y);
         // The cache stays borrowed during the hook, which is safe: Lua cannot reach it
         self.movement_cache
             .borrow_mut()
-            .get_or_compute(unit_type_id, to, |unit_type_id, to| {
+            .get_or_compute(unit_type_id, tile_idx, || {
                 self.calculate_tile_cost(unit_id, unit_type_id, from, to)
             })
     }

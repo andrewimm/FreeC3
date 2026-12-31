@@ -14,7 +14,7 @@ use std::rc::Rc;
 use serde::{Deserialize, Serialize};
 
 use crate::id::UnitId;
-use crate::pathfinding::{MovementCostCache, PathResult};
+use crate::pathfinding::{MovementCostCache, PathResult, IMPASSABLE};
 use crate::protocol::{
     AvailableCommand, Command, CommandResult, Event, GameError, PlayerView, TechOption,
 };
@@ -22,7 +22,7 @@ use crate::scripting::api_unit::unit_id_to_lua;
 use crate::scripting::ScriptEngine;
 use crate::tile::{Terrain, Vegetation, Visibility};
 use crate::turn::TurnStateMachine;
-use crate::types::{PlayerId, TileCoord};
+use crate::types::{PlayerId, TileCoord, UnitTypeId};
 use crate::world::{World, WorldConfig};
 
 /// Configuration for starting a new game.
@@ -307,6 +307,7 @@ impl Engine {
         let mut commands = Vec::new();
         // What the Lua callbacks below decide on, once the world is not borrowed
         let mut action_candidates: Vec<(UnitId, String)> = Vec::new();
+        let mut move_candidates: Vec<(usize, UnitTypeId, TileCoord)> = Vec::new();
         let all_units_handled;
 
         {
@@ -336,7 +337,6 @@ impl Engine {
 
                 let pos = world.units.position[idx];
                 let unit_type = world.unit_types.get(world.units.unit_type[idx]);
-                let is_naval = unit_type.is_some_and(|ut| ut.category == "naval");
                 let neighbors = world.tiles.neighbors(pos.x, pos.y);
 
                 // Attack targets: adjacent enemy units
@@ -353,23 +353,13 @@ impl Engine {
                     );
                 }
 
-                // Move destinations: adjacent passable tiles (category-aware)
-                let mut valid_destinations = neighbors;
-                valid_destinations.retain(|dest| {
-                    let terrain = world.tiles.terrain[world.tiles.idx(dest.x, dest.y)];
-                    match terrain {
-                        Terrain::Ocean | Terrain::Coast => is_naval,
-                        Terrain::Mountain | Terrain::Ice => false,
-                        _ => !is_naval,
-                    }
+                // Move destinations: the adjacent tiles, less those the movement
+                // rules rule out below
+                move_candidates.push((commands.len(), world.units.unit_type[idx], pos));
+                commands.push(AvailableCommand::Move {
+                    unit_id: uid,
+                    valid_destinations: neighbors,
                 });
-
-                if !valid_destinations.is_empty() {
-                    commands.push(AvailableCommand::Move {
-                        unit_id: uid,
-                        valid_destinations,
-                    });
-                }
                 if !targets.is_empty() {
                     commands.push(AvailableCommand::Attack {
                         unit_id: uid,
@@ -393,6 +383,22 @@ impl Engine {
 
             all_units_handled = !has_unhandled_unit(&world, player);
         }
+
+        // Move: keep the destinations that the movement rules let the unit enter
+        for (index, unit_type_id, from) in move_candidates {
+            if let AvailableCommand::Move {
+                unit_id,
+                valid_destinations,
+            } = &mut commands[index]
+            {
+                valid_destinations
+                    .retain(|&to| self.tile_cost(*unit_id, unit_type_id, from, to) != IMPASSABLE);
+            }
+        }
+        commands.retain(|command| {
+            !matches!(command, AvailableCommand::Move { valid_destinations, .. }
+                if valid_destinations.is_empty())
+        });
 
         // SetProduction: build options per city using can_produce callbacks
         let city_ids = self.cities_of(player);

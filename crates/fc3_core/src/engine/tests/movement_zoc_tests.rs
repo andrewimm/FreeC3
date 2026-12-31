@@ -1068,3 +1068,52 @@ fn test_warrior_slowed_by_forest_compared_to_scout() {
             "warrior should only move 1 tile into forest (cost 6 > movement 3, but any-movement rule allows it)"
         );
 }
+
+#[test]
+fn test_available_moves_are_the_tiles_the_movement_rules_allow() {
+    use crate::tile::Terrain;
+
+    let engine = Engine::new_game(&test_config()).unwrap();
+    {
+        let mut world = engine.world.borrow_mut();
+        world.tiles.terrain.fill(Terrain::Grassland);
+        for (x, y, terrain) in [
+            (4, 5, Terrain::Mountain),
+            (6, 5, Terrain::Mountain),
+            (5, 4, Terrain::Ice),
+            (5, 6, Terrain::Coast),
+        ] {
+            let idx = world.tiles.idx(x, y);
+            world.tiles.terrain[idx] = terrain;
+        }
+        // The base rules let land units use a road over a mountain
+        let road = world.tiles.idx(6, 5);
+        world.tiles.road_level[road] = 1;
+    }
+    let uid = spawn_warrior(&engine, PlayerId(0), TileCoord { x: 5, y: 5 });
+
+    let commands = engine.available_commands(PlayerId(0));
+    let destinations = commands
+        .iter()
+        .find_map(|command| match command {
+            AvailableCommand::Move {
+                unit_id,
+                valid_destinations,
+            } if *unit_id == uid => Some(valid_destinations),
+            _ => None,
+        })
+        .expect("the warrior can move");
+
+    assert!(destinations.contains(&TileCoord { x: 6, y: 5 }), "road");
+    assert!(
+        destinations.contains(&TileCoord { x: 4, y: 4 }),
+        "grassland"
+    );
+    for blocked in [(4, 5), (5, 4), (5, 6)] {
+        let tile = TileCoord {
+            x: blocked.0,
+            y: blocked.1,
+        };
+        assert!(!destinations.contains(&tile), "{blocked:?} is blocked");
+    }
+}
