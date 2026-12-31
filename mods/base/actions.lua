@@ -4,6 +4,18 @@
 IMPROVEMENT_MINE = 1
 IMPROVEMENT_IRRIGATION = 2
 
+-- Marks an action as unavailable, with the reason shown to the player
+local function block(ctx, reason)
+    ctx.blocked = true
+    ctx.reason = reason
+    return ctx
+end
+
+-- Terrain that neither cities nor roads can be built on
+local function is_unbuildable(terrain)
+    return terrain == "ocean" or terrain == "coast" or terrain == "mountain"
+end
+
 Action.define({
     id = "build_city",
     name = "Build City",
@@ -13,11 +25,8 @@ Action.define({
     animation_name = "BUILD",
     icon = {7, 1},
     valid_conditions = function(ctx)
-        -- Block on ocean, coast, mountain
-        if ctx.terrain == "ocean" or ctx.terrain == "coast" or ctx.terrain == "mountain" then
-            ctx.blocked = true
-            ctx.reason = "cannot found a city on " .. ctx.terrain
-            return ctx
+        if is_unbuildable(ctx.terrain) then
+            return block(ctx, "cannot found a city on " .. ctx.terrain)
         end
         -- Block within 2 tiles of existing city (Chebyshev distance)
         local cities = City.all_positions()
@@ -30,9 +39,7 @@ Action.define({
             end
             local dy = math.abs(ctx.y - pos.y)
             if math.max(dx, dy) <= 2 then
-                ctx.blocked = true
-                ctx.reason = "too close to an existing city"
-                return ctx
+                return block(ctx, "too close to an existing city")
             end
         end
         return ctx
@@ -52,16 +59,12 @@ Action.define({
     animation_name = "ROAD",
     icon = {0, 2},
     valid_conditions = function(ctx)
-        if ctx.terrain == "ocean" or ctx.terrain == "coast" or ctx.terrain == "mountain" then
-            ctx.blocked = true
-            ctx.reason = "cannot build a road on " .. ctx.terrain
-            return ctx
+        if is_unbuildable(ctx.terrain) then
+            return block(ctx, "cannot build a road on " .. ctx.terrain)
         end
         local road = Tile.get(ctx.x, ctx.y, "road_level")
         if road and road > 0 then
-            ctx.blocked = true
-            ctx.reason = "road already exists"
-            return ctx
+            return block(ctx, "road already exists")
         end
         return ctx
     end,
@@ -80,15 +83,11 @@ Action.define({
     icon = {3, 2},
     valid_conditions = function(ctx)
         if ctx.terrain ~= "hill" then
-            ctx.blocked = true
-            ctx.reason = "mines can only be built on hills"
-            return ctx
+            return block(ctx, "mines can only be built on hills")
         end
         local imp = Tile.get(ctx.x, ctx.y, "improvement")
         if imp ~= nil then
-            ctx.blocked = true
-            ctx.reason = "improvement already exists"
-            return ctx
+            return block(ctx, "improvement already exists")
         end
         return ctx
     end,
@@ -107,21 +106,15 @@ Action.define({
     icon = {4, 2},
     valid_conditions = function(ctx)
         if ctx.terrain ~= "grassland" and ctx.terrain ~= "plains" and ctx.terrain ~= "desert" then
-            ctx.blocked = true
-            ctx.reason = "irrigation can only be built on grassland, plains, or desert"
-            return ctx
+            return block(ctx, "irrigation can only be built on grassland, plains, or desert")
         end
         local vegetation = ctx.vegetation or "none"
         if vegetation ~= "none" then
-            ctx.blocked = true
-            ctx.reason = "must clear vegetation before irrigating"
-            return ctx
+            return block(ctx, "must clear vegetation before irrigating")
         end
         local imp = Tile.get(ctx.x, ctx.y, "improvement")
         if imp ~= nil then
-            ctx.blocked = true
-            ctx.reason = "improvement already exists"
-            return ctx
+            return block(ctx, "improvement already exists")
         end
         return ctx
     end,

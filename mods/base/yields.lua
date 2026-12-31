@@ -18,28 +18,15 @@ VEGETATION_YIELDS = {
     jungle = {food = 1, shields = 0, commerce = 0},
 }
 
+local NO_YIELDS = {food = 0, shields = 0, commerce = 0}
+
 -- on_calculate_tile_yield: returns {food, shields, commerce} for a tile
 register_hook("on_calculate_tile_yield", function(ctx)
-    local vegetation = ctx.vegetation or "none"
-
     -- Vegetation overrides base terrain yields
-    local veg_yields = VEGETATION_YIELDS[vegetation]
-    if veg_yields then
-        ctx.food = veg_yields.food
-        ctx.shields = veg_yields.shields
-        ctx.commerce = veg_yields.commerce
-    else
-        local yields = TILE_YIELDS[ctx.terrain]
-        if yields then
-            ctx.food = yields.food
-            ctx.shields = yields.shields
-            ctx.commerce = yields.commerce
-        else
-            ctx.food = 0
-            ctx.shields = 0
-            ctx.commerce = 0
-        end
-    end
+    local yields = VEGETATION_YIELDS[ctx.vegetation] or TILE_YIELDS[ctx.terrain] or NO_YIELDS
+    ctx.food = yields.food
+    ctx.shields = yields.shields
+    ctx.commerce = yields.commerce
 
     -- Road bonus: +1 commerce
     if ctx.road_level and ctx.road_level > 0 then

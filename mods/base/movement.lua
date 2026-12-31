@@ -4,52 +4,49 @@
 -- Movement costs use integer-thirds: 1 movement point = 3 internal units.
 -- Road = 1 (1/3 of a movement point), Grassland = 3, Hill/Forest = 6.
 
+local function block(ctx)
+    ctx.cost = -1
+    ctx.blocked = true
+    return ctx
+end
+
+local function allow(ctx, cost)
+    ctx.cost = cost
+    ctx.blocked = false
+    return ctx
+end
+
 register_hook("on_calculate_movement_cost", function(ctx)
     local terrain = ctx.terrain
     local road_level = ctx.road_level or 0
     local category = ctx.unit_category or "melee"
+    local is_water = terrain == "ocean" or terrain == "coast"
 
     -- Ice is impassable for all unit types
     if terrain == "ice" then
-        ctx.cost = -1
-        ctx.blocked = true
-        return ctx
+        return block(ctx)
     end
 
     -- Naval units: can only move on ocean/coast
     if category == "naval" then
-        if terrain == "ocean" or terrain == "coast" then
-            if road_level > 0 then
-                ctx.cost = 1
-            else
-                ctx.cost = 3
-            end
-            ctx.blocked = false
-        else
-            ctx.cost = -1
-            ctx.blocked = true
+        if not is_water then
+            return block(ctx)
         end
-        return ctx
+        return allow(ctx, road_level > 0 and 1 or 3)
     end
 
     -- Land/civilian units: cannot enter ocean or coast
-    if terrain == "ocean" or terrain == "coast" then
-        ctx.cost = -1
-        ctx.blocked = true
-        return ctx
+    if is_water then
+        return block(ctx)
     end
 
     -- Roads override terrain cost (1/3 of a movement point)
     if road_level > 0 then
-        ctx.cost = 1
-        ctx.blocked = false
-        return ctx
+        return allow(ctx, 1)
     end
 
     if terrain == "mountain" then
-        ctx.cost = -1
-        ctx.blocked = true
-        return ctx
+        return block(ctx)
     end
 
     -- Check for ignore_terrain_cost trait (scout-type units)
@@ -58,25 +55,16 @@ register_hook("on_calculate_movement_cost", function(ctx)
         if traits then
             for _, trait_name in ipairs(traits) do
                 if trait_name == "ignore_terrain_cost" then
-                    ctx.cost = 3  -- flat 1 movement point regardless of terrain
-                    ctx.blocked = false
-                    return ctx
+                    return allow(ctx, 3) -- flat 1 movement point regardless of terrain
                 end
             end
         end
     end
 
     -- Terrain/vegetation costs (integer-thirds: 3 = 1 movement point)
-    local vegetation = ctx.vegetation or "none"
+    local vegetation = ctx.vegetation
     if terrain == "hill" or vegetation == "forest" or vegetation == "jungle" then
-        ctx.cost = 6
-    elseif terrain == "grassland" or terrain == "plains" or terrain == "desert"
-        or terrain == "tundra" then
-        ctx.cost = 3
-    else
-        ctx.cost = 3
+        return allow(ctx, 6)
     end
-
-    ctx.blocked = false
-    return ctx
+    return allow(ctx, 3)
 end, 100)

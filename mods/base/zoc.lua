@@ -6,11 +6,7 @@
 register_hook("on_projects_zoc", function(ctx)
     local ut_id = Unit.get(ctx.unit_id, "type")
     local category = UnitType.get(ut_id, "category")
-    if category == "civilian" then
-        ctx.projects_zoc = false
-    else
-        ctx.projects_zoc = true
-    end
+    ctx.projects_zoc = category ~= "civilian"
     return ctx
 end)
 

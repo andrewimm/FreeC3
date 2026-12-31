@@ -48,12 +48,10 @@ register_hook("on_resolve_combat", function(ctx)
     local atk_hp = ctx.attacker_hp
     local def_hp = ctx.defender_hp
     local rounds = {}
-    local round = 0
+    -- Attacker wins a round if roll <= threshold (out of 1000)
+    local threshold = math.floor((atk_str / (atk_str + def_str)) * 1000)
 
     while atk_hp > 0 and def_hp > 0 do
-        round = round + 1
-        -- Attacker wins round if roll <= threshold (out of 1000)
-        local threshold = math.floor((atk_str / (atk_str + def_str)) * 1000)
         local roll = Engine.random(1, 1000)
 
         if roll <= threshold then
