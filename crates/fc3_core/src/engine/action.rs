@@ -244,14 +244,16 @@ impl Engine {
         action_id: &str,
         pos: TileCoord,
     ) -> mlua::Result<Table> {
-        let (terrain, vegetation, map_width, wrap_x) = {
+        let (terrain, vegetation, map_width, map_height, wrap_x, wrap_y) = {
             let world = self.world.borrow();
             let tile_idx = world.tiles.idx(pos.x, pos.y);
             (
                 world.tiles.terrain[tile_idx],
                 world.tiles.vegetation[tile_idx],
                 world.tiles.width,
+                world.tiles.height,
                 world.tiles.wrap_x,
+                world.tiles.wrap_y,
             )
         };
 
@@ -264,7 +266,9 @@ impl Engine {
         ctx.set("vegetation", super::vegetation_to_str(vegetation))?;
         ctx.set("action_id", action_id)?;
         ctx.set("map_width", map_width)?;
+        ctx.set("map_height", map_height)?;
         ctx.set("wrap_x", wrap_x)?;
+        ctx.set("wrap_y", wrap_y)?;
         Ok(ctx)
     }
 

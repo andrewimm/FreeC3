@@ -113,6 +113,54 @@ fn test_found_city_too_close_to_existing_blocked() {
     assert!(result.errors[0].to_string().contains("too close"));
 }
 
+/// A 10x10 map of grassland that wraps both ways.
+fn wrapping_grassland_engine() -> Engine {
+    let mut config = test_config();
+    config.world.wrap_y = true;
+    let engine = Engine::new_game(&config).unwrap();
+    engine
+        .world
+        .borrow_mut()
+        .tiles
+        .terrain
+        .fill(crate::tile::Terrain::Grassland);
+    engine
+}
+
+#[test]
+fn test_found_city_claims_tiles_across_the_y_wrap() {
+    let mut engine = wrapping_grassland_engine();
+    found_city(&mut engine, PlayerId(0), TileCoord { x: 5, y: 0 }, "Edge");
+
+    let world = engine.world.borrow();
+    for (x, y) in [(5, 9), (5, 8), (4, 9), (6, 9), (3, 9), (7, 9)] {
+        assert_eq!(
+            world.tiles.owner[world.tiles.idx(x, y)],
+            Some(PlayerId(0)),
+            "tile ({x}, {y}) is in the city's radius across the wrap"
+        );
+    }
+    // The corners of the radius are not part of it
+    assert_eq!(world.tiles.owner[world.tiles.idx(3, 8)], None);
+}
+
+#[test]
+fn test_found_city_too_close_across_the_y_wrap_blocked() {
+    let mut engine = wrapping_grassland_engine();
+    found_city(&mut engine, PlayerId(0), TileCoord { x: 5, y: 0 }, "Edge");
+
+    let settler = spawn_settler(&engine, PlayerId(0), TileCoord { x: 5, y: 8 });
+    let result = engine.submit_command(
+        PlayerId(0),
+        Command::PerformAction {
+            unit_id: settler,
+            action_id: "build_city".to_string(),
+        },
+    );
+    assert!(!result.is_ok());
+    assert!(result.errors[0].to_string().contains("too close"));
+}
+
 #[test]
 fn test_found_city_warrior_cannot_found() {
     let mut engine = Engine::new_game(&test_config()).unwrap();

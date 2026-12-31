@@ -28,16 +28,17 @@ Action.define({
         if is_unbuildable(ctx.terrain) then
             return block(ctx, "cannot found a city on " .. ctx.terrain)
         end
-        -- Block within 2 tiles of existing city (Chebyshev distance)
-        local cities = City.all_positions()
-        local map_width = ctx.map_width
-        local wrap_x = ctx.wrap_x
-        for _, pos in ipairs(cities) do
+        -- Block within 2 tiles of an existing city, measured around the map's
+        -- edges where it wraps
+        for _, pos in ipairs(City.all_positions()) do
             local dx = math.abs(ctx.x - pos.x)
-            if wrap_x and map_width then
-                dx = math.min(dx, map_width - dx)
+            if ctx.wrap_x then
+                dx = math.min(dx, ctx.map_width - dx)
             end
             local dy = math.abs(ctx.y - pos.y)
+            if ctx.wrap_y then
+                dy = math.min(dy, ctx.map_height - dy)
+            end
             if math.max(dx, dy) <= 2 then
                 return block(ctx, "too close to an existing city")
             end

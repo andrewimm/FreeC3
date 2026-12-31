@@ -1,5 +1,6 @@
 use mlua::{Lua, Result as LuaResult, Value};
 
+use crate::engine::Engine;
 use crate::id::CityId;
 use crate::scripting::api_engine::{assign, shared_world};
 use crate::scripting::api_tile::coord_table;
@@ -144,28 +145,10 @@ pub fn register(lua: &Lua) -> LuaResult<()> {
 
             let city_id = world.cities.spawn(name.clone(), player, pos);
 
-            // The new city owns the tiles in its radius (the y axis does not wrap here)
-            let width = world.tiles.width as i64;
-            let height = world.tiles.height as i64;
-            let wrap_x = world.tiles.wrap_x;
-            for dy in -2i64..=2 {
-                for dx in -2i64..=2 {
-                    if dx.abs() == 2 && dy.abs() == 2 {
-                        continue;
-                    }
-                    let ny = pos.y as i64 + dy;
-                    if ny < 0 || ny >= height {
-                        continue;
-                    }
-                    let mut nx = pos.x as i64 + dx;
-                    if wrap_x {
-                        nx = nx.rem_euclid(width);
-                    } else if nx < 0 || nx >= width {
-                        continue;
-                    }
-                    let tile_idx = world.tiles.idx(nx as u32, ny as u32);
-                    world.tiles.owner[tile_idx] = Some(player);
-                }
+            // The new city owns the tiles in its radius
+            for tile in Engine::city_radius_static(&world.tiles, pos) {
+                let tile_idx = world.tiles.idx(tile.x, tile.y);
+                world.tiles.owner[tile_idx] = Some(player);
             }
 
             // Push pending event and city_id
