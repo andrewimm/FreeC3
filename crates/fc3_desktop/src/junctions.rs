@@ -34,20 +34,47 @@ pub fn fog_level(vis: Visibility) -> u32 {
 }
 
 /// Terrain and fog level of every tile the renderer knows about.
-pub type KnownTiles = HashMap<(u32, u32), (Terrain, u32)>;
+pub struct KnownTiles {
+    width: u32,
+    /// Row by row; None where the player knows nothing.
+    tiles: Vec<Option<(Terrain, u32)>>,
+}
+
+impl KnownTiles {
+    pub fn new(shape: MapShape) -> Self {
+        KnownTiles {
+            width: shape.width,
+            tiles: vec![None; (shape.width * shape.height) as usize],
+        }
+    }
+
+    pub fn insert(&mut self, (x, y): (u32, u32), tile: (Terrain, u32)) {
+        self.tiles[(y * self.width + x) as usize] = Some(tile);
+    }
+
+    pub fn get(&self, (x, y): (u32, u32)) -> Option<(Terrain, u32)> {
+        self.tiles[(y * self.width + x) as usize]
+    }
+
+    /// The coordinates of every known tile.
+    fn coords(&self) -> impl Iterator<Item = (u32, u32)> + '_ {
+        (0..)
+            .zip(&self.tiles)
+            .filter(|(_, tile)| tile.is_some())
+            .map(|(index, _)| (index % self.width, index / self.width))
+    }
+}
 
 /// Collect the discovered tiles of a view plus the unseen fringe around them (fog
 /// level 0), whose terrain shows faintly where the fog fades out.
 pub fn known_tiles(view: &PlayerView) -> KnownTiles {
-    let mut known: KnownTiles = view
-        .visible_tiles
-        .iter()
-        .map(|t| ((t.coord.x, t.coord.y), (t.terrain, fog_level(t.visibility))))
-        .collect();
-    for fringe in &view.fringe_tiles {
-        known
-            .entry((fringe.coord.x, fringe.coord.y))
-            .or_insert((fringe.terrain, 0));
+    let mut known = KnownTiles::new(MapShape::of(view));
+    // Discovered tiles go in last: they win over a fringe entry for the same tile
+    for t in &view.fringe_tiles {
+        known.insert((t.coord.x, t.coord.y), (t.terrain, 0));
+    }
+    for t in &view.visible_tiles {
+        known.insert((t.coord.x, t.coord.y), (t.terrain, fog_level(t.visibility)));
     }
     known
 }
@@ -86,9 +113,7 @@ impl MapShape {
             resolve(y, self.height, self.wrap_y),
         )
     }
-}
 
-impl MapShape {
     /// The tile at an offset from (x, y), or None where that is past the edge of a
     /// non-wrapping axis.
     pub fn neighbor(&self, x: u32, y: u32, dx: i32, dy: i32) -> Option<(u32, u32)> {
@@ -143,23 +168,23 @@ pub fn junctions(shape: MapShape, known: &KnownTiles) -> Vec<Junction> {
             v
         }
     };
-    let mut origins: Vec<(i32, i32)> = Vec::with_capacity(known.len() * 4);
-    for &(x, y) in known.keys() {
+    // Indexed by origin + 1: past the edge of a non-wrapping axis an origin is -1
+    let rows = shape.height as usize + 1;
+    let mut needed = vec![false; (shape.width as usize + 1) * rows];
+    for (x, y) in known.coords() {
         let (x, y) = (x as i32, y as i32);
         for (dx, dy) in [(0, 0), (-1, 0), (0, -1), (-1, -1)] {
-            origins.push((
-                canonical(x + dx, shape.width, shape.wrap_x),
-                canonical(y + dy, shape.height, shape.wrap_y),
-            ));
+            let i = canonical(x + dx, shape.width, shape.wrap_x) + 1;
+            let j = canonical(y + dy, shape.height, shape.wrap_y) + 1;
+            needed[i as usize * rows + j as usize] = true;
         }
     }
-    origins.sort_unstable();
-    origins.dedup();
 
-    let mut result = Vec::with_capacity(origins.len());
-    for (i, j) in origins {
+    let mut result = Vec::new();
+    for (index, _) in needed.iter().enumerate().filter(|(_, needed)| **needed) {
+        let (i, j) = ((index / rows) as i32 - 1, (index % rows) as i32 - 1);
         let corners = [(i, j), (i, j + 1), (i + 1, j), (i + 1, j + 1)]
-            .map(|(x, y)| known.get(&shape.resolve(x, y)).copied());
+            .map(|(x, y)| known.get(shape.resolve(x, y)));
         // A corner nobody has told us about is unseen; give it a neighbor's terrain
         let Some((fallback, _)) = corners.iter().flatten().next().copied() else {
             continue;
@@ -179,6 +204,9 @@ pub fn build_junction_instances(
     known: &KnownTiles,
     terrain_atlas: &TerrainAtlas,
 ) -> Vec<JunctionInstance> {
+    // Few combinations of terrains occur on a map, and choosing the sprite for one takes
+    // a search through the sheets
+    let mut terrain_rects: HashMap<[Terrain; 4], [f32; 4]> = HashMap::new();
     junctions(shape, known)
         .into_iter()
         .map(|junction| {
@@ -195,7 +223,9 @@ pub fn build_junction_instances(
                 ],
                 wrap_band: 0.0,
                 color: terrain_color(junction.terrains[0]),
-                terrain_rect: terrain_atlas.get_junction_rect(junction.terrains),
+                terrain_rect: *terrain_rects
+                    .entry(junction.terrains)
+                    .or_insert_with(|| terrain_atlas.get_junction_rect(junction.terrains)),
                 fog_rect,
             }
         })
@@ -257,7 +287,7 @@ mod tests {
 
     /// One visible tile at `center` surrounded by its eight unseen fringe tiles.
     fn lone_visible_tile(shape: MapShape, center: (i32, i32), terrain: Terrain) -> KnownTiles {
-        let mut known = KnownTiles::new();
+        let mut known = KnownTiles::new(shape);
         for dy in -1..=1 {
             for dx in -1..=1 {
                 let (x, y) = (center.0 + dx, center.1 + dy);

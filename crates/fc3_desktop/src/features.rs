@@ -54,7 +54,7 @@ fn in_the_cold(shape: MapShape, known: &KnownTiles, coord: TileCoord) -> bool {
     (-1..=1)
         .flat_map(|dy| (-1..=1).map(move |dx| (dx, dy)))
         .filter_map(|(dx, dy)| shape.neighbor(coord.x, coord.y, dx, dy))
-        .any(|key| matches!(known.get(&key), Some((Terrain::Tundra | Terrain::Ice, _))))
+        .any(|key| matches!(known.get(key), Some((Terrain::Tundra | Terrain::Ice, _))))
 }
 
 /// A fixed, evenly spread number for a tile, for choosing among interchangeable
@@ -84,8 +84,8 @@ fn edge_neighbors(
 ) -> [Option<((u32, u32), Terrain)>; 4] {
     EDGE_NEIGHBORS.map(|(dx, dy)| {
         let key = shape.neighbor(coord.x, coord.y, dx, dy)?;
-        let (terrain, _) = known.get(&key)?;
-        Some((key, *terrain))
+        let (terrain, _) = known.get(key)?;
+        Some((key, terrain))
     })
 }
 
@@ -130,8 +130,6 @@ pub fn tile_feature(
     terrain: Terrain,
     vegetation: Vegetation,
 ) -> Option<Feature> {
-    let neighbors = edge_neighbors(shape, known, coord);
-
     if terrain == Terrain::Ice {
         return Some(Feature::Ice {
             variant: tile_hash(coord.x, coord.y),
@@ -147,21 +145,23 @@ pub fn tile_feature(
         return Some(Feature::Relief {
             relief,
             cover: vegetation,
-            mask: relief_mask(coord, &neighbors, ridge_joins),
+            mask: relief_mask(coord, &edge_neighbors(shape, known, coord), ridge_joins),
         });
     }
 
     // The large sprites spill past the tile's edges, which looks wrong over water
-    let by_water = neighbors
-        .iter()
-        .any(|t| matches!(t, Some((_, Terrain::Coast | Terrain::Ocean))));
-    let kind = match (vegetation, terrain, by_water) {
-        (Vegetation::None, _, _) => return None,
-        (Vegetation::Forest, Terrain::Tundra, _) => ForestKind::Pine,
-        (Vegetation::Forest, _, false) => ForestKind::LargeForest,
-        (Vegetation::Forest, _, true) => ForestKind::SmallForest,
-        (Vegetation::Jungle, _, false) => ForestKind::LargeJungle,
-        (Vegetation::Jungle, _, true) => ForestKind::SmallJungle,
+    let by_water = || {
+        edge_neighbors(shape, known, coord)
+            .iter()
+            .any(|t| matches!(t, Some((_, Terrain::Coast | Terrain::Ocean))))
+    };
+    let kind = match vegetation {
+        Vegetation::None => return None,
+        Vegetation::Forest if terrain == Terrain::Tundra => ForestKind::Pine,
+        Vegetation::Forest if by_water() => ForestKind::SmallForest,
+        Vegetation::Forest => ForestKind::LargeForest,
+        Vegetation::Jungle if by_water() => ForestKind::SmallJungle,
+        Vegetation::Jungle => ForestKind::LargeJungle,
     };
     Some(Feature::Forest {
         base: terrain,
@@ -318,7 +318,11 @@ mod tests {
     };
 
     fn map(tiles: &[((u32, u32), Terrain)]) -> KnownTiles {
-        tiles.iter().map(|&(key, t)| (key, (t, 2))).collect()
+        let mut known = KnownTiles::new(TORUS);
+        for &(key, terrain) in tiles {
+            known.insert(key, (terrain, 2));
+        }
+        known
     }
 
     fn at(x: u32, y: u32) -> TileCoord {
