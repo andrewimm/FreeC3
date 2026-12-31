@@ -229,7 +229,8 @@ impl Engine {
             )
         };
 
-        let ctx = self.scripts.lua.create_table()?;
+        // Room for these fields and the one that names the item
+        let ctx = self.scripts.lua.create_table_with_capacity(0, 11)?;
         ctx.set("city_id", city_id_to_lua(city_id))?;
         ctx.set("city_name", name)?;
         ctx.set("x", pos.x)?;
