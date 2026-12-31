@@ -92,13 +92,7 @@ impl Engine {
         }
 
         for (pos, range) in sources {
-            for dy in -range..=range {
-                for dx in -range..=range {
-                    if let Some(tile) = tiles.offset(pos.x, pos.y, dx, dy) {
-                        tiles.set_visibility(player, tile.x, tile.y, Visibility::Visible);
-                    }
-                }
-            }
+            tiles.set_visibility_around(player, (pos.x, pos.y), range, Visibility::Visible);
         }
     }
 

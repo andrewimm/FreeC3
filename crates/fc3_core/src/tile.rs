@@ -160,8 +160,17 @@ impl TileStore {
     /// `wrap_x` is enabled.
     #[inline]
     pub fn idx(&self, x: u32, y: u32) -> usize {
-        let x = if self.wrap_x { x % self.width } else { x };
-        let y = if self.wrap_y { y % self.height } else { y };
+        // Coordinates are nearly always on the map already: divide only when not
+        let x = if self.wrap_x && x >= self.width {
+            x % self.width
+        } else {
+            x
+        };
+        let y = if self.wrap_y && y >= self.height {
+            y % self.height
+        } else {
+            y
+        };
         (y * self.width + x) as usize
     }
 
@@ -186,17 +195,9 @@ impl TileStore {
     /// Returns the tile at (x + dx, y + dy), wrapped around the map where it
     /// wraps, or None if that is off the map.
     pub fn offset(&self, x: u32, y: u32, dx: i32, dy: i32) -> Option<TileCoord> {
-        let shift = |pos: u32, delta: i32, size: u32, wraps: bool| {
-            let (shifted, size) = (pos as i64 + delta as i64, size as i64);
-            if (0..size).contains(&shifted) {
-                Some(shifted as u32)
-            } else {
-                wraps.then(|| shifted.rem_euclid(size) as u32)
-            }
-        };
         Some(TileCoord {
-            x: shift(x, dx, self.width, self.wrap_x)?,
-            y: shift(y, dy, self.height, self.wrap_y)?,
+            x: shifted(x, dx, self.width, self.wrap_x)?,
+            y: shifted(y, dy, self.height, self.wrap_y)?,
         })
     }
 
@@ -276,11 +277,92 @@ impl TileStore {
         let idx = self.vis_idx(player, x, y);
         self.visibility[idx] = vis;
     }
+
+    /// Sets the visibility, for a player, of every tile that `offset` reaches
+    /// within `range` steps of (x, y): the square around it, less what is off
+    /// the map.
+    pub fn set_visibility_around(
+        &mut self,
+        player: PlayerId,
+        (x, y): (u32, u32),
+        range: i32,
+        vis: Visibility,
+    ) {
+        let (width, height) = (self.width, self.height);
+        let (wrap_x, wrap_y) = (self.wrap_x, self.wrap_y);
+        let visibility = self.player_visibility_mut(player);
+        for dy in -range..=range {
+            let Some(row) = shifted(y, dy, height, wrap_y) else {
+                continue;
+            };
+            let row = (row * width) as usize;
+            for dx in -range..=range {
+                if let Some(column) = shifted(x, dx, width, wrap_x) {
+                    visibility[row + column as usize] = vis;
+                }
+            }
+        }
+    }
+}
+
+/// A position along one axis of the map moved by `delta`: wrapped around where
+/// the map wraps along that axis, and None off its end where it does not.
+#[inline]
+fn shifted(pos: u32, delta: i32, size: u32, wraps: bool) -> Option<u32> {
+    let (shifted, size) = (pos as i64 + delta as i64, size as i64);
+    if (0..size).contains(&shifted) {
+        Some(shifted as u32)
+    } else {
+        wraps.then(|| shifted.rem_euclid(size) as u32)
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// What `set_visibility_around` must mark: each tile that `offset` reaches.
+    fn seen_by_offsets(store: &TileStore, (x, y): (u32, u32), range: i32) -> Vec<bool> {
+        let mut seen = vec![false; store.terrain.len()];
+        for dy in -range..=range {
+            for dx in -range..=range {
+                if let Some(tile) = store.offset(x, y, dx, dy) {
+                    seen[store.idx(tile.x, tile.y)] = true;
+                }
+            }
+        }
+        seen
+    }
+
+    #[test]
+    fn test_visibility_around_a_tile_matches_the_tiles_within_reach() {
+        let wraps = [(false, false), (true, false), (false, true), (true, true)];
+        let centers = [(0, 0), (6, 4), (3, 2), (6, 0), (0, 4)];
+        for (wrap_x, wrap_y) in wraps {
+            for center in centers {
+                for range in [0, 1, 2, 9] {
+                    let mut store = TileStore::new(7, 5, wrap_x, wrap_y, Terrain::Grassland, 2);
+                    let player = PlayerId(1);
+                    store.set_visibility_around(player, center, range, Visibility::Visible);
+                    let seen: Vec<bool> = store
+                        .player_visibility(player)
+                        .iter()
+                        .map(|vis| *vis == Visibility::Visible)
+                        .collect();
+                    assert_eq!(
+                        seen,
+                        seen_by_offsets(&store, center, range),
+                        "wrap {wrap_x} {wrap_y}, center {center:?}, range {range}"
+                    );
+                    // The other player's map is not touched
+                    assert!(store
+                        .player_visibility(PlayerId(0))
+                        .iter()
+                        .all(|vis| *vis == Visibility::Unseen));
+                }
+            }
+        }
+    }
 
     #[test]
     fn test_river_is_marked_on_both_sides_of_its_edge() {
