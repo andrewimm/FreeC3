@@ -32,6 +32,9 @@ use crate::ui_component::StateStore;
 use crate::ui_layer::{LayerEvent, PopupMenu, PopupMenuItem, UILayer};
 use crate::{AI_STEP_INTERVAL, MAP_HEIGHT, MAP_WIDTH, MAX_TURNS, NUM_PLAYERS, SEED};
 
+/// Where the debug console's `save` writes the game when it is given no path.
+const DEFAULT_SAVE: &str = "freec3_save.json";
+
 pub struct GameState {
     pub engine: Engine,
     pub agents: Vec<Box<dyn Agent>>,
@@ -97,7 +100,8 @@ pub struct GameState {
 }
 
 impl GameState {
-    /// With `auto_play` every player is an AI and the user only watches.
+    /// A new game. With `auto_play` every player is an AI and the user only
+    /// watches.
     pub fn new(auto_play: bool) -> Self {
         let config = GameConfig {
             world: WorldConfig {
@@ -113,22 +117,31 @@ impl GameState {
             max_turns: Some(MAX_TURNS),
         };
 
-        let engine = Engine::new_game(&config).unwrap();
-        let agents: Vec<Box<dyn Agent>> = (0..NUM_PLAYERS)
+        Self::with_engine(Engine::new_game(&config).unwrap(), auto_play)
+    }
+
+    /// The client's state around a game that is under way: a new one, or one
+    /// that was loaded.
+    pub fn with_engine(engine: Engine, auto_play: bool) -> Self {
+        let (players, width, height, wrap_x, wrap_y) = {
+            let world = engine.world().borrow();
+            let tiles = &world.tiles;
+            (
+                world.players.len() as u64,
+                tiles.width,
+                tiles.height,
+                tiles.wrap_x,
+                tiles.wrap_y,
+            )
+        };
+        let agents: Vec<Box<dyn Agent>> = (0..players)
             .map(|i| {
-                let agent_seed = SEED.wrapping_add(i as u64);
+                let agent_seed = SEED.wrapping_add(i);
                 Box::new(SimpleAgent::new(ChaCha8Rng::seed_from_u64(agent_seed))) as Box<dyn Agent>
             })
             .collect();
 
-        let camera = Camera::new(
-            MAP_WIDTH as f32,
-            MAP_HEIGHT as f32,
-            1280.0,
-            720.0,
-            config.world.wrap_x,
-            config.world.wrap_y,
-        );
+        let camera = Camera::new(width as f32, height as f32, 1280.0, 720.0, wrap_x, wrap_y);
 
         let mut game = GameState {
             engine,
@@ -1110,11 +1123,31 @@ impl GameState {
                     "Fog of war restored.".to_string()
                 }
             }
-            "help" => "Commands: reveal, help".to_string(),
-            _ => format!("Unknown command: {command}"),
+            "help" => "Commands: reveal, save [file], help".to_string(),
+            _ => match command.split_once(' ').unwrap_or((command, "")) {
+                ("save", path) => self.save_to(path.trim()),
+                _ => format!("Unknown command: {command}"),
+            },
         };
         if let Some(UILayer::DebugTerminal { output_lines, .. }) = self.ui_layers.last_mut() {
             output_lines.push(response);
+        }
+    }
+
+    /// Writes the game to a file that `--load` starts from, and says how it
+    /// went. Without a path the file is `DEFAULT_SAVE` in the working directory.
+    fn save_to(&self, path: &str) -> String {
+        let path = match path {
+            "" => DEFAULT_SAVE,
+            path => path,
+        };
+        let saved = match self.engine.save_game() {
+            Ok(saved) => saved,
+            Err(error) => return format!("Not saved: {error}"),
+        };
+        match std::fs::write(path, saved.to_json()) {
+            Ok(()) => format!("Saved to {path}."),
+            Err(error) => format!("Not saved to {path}: {error}"),
         }
     }
 
@@ -1301,6 +1334,73 @@ mod tests {
         let found_city = Command::PerformAction { unit_id, action_id };
         let result = game.submit(game.viewing_player, found_city);
         assert!(result.errors.is_empty(), "{:?}", result.errors);
+    }
+
+    /// A game on a small map of its own, as `--load` would start it.
+    fn loaded_game() -> GameState {
+        let engine = Engine::load_json(
+            r#"{
+                "map": {"width": 12, "height": 8},
+                "players": [{}, {}],
+                "units": [
+                    {"type": "warrior", "owner": 0, "at": [9, 6]},
+                    {"type": "warrior", "owner": 1, "at": [2, 2]}
+                ],
+                "cities": [{"name": "Rome", "owner": 0, "at": [8, 5]}]
+            }"#,
+        )
+        .expect("the scenario loads");
+        GameState::with_engine(engine, false)
+    }
+
+    #[test]
+    fn test_a_loaded_game_is_shown_at_the_size_of_its_own_map() {
+        let mut game = loaded_game();
+        assert_eq!(game.agents.len(), 2, "an agent for each of its players");
+        let view = game.view();
+        assert_eq!((view.map_width, view.map_height), (12, 8));
+        // The first unit of the player is selected, and the camera is on it
+        let selected = game.input.selected_unit.expect("a unit is selected");
+        let unit = view.known_units.iter().find(|unit| unit.id == selected);
+        assert_eq!(
+            unit.map(|unit| unit.position),
+            Some(TileCoord { x: 9, y: 6 })
+        );
+        let camera = &game.camera;
+        let (x, y) = (camera.viewport_width / 2.0, camera.viewport_height / 2.0);
+        let center = camera.screen_to_tile(x, y, 12, 8).expect("a tile is there");
+        assert!(center.x.abs_diff(9) <= 3 && center.y.abs_diff(6) <= 3);
+    }
+
+    #[test]
+    fn test_the_console_saves_a_game_that_loads_again() {
+        let mut game = loaded_game();
+        let path = std::env::temp_dir().join(format!("fc3_desktop_save_{}", std::process::id()));
+        let path = path.to_string_lossy().to_string();
+        game.ui_layers.push(UILayer::DebugTerminal {
+            input_buffer: String::new(),
+            output_lines: Vec::new(),
+            screen_w: 1280.0,
+            screen_h: 720.0,
+        });
+
+        game.process_debug_command(&format!("save {path}"));
+        let json = std::fs::read_to_string(&path);
+        std::fs::remove_file(&path).ok();
+        let Some(UILayer::DebugTerminal { output_lines, .. }) = game.ui_layers.last() else {
+            panic!("the console is open");
+        };
+        assert_eq!(output_lines.as_slice(), [format!("Saved to {path}.")]);
+
+        let again = Engine::load_json(&json.expect("the file is written")).expect("it loads");
+        assert_eq!(again.save_game().ok(), game.engine.save_game().ok());
+
+        // Somewhere that cannot be written to is said, and is no crash
+        game.process_debug_command("save /no/such/directory/game.json");
+        let Some(UILayer::DebugTerminal { output_lines, .. }) = game.ui_layers.last() else {
+            panic!("the console is open");
+        };
+        assert!(output_lines[1].starts_with("Not saved to /no/such/directory/game.json"));
     }
 
     #[test]

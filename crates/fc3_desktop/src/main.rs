@@ -9,7 +9,9 @@ use winit::event_loop::{ActiveEventLoop, EventLoop};
 use winit::keyboard::PhysicalKey;
 use winit::window::{WindowAttributes, WindowId};
 
+use fc3_core::engine::Engine;
 use fc3_core::protocol::{AvailableCommand, Command, PlayerView};
+use fc3_core::save::SavedGame;
 use fc3_core::tile::Vegetation;
 use fc3_core::types::TileCoord;
 
@@ -247,14 +249,17 @@ struct DesktopApp {
     render_state: Option<RenderState>,
     game_state: Option<GameState>,
     resource_dir: Option<PathBuf>,
+    /// A game that `--load` read, until the window is there to show it in
+    loaded: Option<Engine>,
 }
 
 impl DesktopApp {
-    fn new(resource_dir: Option<PathBuf>) -> Self {
+    fn new(resource_dir: Option<PathBuf>, loaded: Option<Engine>) -> Self {
         DesktopApp {
             render_state: None,
             game_state: None,
             resource_dir,
+            loaded,
         }
     }
 }
@@ -293,7 +298,10 @@ impl ApplicationHandler for DesktopApp {
 
         // AUTOPLAY=1 for spectator mode, default is human play
         let auto_play = std::env::var("AUTOPLAY").is_ok_and(|v| v == "1");
-        let mut game = GameState::new(auto_play);
+        let mut game = match self.loaded.take() {
+            Some(engine) => GameState::with_engine(engine, auto_play),
+            None => GameState::new(auto_play),
+        };
         game.city_screen_art = renderer.has_city_screen();
 
         // Load per-unit-type sprite atlases now that the engine knows which unit types exist
@@ -407,8 +415,12 @@ impl ApplicationHandler for DesktopApp {
 
                 // Only update hovered tile in overworld
                 if matches!(game.active_screen, UIScreen::Overworld) {
+                    let (map_width, map_height) = {
+                        let world = game.engine.world().borrow();
+                        (world.tiles.width, world.tiles.height)
+                    };
                     game.input.hovered_tile =
-                        game.camera.screen_to_tile(sx, sy, MAP_WIDTH, MAP_HEIGHT);
+                        game.camera.screen_to_tile(sx, sy, map_width, map_height);
 
                     // Update hovered action box and menu button (only when nothing covers them)
                     if !game.modal_open() {
@@ -1483,30 +1495,52 @@ fn build_menu_boxes(atlas_w: u32, atlas_h: u32) -> Vec<UIBox> {
     boxes
 }
 
+/// Reads a saved game from a file. The game goes on without a limit of turns,
+/// whatever limit it was saved with: this client has no use for one.
+fn load_game(path: &std::path::Path) -> Result<Engine, String> {
+    let json = std::fs::read_to_string(path).map_err(|error| error.to_string())?;
+    let mut saved = SavedGame::from_json(&json).map_err(|error| error.to_string())?;
+    saved.max_turns = None;
+    Engine::load_game(&saved).map_err(|error| error.to_string())
+}
+
 fn main() {
     env_logger::init();
     log::info!("FreeC3 Desktop Viewer starting...");
 
-    // Parse --resource-dir from CLI args, fallback to RESOURCE_DIR env var
-    let resource_dir = {
+    // --resource-dir, with the RESOURCE_DIR env var to fall back on, and --load
+    let (resource_dir, load_path) = {
         let args: Vec<String> = std::env::args().collect();
         let mut dir: Option<PathBuf> = None;
+        let mut load: Option<PathBuf> = None;
         let mut i = 1;
         while i < args.len() {
-            if args[i] == "--resource-dir" && i + 1 < args.len() {
-                dir = Some(PathBuf::from(&args[i + 1]));
-                i += 2;
-            } else {
-                i += 1;
+            let value = args.get(i + 1).map(PathBuf::from);
+            match (args[i].as_str(), value) {
+                ("--resource-dir", Some(path)) => dir = Some(path),
+                ("--load", Some(path)) => load = Some(path),
+                _ => {
+                    i += 1;
+                    continue;
+                }
             }
+            i += 2;
         }
         if dir.is_none() {
             if let Ok(val) = std::env::var("RESOURCE_DIR") {
                 dir = Some(PathBuf::from(val));
             }
         }
-        dir
+        (dir, load)
     };
+    // A game to go on with, read before there is a window to show it in
+    let loaded = load_path.map(|path| match load_game(&path) {
+        Ok(engine) => engine,
+        Err(error) => {
+            eprintln!("Cannot load {}: {error}", path.display());
+            std::process::exit(1);
+        }
+    });
     if let Some(ref dir) = resource_dir {
         log::info!("Resource directory: {}", dir.display());
     }
@@ -1514,6 +1548,6 @@ fn main() {
     let event_loop = EventLoop::new().unwrap();
     event_loop.set_control_flow(winit::event_loop::ControlFlow::Poll);
 
-    let mut app = DesktopApp::new(resource_dir);
+    let mut app = DesktopApp::new(resource_dir, loaded);
     event_loop.run_app(&mut app).unwrap();
 }

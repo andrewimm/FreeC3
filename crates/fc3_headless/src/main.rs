@@ -12,6 +12,7 @@ use fc3_core::engine::{Engine, GameConfig, GameLog};
 
 use display::{format_event, render_ascii};
 use fc3_core::protocol::{Command, Event};
+use fc3_core::save::SavedGame;
 use fc3_core::types::PlayerId;
 use fc3_core::world::WorldConfig;
 
@@ -34,9 +35,10 @@ struct Cli {
     #[arg(long, default_value_t = 2)]
     players: u8,
 
-    /// Maximum number of turns before game ends
-    #[arg(long, default_value_t = 50)]
-    max_turns: u32,
+    /// The last turn of the game [default: 50, or for a loaded game the limit
+    /// it was saved with]
+    #[arg(long)]
+    max_turns: Option<u32>,
 
     /// Print ASCII map and all events every turn
     #[arg(short, long)]
@@ -61,7 +63,19 @@ struct Cli {
     /// Replay a game log from a JSON file
     #[arg(long)]
     replay: Option<String>,
+
+    /// Play on from a saved game instead of starting a new one
+    #[arg(long)]
+    load: Option<String>,
+
+    /// Save the game to a JSON file when it ends, for --load here or in the
+    /// desktop client
+    #[arg(long)]
+    save: Option<String>,
 }
+
+/// The last turn of a new game when --max-turns does not say.
+const DEFAULT_MAX_TURNS: u32 = 50;
 
 fn make_config(cli: &Cli, seed: u64) -> GameConfig {
     GameConfig {
@@ -75,8 +89,20 @@ fn make_config(cli: &Cli, seed: u64) -> GameConfig {
         },
         mod_paths: vec!["base".to_string()],
         units_per_player: vec!["warrior".to_string(), "settler".to_string()],
-        max_turns: Some(cli.max_turns),
+        max_turns: Some(cli.max_turns.unwrap_or(DEFAULT_MAX_TURNS)),
     }
+}
+
+/// Reads the game that --load names. It ends at the turn --max-turns gives, or
+/// else when the saved game does.
+fn load_game(cli: &Cli, path: &str) -> Result<Engine, String> {
+    let json = std::fs::read_to_string(path).map_err(|error| error.to_string())?;
+    let mut saved = SavedGame::from_json(&json).map_err(|error| error.to_string())?;
+    saved.max_turns = cli.max_turns.or(saved.max_turns);
+    if saved.max_turns.is_none() {
+        return Err("the saved game has no last turn: give one with --max-turns".to_string());
+    }
+    Engine::load_game(&saved).map_err(|error| error.to_string())
 }
 
 struct GameResult {
@@ -93,21 +119,24 @@ fn wait_for_enter() {
     let _ = stdin.lock().lines().next();
 }
 
-/// Plays one game to the end. The engine is returned for the caller to take the log from.
+/// Plays a game to the end. The engine is returned for the caller to take the
+/// log or a saved game from.
 fn run_game(
-    config: &GameConfig,
+    mut engine: Engine,
     agents: &mut [Box<dyn Agent>],
     verbose: bool,
     quiet: bool,
     step: bool,
 ) -> (GameResult, Engine) {
-    let mut engine = Engine::new_game(config).unwrap();
-    let num_players = config.world.num_players as usize;
+    let (num_players, seed) = {
+        let world = engine.world().borrow();
+        (world.players.len(), world.rng_seed)
+    };
     let mut combats = 0u32;
     let show = verbose || step;
 
     if show {
-        print_map(&engine, config, step);
+        print_map(&engine, step);
     }
 
     while engine.is_game_over().is_none() {
@@ -137,7 +166,7 @@ fn run_game(
             }
 
             if show {
-                print_events(&engine, config, &result.events, step);
+                print_events(&engine, &result.events, step);
             }
 
             if is_end_turn {
@@ -149,7 +178,7 @@ fn run_game(
                 // Safety cap to prevent infinite loops
                 let result = engine.submit_command(current, Command::EndTurn);
                 if show {
-                    print_events(&engine, config, &result.events, step);
+                    print_events(&engine, &result.events, step);
                 }
                 break;
             }
@@ -169,31 +198,28 @@ fn run_game(
         unit_counts: (0..num_players)
             .map(|p| count_units(&engine, PlayerId(p as u8)))
             .collect(),
-        seed: config.world.seed,
+        seed,
     };
     (result, engine)
 }
 
 /// Prints the map as the current player sees it, then waits if stepping.
-fn print_map(engine: &Engine, config: &GameConfig, step: bool) {
+fn print_map(engine: &Engine, step: bool) {
     let view = engine.player_view(engine.current_player());
-    println!(
-        "{}",
-        render_ascii(&view, config.world.width, config.world.height)
-    );
+    println!("{}", render_ascii(&view, view.map_width, view.map_height));
     if step {
         wait_for_enter();
     }
 }
 
 /// Prints the events of a command, followed by the map if a new turn started.
-fn print_events(engine: &Engine, config: &GameConfig, events: &[Event], step: bool) {
+fn print_events(engine: &Engine, events: &[Event], step: bool) {
     for event in events {
         println!("{}", format_event(event));
     }
     for event in events {
         if matches!(event, Event::TurnStarted { .. }) {
-            print_map(engine, config, step);
+            print_map(engine, step);
         }
     }
 }
@@ -250,7 +276,8 @@ fn run_batch(cli: &Cli, count: u32) {
 
         let game_result = panic::catch_unwind(panic::AssertUnwindSafe(|| {
             let mut agents = make_agents(cli.players, seed);
-            run_game(&config, &mut agents, false, true, false).0
+            let engine = Engine::new_game(&config).unwrap();
+            run_game(engine, &mut agents, false, true, false).0
         }));
 
         match game_result {
@@ -374,16 +401,35 @@ fn main() {
         return;
     }
 
-    // Single game mode
+    // Single game mode: a new game, or one that was saved
     let config = make_config(&cli, cli.seed);
-    let mut agents = make_agents(cli.players, cli.seed);
-    let (result, engine) = run_game(&config, &mut agents, cli.verbose, cli.quiet, cli.step);
+    let engine = match &cli.load {
+        Some(path) => load_game(&cli, path).unwrap_or_else(|error| {
+            eprintln!("Cannot load {path}: {error}");
+            std::process::exit(1);
+        }),
+        None => Engine::new_game(&config).unwrap(),
+    };
+    let players = engine.world().borrow().players.len() as u8;
+    let mut agents = make_agents(players, cli.seed);
+    let (result, engine) = run_game(engine, &mut agents, cli.verbose, cli.quiet, cli.step);
     print_summary(&result);
 
     if let Some(path) = &cli.save_log {
-        let log = engine.to_game_log(&config);
-        let json = serde_json::to_string_pretty(&log).unwrap();
-        std::fs::write(path, json).unwrap();
-        println!("Game log saved to: {}", path);
+        if cli.load.is_some() {
+            // A log replays a game from its first turn, which this one did not
+            // start from
+            eprintln!("No game log for a loaded game: save it with --save instead.");
+        } else {
+            let log = engine.to_game_log(&config);
+            let json = serde_json::to_string_pretty(&log).unwrap();
+            std::fs::write(path, json).unwrap();
+            println!("Game log saved to: {}", path);
+        }
+    }
+    if let Some(path) = &cli.save {
+        let saved = engine.save_game().unwrap();
+        std::fs::write(path, saved.to_json()).unwrap();
+        println!("Game saved to: {}", path);
     }
 }
