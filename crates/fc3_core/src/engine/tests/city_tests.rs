@@ -1493,7 +1493,7 @@ fn test_city_defense_bonus_in_combat() {
 
     // Run multiple seeded games to verify defense bonus kicks in
     // Just verify the combat runs without error; the bonus is applied via Lua hook
-    let result = engine.submit_command(PlayerId(0), Command::AttackUnit { attacker, defender });
+    let result = engine.submit_command(PlayerId(0), attack_on(&engine, attacker, defender));
     assert!(result.is_ok());
 
     // Verify combat events include CombatStarted + CombatResolved
@@ -1568,7 +1568,7 @@ fn test_city_capture_on_defeating_last_defender() {
 
     // Attack! With 1HP defender, attacker should win most of the time
     // Use a specific seed that guarantees attacker wins
-    let result = engine.submit_command(PlayerId(0), Command::AttackUnit { attacker, defender });
+    let result = engine.submit_command(PlayerId(0), attack_on(&engine, attacker, defender));
     assert!(result.is_ok());
 
     // Check if attacker won
@@ -1666,7 +1666,7 @@ fn test_city_capture_reduces_population() {
         }
     }
 
-    let result = engine.submit_command(PlayerId(0), Command::AttackUnit { attacker, defender });
+    let result = engine.submit_command(PlayerId(0), attack_on(&engine, attacker, defender));
 
     let attacker_won = result
         .events
@@ -1803,7 +1803,7 @@ fn conquer_city(engine: &mut Engine) -> (crate::id::CityId, Vec<Event>) {
     let defender = spawn_warrior(engine, PlayerId(1), TileCoord { x: 5, y: 5 });
     let attacker = spawn_warrior(engine, PlayerId(0), TileCoord { x: 4, y: 5 });
 
-    let result = engine.submit_command(PlayerId(0), Command::AttackUnit { attacker, defender });
+    let result = engine.submit_command(PlayerId(0), attack_on(&engine, attacker, defender));
     assert!(result.is_ok(), "attack should succeed: {:?}", result.errors);
     (city_id, result.events)
 }

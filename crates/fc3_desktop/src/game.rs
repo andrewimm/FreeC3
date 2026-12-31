@@ -673,10 +673,7 @@ impl GameState {
             .find(|u| u.position == target && u.owner != self.viewing_player);
 
         let cmd = match enemy_on_target {
-            Some(enemy) if adjacent => Command::AttackUnit {
-                attacker: unit_id,
-                defender: enemy.id,
-            },
+            Some(_) if adjacent => Command::Attack { unit_id, target },
             _ => Command::MoveUnit {
                 unit_id,
                 destination: target,

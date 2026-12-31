@@ -63,6 +63,16 @@ fn spawn_warrior(engine: &Engine, owner: PlayerId, pos: TileCoord) -> GenId {
     id
 }
 
+/// The command for a unit to attack the tile that another stands on.
+fn attack_on(engine: &Engine, attacker: GenId, defender: GenId) -> Command {
+    let world = engine.world.borrow();
+    let idx = world.units.get(defender).expect("the defender is alive");
+    Command::Attack {
+        unit_id: attacker,
+        target: world.units.position[idx],
+    }
+}
+
 fn spawn_settler(engine: &Engine, owner: PlayerId, pos: TileCoord) -> GenId {
     let id = {
         let mut world = engine.world.borrow_mut();

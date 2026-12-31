@@ -1,5 +1,44 @@
--- combat.lua — Combat resolution for the base mod.
--- Implements Civ3-style combat rounds and defense bonuses.
+-- combat.lua — Combat for the base mod: who may attack what, who answers an
+-- attack on a tile, what each side fights with, and the rounds of the fight.
+
+-- A unit attacks where it lives: one of the land a tile of land, a ship a tile
+-- of water. A unit without strength in attack attacks nothing.
+register_hook("on_can_attack", function(ctx)
+    local at_sea = is_water(ctx.target_terrain)
+    if ctx.attacker_strength <= 0 then
+        ctx.blocked = true
+        ctx.reason = "this unit cannot attack"
+    elseif ctx.attacker_class == "land" and at_sea then
+        ctx.blocked = true
+        ctx.reason = "units of the land cannot attack a unit at sea"
+    elseif ctx.attacker_class == "sea" and not at_sea then
+        ctx.blocked = true
+        ctx.reason = "ships cannot attack a unit on land"
+    end
+    return ctx
+end)
+
+-- Whether candidate `a` would stand an attack better than `b`: by its strength
+-- against what the attacker brings, and by the hit points it has left
+local function stands_better(a, b)
+    return a.defender_strength * a.hp * b.attacker_strength
+        > b.defender_strength * b.hp * a.attacker_strength
+end
+
+-- An attack on a tile is answered by the unit there that stands it best; among
+-- equals, by the first
+register_hook("on_choose_defender", function(ctx)
+    local best = nil
+    for _, candidate in ipairs(ctx.candidates) do
+        if not best or stands_better(candidate, best) then
+            best = candidate
+        end
+    end
+    if best then
+        ctx.defender_id = best.unit_id
+    end
+    return ctx
+end)
 
 -- Strengths are whole numbers, and only their ratio decides a fight. A defense
 -- bonus of num/den is therefore applied by multiplying the defender by num and
@@ -9,8 +48,8 @@ local function scale_defender(ctx, num, den)
     ctx.attacker_strength = ctx.attacker_strength * den
 end
 
--- Terrain defense bonus (priority 40, before resolution)
-register_hook("on_pre_combat", function(ctx)
+-- Terrain defense bonus (priority 40)
+register_hook("on_calculate_combat_strength", function(ctx)
     local vegetation = ctx.defender_vegetation or "none"
 
     -- In quarters: hills give 50%, forest and jungle 25%, a river the attacker
@@ -35,15 +74,15 @@ register_hook("on_pre_combat", function(ctx)
 end, 40)
 
 -- City defense bonus of 50% (priority 42, after terrain but before fortification)
-register_hook("on_pre_combat", function(ctx)
+register_hook("on_calculate_combat_strength", function(ctx)
     if ctx.defender_in_city then
         scale_defender(ctx, 3, 2)
     end
     return ctx
 end, 42)
 
--- Fortification defense bonus of 25% (priority 45, before resolution)
-register_hook("on_pre_combat", function(ctx)
+-- Fortification defense bonus of 25% (priority 45)
+register_hook("on_calculate_combat_strength", function(ctx)
     if ctx.defender_fortified then
         scale_defender(ctx, 5, 4)
     end

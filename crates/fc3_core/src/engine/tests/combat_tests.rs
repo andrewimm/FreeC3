@@ -7,7 +7,7 @@ fn test_combat_basic_warrior_vs_warrior() {
     let attacker = spawn_warrior(&engine, PlayerId(0), TileCoord { x: 5, y: 5 });
     let defender = spawn_warrior(&engine, PlayerId(1), TileCoord { x: 5, y: 6 });
 
-    let result = engine.submit_command(PlayerId(0), Command::AttackUnit { attacker, defender });
+    let result = engine.submit_command(PlayerId(0), attack_on(&engine, attacker, defender));
     assert!(result.is_ok(), "combat should succeed: {:?}", result.errors);
 
     // Should have CombatStarted, some CombatRound(s), CombatResolved, UnitDestroyed
@@ -61,7 +61,7 @@ fn test_combat_attacker_moves_to_defender_tile_on_win() {
     let defender = spawn_warrior(&engine, PlayerId(1), TileCoord { x: 5, y: 6 });
     let defender_pos = TileCoord { x: 5, y: 6 };
 
-    let result = engine.submit_command(PlayerId(0), Command::AttackUnit { attacker, defender });
+    let result = engine.submit_command(PlayerId(0), attack_on(&engine, attacker, defender));
     assert!(result.is_ok());
 
     let world = engine.world.borrow();
@@ -107,7 +107,7 @@ fn test_combat_terrain_defense_bonus_hill() {
         let attacker = spawn_warrior(&engine, PlayerId(0), TileCoord { x: 5, y: 5 });
         let defender = spawn_warrior(&engine, PlayerId(1), TileCoord { x: 5, y: 6 });
 
-        engine.submit_command(PlayerId(0), Command::AttackUnit { attacker, defender });
+        engine.submit_command(PlayerId(0), attack_on(&engine, attacker, defender));
 
         let world = engine.world.borrow();
         if world.units.is_alive(defender) {
@@ -152,7 +152,7 @@ fn test_combat_fortification_bonus() {
             world.units.fortified[idx] = true;
         }
 
-        engine.submit_command(PlayerId(0), Command::AttackUnit { attacker, defender });
+        engine.submit_command(PlayerId(0), attack_on(&engine, attacker, defender));
 
         let world = engine.world.borrow();
         if world.units.is_alive(defender) {
@@ -217,7 +217,7 @@ fn test_combat_unequal_units_swordsman_vs_warrior() {
         };
         let defender = spawn_warrior(&engine, PlayerId(1), TileCoord { x: 5, y: 6 });
 
-        engine.submit_command(PlayerId(0), Command::AttackUnit { attacker, defender });
+        engine.submit_command(PlayerId(0), attack_on(&engine, attacker, defender));
 
         let world = engine.world().borrow();
         if world.units.is_alive(attacker) {
@@ -237,13 +237,7 @@ fn test_combat_attack_own_unit_rejected() {
     let uid1 = spawn_warrior(&engine, PlayerId(0), TileCoord { x: 5, y: 5 });
     let uid2 = spawn_warrior(&engine, PlayerId(0), TileCoord { x: 5, y: 6 });
 
-    let result = engine.submit_command(
-        PlayerId(0),
-        Command::AttackUnit {
-            attacker: uid1,
-            defender: uid2,
-        },
-    );
+    let result = engine.submit_command(PlayerId(0), attack_on(&engine, uid1, uid2));
     assert!(!result.is_ok());
     assert_eq!(result.errors[0], GameError::InvalidTarget);
 }
@@ -254,7 +248,7 @@ fn test_combat_attack_non_adjacent_rejected() {
     let attacker = spawn_warrior(&engine, PlayerId(0), TileCoord { x: 0, y: 0 });
     let defender = spawn_warrior(&engine, PlayerId(1), TileCoord { x: 5, y: 5 });
 
-    let result = engine.submit_command(PlayerId(0), Command::AttackUnit { attacker, defender });
+    let result = engine.submit_command(PlayerId(0), attack_on(&engine, attacker, defender));
     assert!(!result.is_ok());
     assert_eq!(result.errors[0], GameError::InvalidTarget);
 }
@@ -272,7 +266,7 @@ fn test_combat_attack_with_zero_movement_rejected() {
         world.units.movement[idx] = 0;
     }
 
-    let result = engine.submit_command(PlayerId(0), Command::AttackUnit { attacker, defender });
+    let result = engine.submit_command(PlayerId(0), attack_on(&engine, attacker, defender));
     assert!(!result.is_ok());
     assert_eq!(result.errors[0], GameError::NotEnoughMovement);
 }
@@ -286,13 +280,7 @@ fn test_combat_attack_invalid_unit_rejected() {
     };
     let defender = spawn_warrior(&engine, PlayerId(1), TileCoord { x: 5, y: 6 });
 
-    let result = engine.submit_command(
-        PlayerId(0),
-        Command::AttackUnit {
-            attacker: invalid_uid,
-            defender,
-        },
-    );
+    let result = engine.submit_command(PlayerId(0), attack_on(&engine, invalid_uid, defender));
     assert!(!result.is_ok());
     assert_eq!(result.errors[0], GameError::InvalidUnit);
 }
@@ -307,7 +295,7 @@ fn test_combat_destroyed_unit_not_in_player_view() {
     engine.update_visibility(PlayerId(0));
     engine.update_visibility(PlayerId(1));
 
-    engine.submit_command(PlayerId(0), Command::AttackUnit { attacker, defender });
+    engine.submit_command(PlayerId(0), attack_on(&engine, attacker, defender));
 
     let world = engine.world.borrow();
     let attacker_alive = world.units.is_alive(attacker);
@@ -334,7 +322,7 @@ fn test_combat_destroyed_unit_stale_id_returns_none() {
     let attacker = spawn_warrior(&engine, PlayerId(0), TileCoord { x: 5, y: 5 });
     let defender = spawn_warrior(&engine, PlayerId(1), TileCoord { x: 5, y: 6 });
 
-    engine.submit_command(PlayerId(0), Command::AttackUnit { attacker, defender });
+    engine.submit_command(PlayerId(0), attack_on(&engine, attacker, defender));
 
     let world = engine.world.borrow();
     let dead_id = if world.units.is_alive(attacker) {
@@ -366,7 +354,7 @@ fn test_combat_fog_of_war_updates_after_destruction() {
         );
     }
 
-    engine.submit_command(PlayerId(0), Command::AttackUnit { attacker, defender });
+    engine.submit_command(PlayerId(0), attack_on(&engine, attacker, defender));
 
     let world = engine.world.borrow();
     if !world.units.is_alive(defender) {
@@ -388,7 +376,7 @@ fn test_combat_deterministic_replay() {
     let defender = spawn_warrior(&engine, PlayerId(1), TileCoord { x: 5, y: 6 });
 
     // Attack
-    let result1 = engine.submit_command(PlayerId(0), Command::AttackUnit { attacker, defender });
+    let result1 = engine.submit_command(PlayerId(0), attack_on(&engine, attacker, defender));
     assert!(result1.is_ok());
 
     // Capture state
@@ -407,13 +395,7 @@ fn test_combat_deterministic_replay() {
     let attacker2 = spawn_warrior(&engine2, PlayerId(0), TileCoord { x: 5, y: 5 });
     let defender2 = spawn_warrior(&engine2, PlayerId(1), TileCoord { x: 5, y: 6 });
 
-    let result2 = engine2.submit_command(
-        PlayerId(0),
-        Command::AttackUnit {
-            attacker: attacker2,
-            defender: defender2,
-        },
-    );
+    let result2 = engine2.submit_command(PlayerId(0), attack_on(&engine2, attacker2, defender2));
     assert!(result2.is_ok());
 
     let world2 = engine2.world.borrow();
@@ -439,7 +421,7 @@ fn test_combat_movement_set_to_zero_after_attack() {
     let attacker = spawn_warrior(&engine, PlayerId(0), TileCoord { x: 5, y: 5 });
     let defender = spawn_warrior(&engine, PlayerId(1), TileCoord { x: 5, y: 6 });
 
-    engine.submit_command(PlayerId(0), Command::AttackUnit { attacker, defender });
+    engine.submit_command(PlayerId(0), attack_on(&engine, attacker, defender));
 
     let world = engine.world.borrow();
     if world.units.is_alive(attacker) {
@@ -647,7 +629,8 @@ fn test_available_commands_unit_surrounded_by_ocean() {
 fn test_available_commands_attack_adjacent_enemy() {
     let engine = Engine::new_game(&test_config()).unwrap();
     let uid = spawn_warrior(&engine, PlayerId(0), TileCoord { x: 5, y: 5 });
-    let enemy = spawn_warrior(&engine, PlayerId(1), TileCoord { x: 5, y: 6 });
+    let enemy_tile = TileCoord { x: 5, y: 6 };
+    spawn_warrior(&engine, PlayerId(1), enemy_tile);
     // Make enemy visible
     {
         let mut world = engine.world.borrow_mut();
@@ -658,7 +641,7 @@ fn test_available_commands_attack_adjacent_enemy() {
     let cmds = engine.available_commands(PlayerId(0));
     let has_attack = cmds.iter().any(|c| match c {
         AvailableCommand::Attack { unit_id, targets } => {
-            *unit_id == uid && targets.contains(&enemy)
+            *unit_id == uid && targets == &[enemy_tile]
         }
         _ => false,
     });
@@ -718,7 +701,7 @@ fn test_elimination_last_unit_killed() {
         world.units.max_hp[idx] = 100;
     }
 
-    let result = engine.submit_command(PlayerId(0), Command::AttackUnit { attacker, defender });
+    let result = engine.submit_command(PlayerId(0), attack_on(&engine, attacker, defender));
     assert!(result.is_ok());
 
     // Should have PlayerEliminated and GameOver events
@@ -750,13 +733,7 @@ fn test_elimination_with_multiple_units() {
         world.units.max_hp[idx] = 100;
     }
 
-    let result = engine.submit_command(
-        PlayerId(0),
-        Command::AttackUnit {
-            attacker,
-            defender: d1,
-        },
-    );
+    let result = engine.submit_command(PlayerId(0), attack_on(&engine, attacker, d1));
     assert!(result.is_ok());
 
     // Should NOT have PlayerEliminated — player 1 still has d2
@@ -876,13 +853,7 @@ fn test_attacker_does_not_advance_into_remaining_enemy_stack() {
         world.units.max_hp[idx] = 100;
     }
 
-    let result = engine.submit_command(
-        PlayerId(0),
-        Command::AttackUnit {
-            attacker,
-            defender: defender1,
-        },
-    );
+    let result = engine.submit_command(PlayerId(0), attack_on(&engine, attacker, defender1));
     assert!(result.is_ok(), "combat should succeed: {:?}", result.errors);
 
     // Defender1 should be dead, defender2 still alive
@@ -913,7 +884,7 @@ fn test_attacker_advances_after_killing_last_unit_in_stack() {
         world.units.max_hp[idx] = 100;
     }
 
-    let result = engine.submit_command(PlayerId(0), Command::AttackUnit { attacker, defender });
+    let result = engine.submit_command(PlayerId(0), attack_on(&engine, attacker, defender));
     assert!(result.is_ok(), "combat should succeed: {:?}", result.errors);
 
     // Attacker should advance to the now-empty tile
@@ -936,7 +907,7 @@ fn test_defense_bonuses_keep_strengths_whole_and_exact() {
         .lua
         .load(
             r#"
-            local ctx = fire_hook("on_pre_combat", {
+            local ctx = fire_hook("on_calculate_combat_strength", {
                 attacker_strength = 1,
                 defender_strength = 1,
                 defender_terrain = "hill",
@@ -970,7 +941,7 @@ fn strengths_in_a_fight(from: (u32, u32), to: (u32, u32), prepare: &str) -> (i64
         r#"register_hook("on_pre_combat", function(ctx)
             ATTACKER, DEFENDER = ctx.attacker_strength, ctx.defender_strength
             return ctx
-        end, 49)"#,
+        end)"#,
     )
     .exec()
     .unwrap();
@@ -983,7 +954,7 @@ fn strengths_in_a_fight(from: (u32, u32), to: (u32, u32), prepare: &str) -> (i64
         },
     );
     let defender = spawn_warrior(&engine, PlayerId(1), TileCoord { x: to.0, y: to.1 });
-    let attack = Command::AttackUnit { attacker, defender };
+    let attack = attack_on(&engine, attacker, defender);
     assert!(engine.submit_command(PlayerId(0), attack).is_ok());
     let globals = engine.scripts.lua.globals();
     (
@@ -1028,4 +999,302 @@ fn test_river_adds_to_what_the_defenders_land_gives() {
     let odds = strengths_in_a_fight((5, 5), (6, 5), hill_and_river);
     // Half for the hill and a quarter for the river
     assert!(same_odds(odds, (4, 7)), "{odds:?}");
+}
+
+// ── Attacking a tile ────────────────────────────────────────────────────────────
+
+const ATTACKER_AT: TileCoord = TileCoord { x: 5, y: 5 };
+const TARGET: TileCoord = TileCoord { x: 6, y: 5 };
+
+/// A game on open grassland, with nothing on the map.
+fn open_field() -> Engine {
+    let engine = Engine::new_game(&test_config()).unwrap();
+    let grassland = crate::tile::Terrain::Grassland;
+    engine.world.borrow_mut().tiles.terrain.fill(grassland);
+    engine
+}
+
+/// Has a unit of the first player attack `TARGET`, and names the unit that
+/// answered.
+fn defender_of_an_attack(engine: &mut Engine, attacker: GenId) -> GenId {
+    let attack = Command::Attack {
+        unit_id: attacker,
+        target: TARGET,
+    };
+    let result = engine.submit_command(PlayerId(0), attack);
+    assert!(result.is_ok(), "{:?}", result.errors);
+    let answered = result.events.iter().find_map(|event| match event {
+        Event::CombatStarted { defender, tile, .. } if *tile == TARGET => Some(*defender),
+        _ => None,
+    });
+    answered.expect("a fight on the target tile")
+}
+
+fn set_hp(engine: &Engine, unit: GenId, hp: i32) {
+    let mut world = engine.world.borrow_mut();
+    let idx = world.units.get(unit).unwrap();
+    world.units.hp[idx] = hp;
+}
+
+#[test]
+fn test_an_attack_on_a_tile_is_answered_by_the_best_defender_there() {
+    let mut engine = open_field();
+    let attacker = spawn_warrior(&engine, PlayerId(0), ATTACKER_AT);
+    spawn_warrior(&engine, PlayerId(1), TARGET);
+    let spearman = spawn_unit_by_name(&engine, "spearman", PlayerId(1), TARGET);
+    spawn_warrior(&engine, PlayerId(1), TARGET);
+
+    assert_eq!(defender_of_an_attack(&mut engine, attacker), spearman);
+}
+
+#[test]
+fn test_a_wounded_defender_leaves_the_fight_to_one_that_stands_it_better() {
+    let mut engine = open_field();
+    let attacker = spawn_warrior(&engine, PlayerId(0), ATTACKER_AT);
+    // A spearman with one hit point of three is worth less than a whole warrior
+    let spearman = spawn_unit_by_name(&engine, "spearman", PlayerId(1), TARGET);
+    set_hp(&engine, spearman, 1);
+    let warrior = spawn_warrior(&engine, PlayerId(1), TARGET);
+
+    assert_eq!(defender_of_an_attack(&mut engine, attacker), warrior);
+}
+
+#[test]
+fn test_a_fortified_unit_answers_before_its_like_that_is_not() {
+    let mut engine = open_field();
+    let attacker = spawn_warrior(&engine, PlayerId(0), ATTACKER_AT);
+    spawn_warrior(&engine, PlayerId(1), TARGET);
+    let dug_in = spawn_warrior(&engine, PlayerId(1), TARGET);
+    {
+        let mut world = engine.world.borrow_mut();
+        let idx = world.units.get(dug_in).unwrap();
+        world.units.fortified[idx] = true;
+    }
+
+    assert_eq!(defender_of_an_attack(&mut engine, attacker), dug_in);
+}
+
+#[test]
+fn test_among_equal_defenders_the_first_answers() {
+    let mut engine = open_field();
+    let attacker = spawn_warrior(&engine, PlayerId(0), ATTACKER_AT);
+    let first = spawn_warrior(&engine, PlayerId(1), TARGET);
+    spawn_warrior(&engine, PlayerId(1), TARGET);
+
+    assert_eq!(defender_of_an_attack(&mut engine, attacker), first);
+}
+
+#[test]
+fn test_a_unit_that_cannot_defend_does_not_answer_while_one_that_can_is_there() {
+    let mut engine = open_field();
+    let attacker = spawn_warrior(&engine, PlayerId(0), ATTACKER_AT);
+    spawn_unit_by_name(&engine, "worker", PlayerId(1), TARGET);
+    let warrior = spawn_warrior(&engine, PlayerId(1), TARGET);
+    set_hp(&engine, warrior, 1);
+
+    assert_eq!(defender_of_an_attack(&mut engine, attacker), warrior);
+}
+
+#[test]
+fn test_the_rules_of_a_mod_can_choose_another_defender() {
+    let mut engine = open_field();
+    let attacker = spawn_warrior(&engine, PlayerId(0), ATTACKER_AT);
+    spawn_unit_by_name(&engine, "spearman", PlayerId(1), TARGET);
+    let last = spawn_warrior(&engine, PlayerId(1), TARGET);
+    engine
+        .scripts
+        .lua
+        .load(
+            r#"register_hook("on_choose_defender", function(ctx)
+                ctx.defender_id = ctx.candidates[#ctx.candidates].unit_id
+                return ctx
+            end, 200)"#,
+        )
+        .exec()
+        .unwrap();
+
+    assert_eq!(defender_of_an_attack(&mut engine, attacker), last);
+}
+
+#[test]
+fn test_a_defender_that_is_not_on_the_tile_is_not_taken_from_the_rules() {
+    let mut engine = open_field();
+    let attacker = spawn_warrior(&engine, PlayerId(0), ATTACKER_AT);
+    let first = spawn_warrior(&engine, PlayerId(1), TARGET);
+    spawn_warrior(&engine, PlayerId(1), TARGET);
+    let elsewhere = spawn_warrior(&engine, PlayerId(1), TileCoord { x: 1, y: 1 });
+    let rule = format!(
+        r#"register_hook("on_choose_defender", function(ctx)
+            ctx.defender_id = {}
+            return ctx
+        end, 200)"#,
+        crate::scripting::api_unit::unit_id_to_lua(elsewhere)
+    );
+    engine.scripts.lua.load(rule).exec().unwrap();
+
+    assert_eq!(defender_of_an_attack(&mut engine, attacker), first);
+}
+
+#[test]
+fn test_attacking_a_tile_without_enemies_is_refused() {
+    let mut engine = open_field();
+    let attacker = spawn_warrior(&engine, PlayerId(0), ATTACKER_AT);
+    spawn_warrior(&engine, PlayerId(0), TARGET);
+    let attack = |target| Command::Attack {
+        unit_id: attacker,
+        target,
+    };
+
+    // A tile with a unit of its own, an empty one, and one off the map
+    for target in [TARGET, TileCoord { x: 5, y: 6 }, TileCoord { x: 500, y: 5 }] {
+        let result = engine.submit_command(PlayerId(0), attack(target));
+        assert_eq!(result.errors, vec![GameError::InvalidTarget], "{target:?}");
+    }
+}
+
+/// The tiles a unit may attack, as the commands open to its owner list them.
+fn attack_targets(engine: &Engine, unit: GenId) -> Vec<TileCoord> {
+    let owner = {
+        let world = engine.world.borrow();
+        world.units.owner[world.units.get(unit).unwrap()]
+    };
+    engine.update_visibility(owner);
+    let commands = engine.available_commands(owner);
+    let targets = commands.into_iter().find_map(|command| match command {
+        AvailableCommand::Attack { unit_id, targets } if unit_id == unit => Some(targets),
+        _ => None,
+    });
+    targets.unwrap_or_default()
+}
+
+/// What the rules say when a unit of the first player is told to attack `TARGET`.
+fn refusal(engine: &mut Engine, attacker: GenId) -> Option<String> {
+    let attack = Command::Attack {
+        unit_id: attacker,
+        target: TARGET,
+    };
+    let result = engine.submit_command(PlayerId(0), attack);
+    result.errors.first().map(|error| error.to_string())
+}
+
+#[test]
+fn test_a_unit_without_strength_in_attack_attacks_nothing() {
+    let mut engine = open_field();
+    let settler = spawn_settler(&engine, PlayerId(0), ATTACKER_AT);
+    let enemy = spawn_warrior(&engine, PlayerId(1), TARGET);
+
+    assert_eq!(attack_targets(&engine, settler), vec![]);
+    let said = refusal(&mut engine, settler);
+    assert_eq!(said.as_deref(), Some("this unit cannot attack"));
+    // Neither was touched
+    let world = engine.world.borrow();
+    assert!(world.units.is_alive(settler) && world.units.is_alive(enemy));
+}
+
+/// A game with a warrior of the first player on the shore and a strip of sea
+/// east of it, from `TARGET` on.
+fn shore() -> (Engine, GenId) {
+    let engine = open_field();
+    {
+        let mut world = engine.world.borrow_mut();
+        for x in TARGET.x..TARGET.x + 3 {
+            for y in 4..7 {
+                let idx = world.tiles.idx(x, y);
+                world.tiles.terrain[idx] = crate::tile::Terrain::Coast;
+            }
+        }
+    }
+    let warrior = spawn_warrior(&engine, PlayerId(0), ATTACKER_AT);
+    (engine, warrior)
+}
+
+#[test]
+fn test_a_unit_of_the_land_cannot_attack_a_ship_at_sea() {
+    let (mut engine, warrior) = shore();
+    let galley = spawn_unit_by_name(&engine, "galley", PlayerId(1), TARGET);
+
+    assert_eq!(attack_targets(&engine, warrior), vec![]);
+    let said = refusal(&mut engine, warrior);
+    assert_eq!(
+        said.as_deref(),
+        Some("units of the land cannot attack a unit at sea")
+    );
+    assert!(engine.world.borrow().units.is_alive(galley));
+}
+
+#[test]
+fn test_a_ship_cannot_attack_a_unit_on_land() {
+    let (mut engine, _) = shore();
+    let galley = spawn_unit_by_name(&engine, "galley", PlayerId(0), TARGET);
+    let on_land = TileCoord {
+        x: ATTACKER_AT.x,
+        y: ATTACKER_AT.y + 1,
+    };
+    let warrior = spawn_warrior(&engine, PlayerId(1), on_land);
+
+    assert_eq!(attack_targets(&engine, galley), vec![]);
+    let attack = Command::Attack {
+        unit_id: galley,
+        target: on_land,
+    };
+    let result = engine.submit_command(PlayerId(0), attack);
+    let said = result.errors.first().map(|error| error.to_string());
+    assert_eq!(said.as_deref(), Some("ships cannot attack a unit on land"));
+    assert!(engine.world.borrow().units.is_alive(warrior));
+}
+
+#[test]
+fn test_a_ship_attacks_a_ship() {
+    let (mut engine, _) = shore();
+    let ours = spawn_unit_by_name(&engine, "galley", PlayerId(0), TARGET);
+    let beside = TileCoord {
+        x: TARGET.x + 1,
+        y: TARGET.y,
+    };
+    let theirs = spawn_unit_by_name(&engine, "galley", PlayerId(1), beside);
+
+    assert_eq!(attack_targets(&engine, ours), vec![beside]);
+    let attack = Command::Attack {
+        unit_id: ours,
+        target: beside,
+    };
+    let result = engine.submit_command(PlayerId(0), attack);
+    assert!(result.is_ok(), "{:?}", result.errors);
+    let world = engine.world.borrow();
+    assert!(!world.units.is_alive(ours) || !world.units.is_alive(theirs));
+}
+
+#[test]
+fn test_a_ship_in_a_city_is_attacked_from_the_land() {
+    let mut engine = open_field();
+    let warrior = spawn_warrior(&engine, PlayerId(0), ATTACKER_AT);
+    let galley = spawn_unit_by_name(&engine, "galley", PlayerId(1), TARGET);
+
+    assert_eq!(attack_targets(&engine, warrior), vec![TARGET]);
+    assert_eq!(defender_of_an_attack(&mut engine, warrior), galley);
+}
+
+#[test]
+fn test_the_rules_of_a_mod_can_forbid_an_attack() {
+    let mut engine = open_field();
+    let warrior = spawn_warrior(&engine, PlayerId(0), ATTACKER_AT);
+    spawn_warrior(&engine, PlayerId(1), TARGET);
+    engine
+        .scripts
+        .lua
+        .load(
+            r#"register_hook("on_can_attack", function(ctx)
+                if ctx.attacker_type == "warrior" and ctx.target_x == 6 then
+                    ctx.blocked = true
+                    ctx.reason = "a truce holds here"
+                end
+                return ctx
+            end)"#,
+        )
+        .exec()
+        .unwrap();
+
+    assert_eq!(attack_targets(&engine, warrior), vec![]);
+    let said = refusal(&mut engine, warrior);
+    assert_eq!(said.as_deref(), Some("a truce holds here"));
 }

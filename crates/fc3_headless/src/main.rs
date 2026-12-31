@@ -170,7 +170,7 @@ fn run_game(
             });
 
             let is_end_turn = matches!(cmd, Command::EndTurn);
-            let is_attack = matches!(cmd, Command::AttackUnit { .. });
+            let is_attack = matches!(cmd, Command::Attack { .. });
 
             let result = engine.submit_command(current, cmd);
 

@@ -11,6 +11,11 @@ function river_between(ax, ay, bx, by)
     return false
 end
 
+-- Whether a terrain is water, where ships sail and nothing walks
+function is_water(terrain)
+    return terrain == "ocean" or terrain == "coast"
+end
+
 -- Whether a tile is beside the sea: one of the eight tiles around it is coast
 -- or ocean. Ships are built and harbors make sense only in cities on such a tile.
 function is_coastal(x, y)

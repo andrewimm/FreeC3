@@ -260,7 +260,7 @@ fn test_destination_cleared_on_attack() {
             .set_visibility(PlayerId(0), 5, 6, crate::tile::Visibility::Visible);
     }
 
-    let result = engine.submit_command(PlayerId(0), Command::AttackUnit { attacker, defender });
+    let result = engine.submit_command(PlayerId(0), attack_on(&engine, attacker, defender));
     assert!(result.is_ok());
 
     // Attacker's destination should be cleared (if still alive)

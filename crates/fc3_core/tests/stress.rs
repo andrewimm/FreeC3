@@ -55,7 +55,7 @@ fn run_single_game(seed: u64, max_turns: u32) -> (Option<PlayerId>, u32, u32) {
             });
 
             let is_end_turn = matches!(cmd, Command::EndTurn);
-            let is_attack = matches!(cmd, Command::AttackUnit { .. });
+            let is_attack = matches!(cmd, Command::Attack { .. });
 
             engine.submit_command(current, cmd);
 

@@ -376,20 +376,19 @@ impl Engine {
         // What the Lua callbacks below decide on, once the world is not borrowed
         let mut action_candidates: Vec<(UnitId, String)> = Vec::new();
         let mut move_candidates: Vec<(usize, UnitTypeId, TileCoord)> = Vec::new();
+        let mut attack_candidates: Vec<usize> = Vec::new();
         let all_units_handled;
 
         {
             let world = self.world.borrow();
 
-            // Enemy units the player can see, and which tiles they are on
-            let mut enemies: Vec<(UnitId, TileCoord)> = Vec::new();
+            // The tiles on which the player can see enemy units
             let mut has_enemy = vec![false; world.tiles.terrain.len()];
-            for (uid, idx) in world.units.iter_alive() {
+            for (_, idx) in world.units.iter_alive() {
                 let pos = world.units.position[idx];
                 if world.units.owner[idx] != player
                     && world.tiles.get_visibility(player, pos.x, pos.y) == Visibility::Visible
                 {
-                    enemies.push((uid, pos));
                     has_enemy[world.tiles.idx(pos.x, pos.y)] = true;
                 }
             }
@@ -407,19 +406,10 @@ impl Engine {
                 let unit_type = world.unit_types.get(world.units.unit_type[idx]);
                 let neighbors = world.tiles.neighbors(pos.x, pos.y);
 
-                // Attack targets: adjacent enemy units
-                let mut targets = Vec::new();
-                if neighbors
-                    .iter()
-                    .any(|n| has_enemy[world.tiles.idx(n.x, n.y)])
-                {
-                    targets.extend(
-                        enemies
-                            .iter()
-                            .filter(|(_, pos)| neighbors.contains(pos))
-                            .map(|(uid, _)| *uid),
-                    );
-                }
+                // Attack targets: the adjacent tiles with enemy units, less those
+                // the rules will not have the unit attack, below
+                let has_enemy = |tile: &&TileCoord| has_enemy[world.tiles.idx(tile.x, tile.y)];
+                let targets: Vec<TileCoord> = neighbors.iter().filter(has_enemy).copied().collect();
 
                 // Move destinations: the adjacent tiles, less those the movement
                 // rules rule out below
@@ -429,6 +419,7 @@ impl Engine {
                     valid_destinations: neighbors,
                 });
                 if !targets.is_empty() {
+                    attack_candidates.push(commands.len());
                     commands.push(AvailableCommand::Attack {
                         unit_id: uid,
                         targets,
@@ -462,9 +453,18 @@ impl Engine {
                 self.retain_passable(*unit_id, unit_type_id, from, valid_destinations);
             }
         }
-        commands.retain(|command| {
-            !matches!(command, AvailableCommand::Move { valid_destinations, .. }
-                if valid_destinations.is_empty())
+        // Attack: keep the tiles that the rules let the unit attack
+        for index in attack_candidates {
+            if let AvailableCommand::Attack { unit_id, targets } = &mut commands[index] {
+                targets.retain(|&target| self.attack_refusal(*unit_id, target).is_none());
+            }
+        }
+        commands.retain(|command| match command {
+            AvailableCommand::Move {
+                valid_destinations, ..
+            } => !valid_destinations.is_empty(),
+            AvailableCommand::Attack { targets, .. } => !targets.is_empty(),
+            _ => true,
         });
 
         // SetProduction: any city of the player may be told what to produce
@@ -532,9 +532,7 @@ impl Engine {
                 unit_id,
                 destination,
             } => self.handle_move_unit(player, unit_id, destination),
-            Command::AttackUnit { attacker, defender } => {
-                self.handle_attack_unit(player, attacker, defender)
-            }
+            Command::Attack { unit_id, target } => self.handle_attack(player, unit_id, target),
             Command::FortifyUnit { unit_id } => self.handle_fortify_unit(player, unit_id),
             Command::SkipUnit { unit_id } => self.handle_skip_unit(player, unit_id),
             Command::SetProduction { city_id, item } => {

@@ -402,13 +402,14 @@ impl SimpleAgent {
                 }
             }
 
-            let weakest = targets
-                .iter()
-                .filter_map(|tid| Self::find_unit(view, *tid))
+            // The tile with the most wounded of the enemy units in sight
+            let enemies = view.known_units.iter();
+            let weakest = enemies
+                .filter(|enemy| enemy.owner != view.player && targets.contains(&enemy.position))
                 .min_by_key(|enemy| enemy.hp)?;
-            Some(Command::AttackUnit {
-                attacker: *unit_id,
-                defender: weakest.id,
+            Some(Command::Attack {
+                unit_id: *unit_id,
+                target: weakest.position,
             })
         })
     }
@@ -418,7 +419,7 @@ impl SimpleAgent {
         view: &PlayerView,
         available: &[AvailableCommand],
         unit: &UnitSnapshot,
-        targets: &[UnitId],
+        targets: &[TileCoord],
     ) -> Option<TileCoord> {
         let wrap = Wrap::of(view);
         let destinations = available.iter().find_map(|cmd| match cmd {
@@ -430,9 +431,8 @@ impl SimpleAgent {
         })?;
         let threat = targets
             .iter()
-            .filter_map(|tid| Self::find_unit(view, *tid))
-            .min_by_key(|enemy| Self::distance(unit.position, enemy.position, wrap))?;
-        Self::move_away(destinations, threat.position, wrap)
+            .min_by_key(|&&tile| Self::distance(unit.position, tile, wrap))?;
+        Self::move_away(destinations, *threat, wrap)
     }
 
     /// Move (or fortify) the first unit that has somewhere to go.
@@ -615,11 +615,11 @@ mod tests {
                 Command::MoveUnit { unit_id, .. } => available
                     .iter()
                     .any(|c| matches!(c, AvailableCommand::Move { unit_id: uid, .. } if *uid == *unit_id)),
-                Command::AttackUnit { attacker, defender } => available.iter().any(|c| match c {
+                Command::Attack { unit_id, target } => available.iter().any(|c| match c {
                     AvailableCommand::Attack {
                         unit_id: uid,
                         targets,
-                    } => *uid == *attacker && targets.contains(defender),
+                    } => *uid == *unit_id && targets.contains(target),
                     _ => false,
                 }),
                 Command::FortifyUnit { unit_id } => available.iter().any(
@@ -745,7 +745,7 @@ mod tests {
         });
 
         assert!(
-            matches!(cmd, Command::AttackUnit { .. }),
+            matches!(cmd, Command::Attack { .. }),
             "AI should attack adjacent enemy, got: {:?}",
             cmd
         );

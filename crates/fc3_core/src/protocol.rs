@@ -42,9 +42,11 @@ pub enum Command {
         unit_id: UnitId,
         destination: TileCoord,
     },
-    AttackUnit {
-        attacker: UnitId,
-        defender: UnitId,
+    /// Attack a tile beside the unit. The rules choose which of the enemy units
+    /// there answers; `Event::CombatStarted` names it.
+    Attack {
+        unit_id: UnitId,
+        target: TileCoord,
     },
     FortifyUnit {
         unit_id: UnitId,
@@ -312,9 +314,10 @@ pub enum AvailableCommand {
         unit_id: UnitId,
         valid_destinations: Vec<TileCoord>,
     },
+    /// The tiles beside the unit that hold enemies it may attack.
     Attack {
         unit_id: UnitId,
-        targets: Vec<UnitId>,
+        targets: Vec<TileCoord>,
     },
     Fortify {
         unit_id: UnitId,
@@ -565,15 +568,12 @@ mod tests {
                 },
                 destination: TileCoord { x: 1, y: 1 },
             },
-            Command::AttackUnit {
-                attacker: GenId {
+            Command::Attack {
+                unit_id: GenId {
                     index: 0,
                     generation: 0,
                 },
-                defender: GenId {
-                    index: 1,
-                    generation: 0,
-                },
+                target: TileCoord { x: 1, y: 2 },
             },
             Command::FortifyUnit {
                 unit_id: GenId {
