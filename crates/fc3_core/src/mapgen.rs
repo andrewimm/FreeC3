@@ -1,6 +1,7 @@
 use noise::{NoiseFn, Perlin};
 use rand::Rng;
 
+use crate::pathfinding::chebyshev_heuristic as chebyshev_distance;
 use crate::tile::{Terrain, TileStore, Vegetation};
 use crate::types::TileCoord;
 
@@ -350,7 +351,7 @@ pub fn compute_starting_positions(
                 tiles.wrap_x,
                 tiles.height,
                 tiles.wrap_y,
-            ) >= current_min_dist
+            ) >= current_min_dist as i32
         });
 
         if far_enough {
@@ -372,30 +373,6 @@ pub fn compute_starting_positions(
     }
 
     positions
-}
-
-/// Chebyshev distance between two tile coordinates, accounting for wrapping.
-fn chebyshev_distance(
-    a: TileCoord,
-    b: TileCoord,
-    map_width: u32,
-    wrap_x: bool,
-    map_height: u32,
-    wrap_y: bool,
-) -> u32 {
-    let dx = if wrap_x {
-        let raw = (a.x as i64 - b.x as i64).unsigned_abs() as u32;
-        raw.min(map_width - raw)
-    } else {
-        (a.x as i64 - b.x as i64).unsigned_abs() as u32
-    };
-    let dy = if wrap_y {
-        let raw = (a.y as i64 - b.y as i64).unsigned_abs() as u32;
-        raw.min(map_height - raw)
-    } else {
-        (a.y as i64 - b.y as i64).unsigned_abs() as u32
-    };
-    dx.max(dy)
 }
 
 #[cfg(test)]

@@ -3,6 +3,7 @@ use rand_chacha::ChaCha8Rng;
 
 use crate::city::ProductionItem;
 use crate::id::UnitId;
+use crate::pathfinding::chebyshev_heuristic;
 use crate::protocol::{AvailableCommand, Command, PlayerView, TileSnapshot, UnitSnapshot};
 use crate::tile::{Terrain, Vegetation, Visibility};
 use crate::types::TileCoord;
@@ -27,14 +28,10 @@ impl SimpleAgent {
         view.known_units.iter().find(|u| u.id == uid)
     }
 
-    /// Chebyshev distance between two positions, optionally accounting for map wrapping.
-    fn distance(a: TileCoord, b: TileCoord, wrap_width: Option<u32>) -> u32 {
-        let mut dx = (a.x as i64 - b.x as i64).unsigned_abs() as u32;
-        if let Some(w) = wrap_width {
-            dx = dx.min(w - dx);
-        }
-        let dy = (a.y as i64 - b.y as i64).unsigned_abs() as u32;
-        dx.max(dy)
+    /// Chebyshev distance between two positions, optionally accounting for x wrapping.
+    fn distance(a: TileCoord, b: TileCoord, wrap_width: Option<u32>) -> i32 {
+        let width = wrap_width.unwrap_or(0);
+        chebyshev_heuristic(a, b, width, wrap_width.is_some(), 0, false)
     }
 
     /// Get the wrap_width parameter from a view (Some(width) if wrapping, None otherwise).
@@ -143,7 +140,7 @@ impl SimpleAgent {
             let score = Self::estimate_food_score(&food, view, coord, wrap);
 
             // Tiebreak by distance from settler (prefer closer)
-            let dist = Self::distance(settler_pos, coord, wrap) as i32;
+            let dist = Self::distance(settler_pos, coord, wrap);
             let adjusted = score * 100 - dist;
 
             if adjusted > best_score {
@@ -188,7 +185,7 @@ impl SimpleAgent {
     }
 
     /// Check if there's a friendly city within a given distance of a position.
-    fn has_nearby_city(view: &PlayerView, pos: TileCoord, max_dist: u32) -> bool {
+    fn has_nearby_city(view: &PlayerView, pos: TileCoord, max_dist: i32) -> bool {
         let wrap = Self::wrap_width(view);
         view.own_cities
             .iter()
