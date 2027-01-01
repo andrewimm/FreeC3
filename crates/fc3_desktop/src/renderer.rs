@@ -210,6 +210,10 @@ pub struct Renderer {
     /// The runs of `city_screen` that come from one sheet: the sheet, the first
     /// instance and how many
     city_screen_runs: Vec<(usize, u32, u32)>,
+    /// The same for what the city screen draws over everything else, its own
+    /// text too: the list of what the city could make
+    city_screen_over: InstanceBuffer,
+    city_screen_over_runs: Vec<(usize, u32, u32)>,
 }
 
 impl Renderer {
@@ -574,6 +578,8 @@ impl Renderer {
             city_screen_sheets,
             city_screen: InstanceBuffer::default(),
             city_screen_runs: Vec::new(),
+            city_screen_over: InstanceBuffer::default(),
+            city_screen_over_runs: Vec::new(),
         }
     }
 
@@ -713,25 +719,48 @@ impl Renderer {
         self.city_screen_sheets.is_some()
     }
 
-    /// What the city screen draws over the map, from the back to the front; nothing
-    /// when another screen is up.
-    pub fn upload_city_screen(&mut self, sprites: &[Sprite], viewport: [f32; 2]) {
-        self.city_screen_runs.clear();
-        let Some(sheets) = &self.city_screen_sheets else {
-            return;
-        };
+    /// What the city screen draws over the map, and what it draws over everything
+    /// else, each from the back to the front; nothing when another screen is up.
+    pub fn upload_city_screen(&mut self, sprites: &[Sprite], over: &[Sprite], viewport: [f32; 2]) {
+        let (instances, runs) = self.city_screen_instances(sprites, viewport);
+        self.city_screen_runs = runs;
+        self.city_screen.upload(
+            &self.device,
+            &self.queue,
+            "city_screen_instances",
+            &instances,
+        );
+        let (instances, runs) = self.city_screen_instances(over, viewport);
+        self.city_screen_over_runs = runs;
+        self.city_screen_over.upload(
+            &self.device,
+            &self.queue,
+            "city_screen_over_instances",
+            &instances,
+        );
+    }
+
+    /// The sprites of the city screen as instances, and the runs of them that
+    /// come from one sheet: the sheet, the first instance and how many.
+    fn city_screen_instances(
+        &self,
+        sprites: &[Sprite],
+        viewport: [f32; 2],
+    ) -> (Vec<UITexturedRectInstance>, Vec<(usize, u32, u32)>) {
         let mut instances = Vec::with_capacity(sprites.len());
+        let mut runs: Vec<(usize, u32, u32)> = Vec::new();
+        let Some(sheets) = &self.city_screen_sheets else {
+            return (instances, runs);
+        };
         for sprite in sprites {
             let Some(index) = Sheet::ALL.iter().position(|&sheet| sheet == sprite.sheet) else {
                 continue;
             };
             let (width, height) = (sheets[index].width as f32, sheets[index].height as f32);
             let [x, y, w, h] = sprite.source;
-            match self.city_screen_runs.last_mut() {
+            match runs.last_mut() {
                 Some((sheet, _, count)) if *sheet == index => *count += 1,
-                _ => self
-                    .city_screen_runs
-                    .push((index, instances.len() as u32, 1)),
+                _ => runs.push((index, instances.len() as u32, 1)),
             }
             instances.push(UITexturedRectInstance {
                 rect: sprite.rect,
@@ -739,12 +768,7 @@ impl Renderer {
                 viewport,
             });
         }
-        self.city_screen.upload(
-            &self.device,
-            &self.queue,
-            "city_screen_instances",
-            &instances,
-        );
+        (instances, runs)
     }
 
     pub fn upload_ui_textured_rects(&mut self, instances: &[UITexturedRectInstance]) {
@@ -1036,6 +1060,18 @@ impl Renderer {
             // including its text
             self.modal_rects
                 .draw(&mut render_pass, &self.ui_rect_pipeline, &[]);
+
+            // Pass 5.05: What the city screen draws over its own text
+            if let (Some(sheets), Some(buffer)) =
+                (&self.city_screen_sheets, &self.city_screen_over.buffer)
+            {
+                render_pass.set_pipeline(&self.ui_textured_rect_pipeline);
+                render_pass.set_vertex_buffer(0, buffer.slice(..));
+                for &(sheet, start, count) in &self.city_screen_over_runs {
+                    render_pass.set_bind_group(0, &sheets[sheet].bind_group, &[]);
+                    render_pass.draw(0..6, start..start + count);
+                }
+            }
 
             // Pass 5.1: Dialog 9-slice panels (screen-space, dialog atlas)
             if let Some(ref atlas) = self.dialog_atlas {

@@ -11,6 +11,14 @@ pub struct CityViewData {
     pub tile_snapshots: Vec<TileSnapshot>,
     /// Why the last order to a citizen was refused, if it was
     pub message: Option<String>,
+    /// The date the city was founded on, unless it is older than the game
+    pub founded: Option<String>,
+    /// The culture at which its border next grows, if it does
+    pub border_goal: Option<i32>,
+    /// What its owner has in the treasury, is governed by and calls the year
+    pub gold: i32,
+    pub government: String,
+    pub date: String,
 }
 
 /// Where the tiles around a city are on the city screen. They are laid out by how

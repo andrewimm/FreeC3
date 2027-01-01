@@ -70,7 +70,7 @@ use tech_dialog::{TechDialog, TechDialogAction};
 use text::{Label, TextState};
 use ui_box::{BoxImage, BoxState, UIBox};
 use ui_component::{flatten, BuildCtx, FlattenedUI};
-use ui_layer::{build_layer_visuals, RectElement};
+use ui_layer::{build_layer_visuals, RectElement, UILayer};
 
 const MAP_WIDTH: u32 = 60;
 const MAP_HEIGHT: u32 = 60;
@@ -961,7 +961,7 @@ fn render_overworld(game: &mut GameState, rs: &mut RenderState) {
         })
         .collect();
     rs.renderer.upload_menu_buttons(&menu_instances);
-    rs.renderer.upload_city_screen(&[], [0.0; 2]);
+    rs.renderer.upload_city_screen(&[], &[], [0.0; 2]);
 
     let minimap_rect = rs.minimap_rect();
     rs.upload_minimap(&view, game.state_version, &game.camera, minimap_rect);
@@ -1088,7 +1088,7 @@ fn render_overworld_and_menu(game: &mut GameState, rs: &mut RenderState, selecte
     let layer_rects = rects_to_instances(&layer_rects, width as f32, height as f32);
     rs.renderer.upload_modal_rects(&layer_rects);
     rs.renderer.upload_menu_buttons(&[]);
-    rs.renderer.upload_city_screen(&[], [0.0; 2]);
+    rs.renderer.upload_city_screen(&[], &[], [0.0; 2]);
     rs.renderer.upload_ui_textured_rects(&[]);
     rs.renderer.upload_dialog_nine_slices(&[]);
     rs.renderer.upload_advisor_rects(&[]);
@@ -1205,25 +1205,48 @@ fn render_city_screen(game: &mut GameState, rs: &mut RenderState) {
     rs.renderer.ui_chrome_buffer = None;
     rs.renderer.ui_chrome_batches.clear();
 
-    let (sprites, texts) = city_screen::draw(&screen, cvd, &layout);
-    rs.renderer.upload_city_screen(&sprites, [width, height]);
-    let labels: Vec<Label> = texts
-        .into_iter()
-        .map(|text| {
-            let [x, y, w, h] = text.rect;
-            let metrics = (text.size, (text.size * 1.25).round());
-            let label = Label::new(text.text, metrics, [w, h], [x, y], text.color);
-            match text.centered {
-                true => label.align(Align::Center),
-                false => label,
-            }
-        })
-        .collect();
+    // The list of what the city could make is drawn from the screen's own art,
+    // over everything else; any other layer draws itself
+    let list = game.ui_layers.iter().find_map(|layer| match layer {
+        UILayer::ProductionPopup { menu, options, .. } => Some((menu, options)),
+        _ => None,
+    });
+    let (mouse_x, mouse_y) = game.input.mouse_screen_pos;
+    let pointer = city_screen::Pointer {
+        at: [mouse_x, mouse_y],
+        choosing: list.is_some(),
+    };
+    let (sprites, texts) = city_screen::draw(&screen, cvd, &layout, &pointer);
+    let (list_sprites, list_texts) = match list {
+        Some((menu, options)) => city_screen::draw_production_list(&screen, menu, options),
+        None => Default::default(),
+    };
+    rs.renderer
+        .upload_city_screen(&sprites, &list_sprites, [width, height]);
+    let label_of = |text: city_screen::Text| {
+        let [x, y, w, h] = text.rect;
+        let metrics = (text.size, (text.size * 1.25).round());
+        let label = Label::new(text.text, metrics, [w, h], [x, y], text.color);
+        match text.align {
+            city_screen::Align::Left => label,
+            city_screen::Align::Center => label.align(Align::Center),
+            city_screen::Align::Right => label.align(Align::Right),
+        }
+    };
+    let labels: Vec<Label> = texts.into_iter().map(label_of).collect();
 
-    let (layer_rects, layer_texts) = build_layer_visuals(&game.ui_layers);
+    let other_layers = game.ui_layers.iter();
+    let other_layers =
+        other_layers.filter(|layer| !matches!(layer, UILayer::ProductionPopup { .. }));
+    let (mut layer_rects, mut modal_labels) = (Vec::new(), Vec::new());
+    for layer in other_layers {
+        let visuals = layer.visuals();
+        layer_rects.extend(visuals.rects);
+        modal_labels.extend(visuals.texts.into_iter().map(Label::from));
+    }
+    modal_labels.extend(list_texts.into_iter().map(label_of));
     rs.renderer
         .upload_modal_rects(&rects_to_instances(&layer_rects, width, height));
-    let modal_labels: Vec<Label> = layer_texts.into_iter().map(Label::from).collect();
     rs.text_state.prepare(&rs.renderer, &labels, &modal_labels);
     rs.render([0.0, 0.0, 1.0, 1.0]);
 
@@ -1342,7 +1365,7 @@ fn render_city_view(game: &mut GameState, rs: &mut RenderState) {
     rs.renderer
         .upload_modal_rects(&rects_to_instances(&layer_rects, width_f, height_f));
     rs.renderer.upload_menu_buttons(&[]);
-    rs.renderer.upload_city_screen(&[], [0.0; 2]);
+    rs.renderer.upload_city_screen(&[], &[], [0.0; 2]);
     rs.renderer.upload_ui_textured_rects(&[]);
     rs.renderer.upload_dialog_nine_slices(&[]);
     rs.renderer.upload_advisor_rects(&[]);

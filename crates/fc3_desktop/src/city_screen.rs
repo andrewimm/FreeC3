@@ -5,11 +5,12 @@
 //! Everything here is placement. The sheet is measured in its own pixels and
 //! stretched over the window; what stands on it keeps its shape.
 
-use fc3_core::protocol::CitySnapshot;
+use fc3_core::protocol::{CitySnapshot, ProductionOption};
 use fc3_core::types::TileCoord;
 
 use crate::camera::Camera;
 use crate::city_view::{CityMapLayout, CityViewData};
+use crate::ui_layer::PopupMenu;
 
 /// The sheets the screen is drawn from, each a file under `Art/`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -18,14 +19,20 @@ pub enum Sheet {
     Icons,
     Buttons,
     Heads,
+    ProductionButton,
+    QueueBox,
+    QueueBar,
 }
 
 impl Sheet {
-    pub const ALL: [Sheet; 4] = [
+    pub const ALL: [Sheet; 7] = [
         Sheet::Background,
         Sheet::Icons,
         Sheet::Buttons,
         Sheet::Heads,
+        Sheet::ProductionButton,
+        Sheet::QueueBox,
+        Sheet::QueueBar,
     ];
 
     pub fn path(self) -> &'static str {
@@ -34,6 +41,9 @@ impl Sheet {
             Sheet::Icons => "city screen/CityIcons.pcx",
             Sheet::Buttons => "city screen/XandView.pcx",
             Sheet::Heads => "SmallHeads/popHeads.pcx",
+            Sheet::ProductionButton => "city screen/ProdButton.pcx",
+            Sheet::QueueBox => "city screen/ProductionQueueBox.pcx",
+            Sheet::QueueBar => "city screen/ProductionQueueBar.pcx",
         }
     }
 }
@@ -83,24 +93,55 @@ fn head_source(column: usize, row: usize) -> [f32; 4] {
 /// The background is 1024 by 768, and the map shows through rows 92 to 507 of it.
 const SHEET: [f32; 2] = [1024.0, 768.0];
 const MAP: [f32; 4] = [0.0, 92.0, 1024.0, 416.0];
-/// The close button of `XandView.pcx`, and where that sheet says it goes.
+/// The close button of `XandView.pcx`, and where that sheet says it goes. Its
+/// three states stand side by side, a line between them: as it is, with the
+/// pointer over it, and pressed.
 const CLOSE_SOURCE: [f32; 4] = [1.0, 45.0, 36.0, 44.0];
 const CLOSE: [f32; 2] = [956.0, 22.0];
+/// The button that says what the city makes, of `ProdButton.pcx`: its three
+/// states side by side, a line between them, and where that sheet says it goes.
+/// It stands in the middle of the column at the right of the sheet.
+const PRODUCTION_BUTTON: [f32; 2] = [115.0, 95.0];
+const PRODUCTION_BUTTON_TOP: f32 = 516.0;
+const RIGHT_COLUMN: [f32; 2] = [902.0, 122.0];
+/// The list of what the city could make, `ProductionQueueBox.pcx`: a sheet of
+/// parchment in a frame three pixels wide. `ProductionQueueBar.pcx` is a line
+/// across it from the middle of the frame to the middle of the frame.
+const QUEUE_BOX: [f32; 2] = [203.0, 360.0];
+const QUEUE_FRAME: f32 = 3.0;
+const QUEUE_BAR: [f32; 2] = [199.0, 3.0];
+const QUEUE_ROW: f32 = 17.0;
+/// Above and under the rows, with room for the mark that says there are more.
+const QUEUE_MARGIN: f32 = 14.0;
+/// How far the heads of the citizens stand above the lower edge of the map.
+const HEADS_ABOVE_EDGE: f32 = 25.0;
 /// The panes and arrows drawn on the background.
-const HINT: [f32; 4] = [10.0, 10.0, 286.0, 76.0];
-const CITIZENS: [f32; 4] = [309.0, 0.0, 394.0, 90.0];
-const SIZE: [f32; 4] = [718.0, 37.0, 110.0, 18.0];
-const FOOD_BOX: [f32; 4] = [0.0, 508.0, 155.0, 260.0];
-const PRODUCTION_BOX: [f32; 4] = [155.0, 508.0, 127.0, 207.0];
+const NAME: [f32; 4] = [309.0, 3.0, 394.0, 30.0];
+const FOUNDED: [f32; 4] = [309.0, 32.0, 394.0, 14.0];
+/// Two lines under the city's name, each of two halves that meet in the middle.
+const FACTS_LEFT: [f32; 4] = [309.0, 47.0, 197.0, 14.0];
+const FACTS_RIGHT: [f32; 4] = [520.0, 47.0, 183.0, 14.0];
+const FACTS_LINE: f32 = 16.0;
+const CULTURE: [f32; 4] = [713.0, 5.0, 124.0, 14.0];
+const CULTURE_BAR: [f32; 4] = [718.0, 37.0, 110.0, 18.0];
+const CULTURE_TOTAL: [f32; 4] = [709.0, 60.0, 129.0, 14.0];
+const IMPROVEMENTS: [f32; 4] = [10.0, 513.0, 140.0, 255.0];
 const SHIELD_ARROW: [f32; 4] = [292.0, 522.0, 566.0, 26.0];
 const FOOD_ARROW: [f32; 4] = [292.0, 570.0, 474.0, 24.0];
 const COMMERCE_ARROW: [f32; 4] = [292.0, 626.0, 380.0, 20.0];
+/// How far above an arrow its heading starts. The arrows of food and shields
+/// fade out toward their tails, where the heading lies over them; the bars of
+/// commerce do not, and theirs stands clear.
+const HEADING_ABOVE_ARROW: f32 = 11.0;
+const HEADING_ABOVE_BAR: f32 = 16.0;
+const FOOD_BOX: [f32; 4] = [770.0, 558.0, 131.0, 210.0];
 const NOTE: [f32; 4] = [162.0, 722.0, 600.0, 40.0];
-const BUILDINGS: [f32; 4] = [906.0, 562.0, 114.0, 200.0];
 
 const INK: [u8; 3] = [66, 44, 22];
 const FAINT_INK: [u8; 3] = [120, 96, 62];
 const RED_INK: [u8; 3] = [168, 32, 20];
+/// The line of a list that the pointer is on, or that the keys have chosen.
+const CHOSEN_INK: [u8; 3] = [24, 72, 168];
 
 /// A piece of a sheet at a place in the window, both as x, y, width and height.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -110,6 +151,14 @@ pub struct Sprite {
     pub rect: [f32; 4],
 }
 
+/// Where in its box a line of text stands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Align {
+    Left,
+    Center,
+    Right,
+}
+
 /// A line of text in a box of the window.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Text {
@@ -117,12 +166,22 @@ pub struct Text {
     pub size: f32,
     pub rect: [f32; 4],
     pub color: [u8; 3],
-    pub centered: bool,
+    pub align: Align,
+}
+
+/// What the player is doing on the screen, as far as it changes how it looks.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Pointer {
+    /// Where the pointer is, in the window
+    pub at: [f32; 2],
+    /// Whether the list of what the city could make is open
+    pub choosing: bool,
 }
 
 /// How the sheet lies over a window.
 #[derive(Debug, Clone, Copy)]
 pub struct CityScreen {
+    window: [f32; 2],
     /// Window pixels to a pixel of the sheet, across and down
     stretch: [f32; 2],
     /// How many times their own size the icons, heads and buttons are drawn: a
@@ -137,6 +196,7 @@ impl CityScreen {
         let stretch = [width / SHEET[0], height / SHEET[1]];
         let least = stretch[0].min(stretch[1]);
         CityScreen {
+            window: [width, height],
             stretch,
             detail: least.floor().max(1.0),
             text: least.clamp(0.75, 2.0),
@@ -179,19 +239,62 @@ impl CityScreen {
         ]
     }
 
-    /// The pane that shows what the city is making; a click on it changes that.
-    pub fn production_box(&self) -> [f32; 4] {
-        self.place(PRODUCTION_BOX)
+    /// The column at the right of the lower part: its left edge and its width.
+    fn right_column(&self) -> [f32; 2] {
+        let [x, _, w, _] = self.place([RIGHT_COLUMN[0], 0.0, RIGHT_COLUMN[1], 0.0]);
+        [x, w]
     }
 
+    /// The button that shows what the city is making; a click on it opens the
+    /// list of what it could make.
+    pub fn production_button(&self) -> [f32; 4] {
+        let [column, width] = self.right_column();
+        let [_, y, _, _] = self.place([0.0, PRODUCTION_BUTTON_TOP, 0.0, 0.0]);
+        let [w, h] = PRODUCTION_BUTTON.map(|side| side * self.detail);
+        [(column + (width - w) / 2.0).floor(), y, w, h]
+    }
+
+    /// Where the list of what the city could make opens, for so many things:
+    /// beside the button and as high as its lines need, up to the height of its
+    /// sheet, and no lower than the window has room for.
+    pub fn production_list(&self, lines: usize) -> [f32; 4] {
+        let [button, top, _, _] = self.production_button();
+        let room = ((QUEUE_BOX[1] - 2.0 * QUEUE_MARGIN) / QUEUE_ROW).floor();
+        let lines = (lines as f32).min(room);
+        let w = QUEUE_BOX[0] * self.detail;
+        let h = (2.0 * QUEUE_MARGIN + lines * QUEUE_ROW) * self.detail;
+        let gap = 2.0 * self.detail;
+        let x = (button - w - gap).max(0.0);
+        let y = top.min(self.window[1] - h - 2.0 * gap).max(0.0);
+        [x, y, w, h]
+    }
+
+    /// How high a line of that list is, and how much room is left above the
+    /// first and under the last.
+    pub fn production_list_rows(&self) -> (f32, f32) {
+        (QUEUE_ROW * self.detail, QUEUE_MARGIN * self.detail)
+    }
+
+    /// A line of text in a rectangle of the sheet.
     fn text(&self, text: impl Into<String>, size: f32, area: [f32; 4], color: [u8; 3]) -> Text {
+        self.text_at(text, size, self.place(area), color)
+    }
+
+    /// A line of text in a rectangle of the window.
+    fn text_at(&self, text: impl Into<String>, size: f32, rect: [f32; 4], color: [u8; 3]) -> Text {
         Text {
             text: text.into(),
             size: (size * self.text).round(),
-            rect: self.place(area),
+            rect,
             color,
-            centered: true,
+            align: Align::Center,
         }
+    }
+}
+
+impl Text {
+    fn aligned(self, align: Align) -> Text {
+        Text { align, ..self }
     }
 }
 
@@ -209,13 +312,17 @@ fn step(count: usize, size: f32, room: f32, apart: f32) -> f32 {
     apart.min((room - size) / (count - 1) as f32).max(0.0)
 }
 
-/// Icons side by side around the middle of `area`.
-fn row_of(icons: &[Icon], area: [f32; 4], apart: f32, detail: f32, centered: bool) -> Vec<Sprite> {
+/// Icons side by side in `area`: at its left, around its middle or at its right.
+fn row_of(icons: &[Icon], area: [f32; 4], apart: f32, detail: f32, align: Align) -> Vec<Sprite> {
     let size = ICON * detail;
     let [x, y, w, h] = area;
     let step = step(icons.len(), size, w, apart * detail);
     let width = step * icons.len().saturating_sub(1) as f32 + size;
-    let left = if centered { x + (w - width) / 2.0 } else { x };
+    let left = match align {
+        Align::Left => x,
+        Align::Center => x + (w - width) / 2.0,
+        Align::Right => x + w - width,
+    };
     let top = y + (h - size) / 2.0;
     icons
         .iter()
@@ -233,8 +340,9 @@ fn row_of(icons: &[Icon], area: [f32; 4], apart: f32, detail: f32, centered: boo
         .collect()
 }
 
-/// A store: `slots` places in rows of ten or more, in at most ten rows, of which the
-/// first `filled` hold something.
+/// A store: `slots` places in rows, of which the first `filled` hold something. A
+/// row has ten places if they fit side by side and fewer if not, but always
+/// enough of them that there are no more than ten rows.
 fn store_of(
     filled: i32,
     slots: i32,
@@ -244,10 +352,11 @@ fn store_of(
 ) -> Vec<Sprite> {
     let filled = filled.max(0) as usize;
     let slots = (slots.max(0) as usize).max(filled);
-    let columns = slots.div_ceil(10).max(10);
-    let rows = slots.div_ceil(columns);
     let size = ICON * detail;
     let [x, y, w, h] = area;
+    let fit = ((w - size) / (13.0 * detail)).floor().max(0.0) as usize + 1;
+    let columns = slots.div_ceil(10).max(fit.min(10));
+    let rows = slots.div_ceil(columns);
     let across = step(columns, size, w, 13.0 * detail);
     let down = step(rows, size, h, 17.0 * detail);
     let left = x + (w - (across * (columns - 1) as f32 + size)) / 2.0;
@@ -300,15 +409,60 @@ fn icons_of(count: i32, icon: Icon) -> Vec<Icon> {
 }
 
 /// How many turns until `stock` reaches `goal` at `rate` a turn, if it ever does.
-fn turns_until(stock: i32, goal: i32, rate: i32) -> Option<i32> {
+pub fn turns_until(stock: i32, goal: i32, rate: i32) -> Option<i32> {
     (rate > 0 && goal > 0).then(|| ((goal - stock).max(0) + rate - 1) / rate)
 }
 
-fn in_turns(turns: i32) -> String {
+pub fn in_turns(turns: i32) -> String {
     match turns {
         1 => "1 turn".to_string(),
         turns => format!("{turns} turns"),
     }
+}
+
+/// A name as the rules have it, written as a title: "bronze_working" is
+/// "Bronze Working".
+pub fn title(name: &str) -> String {
+    let words = name.split(['_', ' ']).filter(|word| !word.is_empty());
+    let titled = words.map(|word| {
+        let mut letters = word.chars();
+        let first = letters
+            .next()
+            .map(|letter| letter.to_uppercase().to_string());
+        first.unwrap_or_default() + letters.as_str()
+    });
+    titled.collect::<Vec<_>>().join(" ")
+}
+
+/// A number with its thousands set apart: 1,250,000.
+fn with_commas(number: i64) -> String {
+    let digits = number.abs().to_string();
+    let mut text = String::new();
+    for (place, digit) in digits.chars().enumerate() {
+        if place > 0 && (digits.len() - place).is_multiple_of(3) {
+            text.push(',');
+        }
+        text.push(digit);
+    }
+    match number < 0 {
+        true => format!("-{text}"),
+        false => text,
+    }
+}
+
+/// How many people a city of a size is said to hold: ten thousand for its first
+/// citizen, twenty thousand more for its second and so on, and a share of the
+/// next citizen's for the food it has gathered toward that one.
+fn head_count(city: &CitySnapshot) -> i64 {
+    let size = city.population.max(0) as i64;
+    let food = city.food_stockpile.unwrap_or(0).max(0) as i64;
+    let goal = city.food_growth_threshold.unwrap_or(0) as i64;
+    let toward_next = if goal > 0 {
+        food.min(goal) * 10 / goal
+    } else {
+        0
+    };
+    size * (size + 1) / 2 * 10_000 + toward_next * 1_000
 }
 
 /// Everything on the screen but the map behind it, from the back to the front.
@@ -316,9 +470,18 @@ pub fn draw(
     screen: &CityScreen,
     data: &CityViewData,
     map: &CityMapLayout,
+    pointer: &Pointer,
 ) -> (Vec<Sprite>, Vec<Text>) {
     let city = &data.city;
     let detail = screen.detail;
+    // A button shows by its state that the pointer is on it
+    let state_of = |button: [f32; 4], pressed: bool| match (pressed, contains(button, pointer.at)) {
+        (true, _) => 2.0,
+        (false, true) => 1.0,
+        (false, false) => 0.0,
+    };
+    let close = screen.close_button();
+    let [x, y, w, h] = CLOSE_SOURCE;
     let mut sprites = vec![
         Sprite {
             sheet: Sheet::Background,
@@ -327,8 +490,8 @@ pub fn draw(
         },
         Sprite {
             sheet: Sheet::Buttons,
-            source: CLOSE_SOURCE,
-            rect: screen.close_button(),
+            source: [x + state_of(close, false) * (w + 1.0), y, w, h],
+            rect: close,
         },
     ];
     let mut texts = Vec::new();
@@ -349,105 +512,168 @@ pub fn draw(
         // Most of the width of the tile, which is two iso units
         let room = 1.5 * map.scale;
         let area = [x - room / 2.0, y, room, 0.0];
-        sprites.extend(row_of(&icons, area, 14.0, detail, true));
+        sprites.extend(row_of(&icons, area, 14.0, detail, Align::Center));
     }
 
-    // The citizens under the city's name
-    let [x, y, w, h] = CITIZENS;
-    texts.push(screen.text(city.name.clone(), 19.0, [x, 5.0, w, 26.0], INK));
-    sprites.extend(citizens_of(city, screen.place([x, y, w, h - 3.0]), detail));
-    texts.push(screen.text(format!("Size {}", city.population), 12.0, SIZE, INK));
+    // The citizens, in a row along the lower edge of the map
+    let [x, y, w, h] = hole;
+    let margin = 20.0 * detail;
+    let above = (HEADS_ABOVE_EDGE * screen.stretch[1]).round();
+    let row = [x + margin, y, w - 2.0 * margin, h - above];
+    sprites.extend(citizens_of(city, row, detail));
 
-    let hint = match city.idle_citizens.unwrap_or(0) {
-        0 => String::new(),
-        1 => "One citizen has nothing to do.\n".to_string(),
-        idle => format!("{idle} citizens have nothing to do.\n"),
-    } + "Click a tile to take its citizen off it, or to put one to work there. \
-         Click the city to let the citizens find their own work.";
-    texts.push(Text {
-        centered: false,
-        ..screen.text(hint, 12.0, HINT, FAINT_INK)
-    });
+    // The city, and the state it belongs to
+    texts.push(screen.text(city.name.clone(), 22.0, NAME, INK));
+    if let Some(founded) = &data.founded {
+        texts.push(screen.text(format!("Founded: {founded}"), 11.0, FOUNDED, INK));
+    }
+    let people = format!("POP {}", with_commas(head_count(city)));
+    let facts = [
+        (
+            format!("{} GOLD", data.gold),
+            data.government.to_uppercase(),
+        ),
+        (people, data.date.clone()),
+    ];
+    for (line, (left, right)) in facts.into_iter().enumerate() {
+        let down = line as f32 * FACTS_LINE;
+        let [x, y, w, h] = FACTS_LEFT;
+        let left = screen.text(left, 12.0, [x, y + down, w, h], INK);
+        texts.push(left.aligned(Align::Right));
+        let [x, y, w, h] = FACTS_RIGHT;
+        let right = screen.text(right, 12.0, [x, y + down, w, h], INK);
+        texts.push(right.aligned(Align::Left));
+    }
 
-    // What is in store
+    // Its culture, and when that next moves its border
+    let culture = city.culture.unwrap_or(0);
+    let culture_rate = city.culture_per_turn.unwrap_or(0);
+    let heading = format!("CULTURE   {culture_rate} per turn");
+    texts.push(
+        screen
+            .text(heading, 10.0, CULTURE, INK)
+            .aligned(Align::Left),
+    );
+    let goal = data.border_goal.unwrap_or(0);
+    let expands = match turns_until(culture, goal, culture_rate) {
+        Some(turns) => format!("Expand in {}", in_turns(turns)),
+        None => "No expansion".to_string(),
+    };
+    texts.push(screen.text(expands, 10.0, CULTURE_BAR, INK));
+    let total = match data.border_goal {
+        Some(goal) => format!("Total: {culture}/{goal}"),
+        None => format!("Total: {culture}"),
+    };
+    texts.push(screen.text(total, 10.0, CULTURE_TOTAL, INK));
+
+    // What has been built
+    let [x, y, w, _] = IMPROVEMENTS;
+    let heading = screen.text("IMPROVEMENTS", 11.0, [x, y, w, 14.0], INK);
+    texts.push(heading.aligned(Align::Left));
+    let buildings = city.buildings.as_deref().unwrap_or_default();
+    for (line, name) in buildings.iter().enumerate() {
+        let area = [x + 4.0, y + 22.0 + line as f32 * 16.0, w - 4.0, 16.0];
+        texts.push(
+            screen
+                .text(title(name), 12.0, area, INK)
+                .aligned(Align::Left),
+        );
+    }
+
+    // What a turn brings, at the head of each arrow
     let food_rate = city.food_per_turn.unwrap_or(0);
+    let shield_rate = city.shields_per_turn.unwrap_or(0);
+    let commerce_rate = city.commerce_per_turn.unwrap_or(0);
+    let (arrow, bar) = (HEADING_ABOVE_ARROW, HEADING_ABOVE_BAR);
+    for (name, rate, icon, place, above) in [
+        ("PRODUCTION", shield_rate, Icon::Shield, SHIELD_ARROW, arrow),
+        ("FOOD", food_rate, Icon::Food, FOOD_ARROW, arrow),
+        (
+            "COMMERCE",
+            commerce_rate,
+            Icon::Commerce,
+            COMMERCE_ARROW,
+            bar,
+        ),
+    ] {
+        let [x, y, w, h] = place;
+        let heading = format!("{name}   {rate} per turn");
+        let area = [x + 2.0, y - above, w, 14.0];
+        texts.push(screen.text(heading, 11.0, area, INK).aligned(Align::Left));
+        // Clear of the arrow's point
+        let area = screen.place([x + 40.0, y, w - 40.0 - h, h]);
+        sprites.extend(row_of(
+            &icons_of(rate, icon),
+            area,
+            20.0,
+            detail,
+            Align::Right,
+        ));
+    }
+
+    // The food in store, beside the arrow that fills it
     let food = city.food_stockpile.unwrap_or(0);
     let food_goal = city.food_growth_threshold.unwrap_or(0);
-    let [x, y, w, _] = FOOD_BOX;
-    texts.push(screen.text("Food", 15.0, [x, y + 8.0, w, 20.0], INK));
+    let [x, y, w, h] = FOOD_BOX;
+    let growth = match turns_until(food, food_goal, food_rate) {
+        Some(turns) => format!("Growth in {}", in_turns(turns)),
+        None if food_rate < 0 => "Starving".to_string(),
+        None => "No growth".to_string(),
+    };
+    texts.push(screen.text(growth, 11.0, [x, y + 4.0, w, 14.0], INK));
     sprites.extend(store_of(
         food,
         food_goal,
         (Icon::Food, Icon::NoFood),
-        screen.place([x + 10.0, y + 34.0, w - 20.0, 170.0]),
+        screen.place([x + 8.0, y + 24.0, w - 16.0, h - 32.0]),
         detail,
     ));
-    let growth = match turns_until(food, food_goal, food_rate) {
-        Some(turns) => format!("Grows in {}", in_turns(turns)),
-        None if food_rate < 0 => "Starving".to_string(),
-        None => "Not growing".to_string(),
-    };
-    texts.push(screen.text(growth, 13.0, [x, y + 228.0, w, 18.0], INK));
 
-    let shield_rate = city.shields_per_turn.unwrap_or(0);
+    // What the city is making: a button that opens the list of what it could
+    let button = screen.production_button();
+    let [w, h] = PRODUCTION_BUTTON;
+    sprites.push(Sprite {
+        sheet: Sheet::ProductionButton,
+        source: [state_of(button, pointer.choosing) * (w + 1.0), 0.0, w, h],
+        rect: button,
+    });
+    let [x, y, w, h] = button;
+    let making = city
+        .producing
+        .as_deref()
+        .map_or("Nothing".to_string(), title);
+    let line = (18.0 * screen.text).round();
+    let inside = [
+        x + 4.0 * detail,
+        y + (h - line) / 2.0,
+        w - 8.0 * detail,
+        line,
+    ];
+    texts.push(screen.text_at(making, 13.0, inside.map(f32::round), INK));
+
+    // Under it, when that is done and the shields gathered for it
     let shields = city.shield_stockpile.unwrap_or(0);
     let cost = city.production_cost.unwrap_or(0);
-    let [x, y, w, h] = PRODUCTION_BOX;
-    let making = city.producing.as_deref().unwrap_or("Nothing");
-    texts.push(screen.text(making, 15.0, [x, y + 8.0, w, 20.0], INK));
-    sprites.extend(store_of(
-        shields,
-        cost,
-        (Icon::Shield, Icon::NoShield),
-        screen.place([x + 8.0, y + 34.0, w - 16.0, 118.0]),
-        detail,
-    ));
+    let [column, width] = screen.right_column();
+    let under = y + h + 3.0 * detail;
     let done = match (
         city.producing.is_some(),
         turns_until(shields, cost, shield_rate),
     ) {
-        (true, Some(turns)) => format!("Done in {}", in_turns(turns)),
+        (true, Some(turns)) => format!("Complete in {}", in_turns(turns)),
         _ => String::new(),
     };
-    texts.push(screen.text(done, 13.0, [x, y + h - 44.0, w, 18.0], INK));
-    texts.push(screen.text(
-        "Click to change",
-        11.0,
-        [x, y + h - 24.0, w, 16.0],
-        FAINT_INK,
-    ));
-
-    // What a turn brings
-    for (rate, icon, arrow) in [
-        (shield_rate, Icon::Shield, SHIELD_ARROW),
-        (food_rate, Icon::Food, FOOD_ARROW),
-        (
-            city.commerce_per_turn.unwrap_or(0),
-            Icon::Commerce,
-            COMMERCE_ARROW,
-        ),
-    ] {
-        let [x, y, w, h] = arrow;
-        // The number stands at the head of the arrow
-        let count = [x, y, 34.0, h];
-        texts.push(screen.text(format!("{rate:+}"), 14.0, count, INK));
-        let icons = icons_of(rate, icon);
-        let area = screen.place([x + 36.0, y, w - 36.0, h]);
-        sprites.extend(row_of(&icons, area, 20.0, detail, false));
-    }
-
-    // What has been built
-    let [x, y, w, _] = BUILDINGS;
-    texts.push(screen.text(culture_line(city), 12.0, [x, y, w, 16.0], INK));
-    let y = y + 24.0;
-    texts.push(screen.text("Improvements", 12.0, [x, y, w, 16.0], INK));
-    let buildings = city.buildings.as_deref().unwrap_or_default();
-    for (line, name) in buildings.iter().enumerate() {
-        let area = [x, y + 20.0 + line as f32 * 16.0, w, 16.0];
-        texts.push(screen.text(name.clone(), 12.0, area, INK));
-    }
-    if buildings.is_empty() {
-        texts.push(screen.text("none yet", 12.0, [x, y + 20.0, w, 16.0], FAINT_INK));
+    texts.push(screen.text_at(done, 11.0, [column, under, width, line], INK));
+    let top = under + line + 4.0 * detail;
+    let room = [
+        column + 6.0,
+        top,
+        width - 12.0,
+        screen.window[1] - top - 6.0,
+    ];
+    if room[3] >= ICON * detail {
+        let icons = (Icon::Shield, Icon::NoShield);
+        sprites.extend(store_of(shields, cost, icons, room, detail));
     }
 
     // Why the last order was not carried out
@@ -458,16 +684,94 @@ pub fn draw(
     (sprites, texts)
 }
 
-/// The culture a city has gathered and what a turn adds to it, as "Culture 12 (+2)".
-fn culture_line(city: &CitySnapshot) -> String {
-    let culture = city.culture.unwrap_or(0);
-    let rate = city.culture_per_turn.unwrap_or(0);
-    format!("Culture {culture} ({rate:+})")
+/// The list of what the city could make, over everything else: a line for each
+/// thing, as many as the sheet has room for, with a bar wherever another kind of
+/// thing begins and a mark where the list goes on out of sight.
+pub fn draw_production_list(
+    screen: &CityScreen,
+    menu: &PopupMenu,
+    options: &[ProductionOption],
+) -> (Vec<Sprite>, Vec<Text>) {
+    let detail = screen.detail;
+    let (x, y, w, h) = (menu.bounds.x, menu.bounds.y, menu.bounds.w, menu.bounds.h);
+    // As much of the sheet as the list is high, and the sheet's lower edge
+    // under it to close the frame
+    let frame = QUEUE_FRAME * detail;
+    let body = (h - frame).max(0.0);
+    let mut sprites = vec![
+        Sprite {
+            sheet: Sheet::QueueBox,
+            source: [0.0, 0.0, QUEUE_BOX[0], body / detail],
+            rect: [x, y, w, body],
+        },
+        Sprite {
+            sheet: Sheet::QueueBox,
+            source: [0.0, QUEUE_BOX[1] - QUEUE_FRAME, QUEUE_BOX[0], QUEUE_FRAME],
+            rect: [x, y + body, w, frame],
+        },
+    ];
+    let mut texts = Vec::new();
+    let inset = 10.0 * detail;
+    let size = 12.0;
+    // The text stands in the middle of its line
+    let drop = ((menu.item_height - (size * screen.text * 1.25).round()) / 2.0).round();
+
+    let kind = |index: usize| {
+        options
+            .get(index)
+            .map(|option| std::mem::discriminant(&option.item))
+    };
+    let visible = menu.max_visible.min(menu.items.len());
+    let shown = menu.items.iter().enumerate().skip(menu.scroll_offset);
+    for (row, (index, item)) in shown.take(visible).enumerate() {
+        let top = y + menu.padding + row as f32 * menu.item_height;
+        if row > 0 && kind(index) != kind(index - 1) {
+            let [bar_w, bar_h] = QUEUE_BAR.map(|side| side * detail);
+            sprites.push(Sprite {
+                sheet: Sheet::QueueBar,
+                source: [0.0, 0.0, QUEUE_BAR[0], QUEUE_BAR[1]],
+                rect: [
+                    x + (w - bar_w) / 2.0,
+                    (top - bar_h / 2.0).round(),
+                    bar_w,
+                    bar_h,
+                ],
+            });
+        }
+        let chosen = menu.hovered_index == Some(index) || menu.selected_index == index;
+        let color = match (item.enabled, chosen) {
+            (false, _) => FAINT_INK,
+            (true, true) => CHOSEN_INK,
+            (true, false) => INK,
+        };
+        let line = [x + inset, top + drop, w - 2.0 * inset, menu.item_height];
+        let name = screen.text_at(item.label.clone(), size, line, color);
+        texts.push(name.aligned(Align::Left));
+        if let Some(detail) = &item.detail {
+            let detail = screen.text_at(detail.clone(), size, line, color);
+            texts.push(detail.aligned(Align::Right));
+        }
+    }
+
+    // More above, more below
+    let mark = |top: f32| screen.text_at("...", 10.0, [x, top, w, menu.padding], FAINT_INK);
+    if menu.scroll_offset > 0 {
+        texts.push(mark(y));
+    }
+    if menu.scroll_offset + visible < menu.items.len() {
+        texts.push(mark(
+            y + menu.padding + visible as f32 * menu.item_height - 4.0 * detail,
+        ));
+    }
+
+    (sprites, texts)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ui_layer::{PopupMenuItem, Rect};
+    use fc3_core::city::ProductionItem;
     use fc3_core::id::CityId;
     use fc3_core::types::PlayerId;
 
@@ -511,13 +815,30 @@ mod tests {
             tile_yields: vec![(tile(10, 10), 2, 1, 1), (tile(11, 10), 2, 0, 0)],
             tile_snapshots: Vec::new(),
             message: None,
+            founded: Some("3900 BC".to_string()),
+            border_goal: Some(100),
+            gold: 42,
+            government: "Despotism".to_string(),
+            date: "3000 BC".to_string(),
         }
     }
 
     fn drawn(window: [f32; 2], data: &CityViewData) -> (Vec<Sprite>, Vec<Text>) {
+        drawn_with(window, data, &Pointer::default())
+    }
+
+    fn drawn_with(
+        window: [f32; 2],
+        data: &CityViewData,
+        pointer: &Pointer,
+    ) -> (Vec<Sprite>, Vec<Text>) {
         let screen = CityScreen::new(window);
         let map = screen.map_layout(data.city.position, &camera());
-        draw(&screen, data, &map)
+        draw(&screen, data, &map, pointer)
+    }
+
+    fn says(texts: &[Text], wanted: &str) -> bool {
+        texts.iter().any(|text| text.text == wanted)
     }
 
     fn count(sprites: &[Sprite], icon: Icon) -> usize {
@@ -599,21 +920,24 @@ mod tests {
         assert_eq!(heads.len(), 3);
         let rows: Vec<f32> = heads.iter().map(|head| head.source[1]).collect();
         assert_eq!(rows, [1.0, 1.0, 1.0 + 16.0 * 50.0]);
-        // Side by side, inside their pane
+        // Side by side around the middle, along the lower edge of the map
         assert!(heads[0].rect[0] < heads[1].rect[0] && heads[1].rect[0] < heads[2].rect[0]);
-        assert!(heads[2].rect[1] + heads[2].rect[3] <= 90.0);
+        assert!((heads[1].rect[0] + HEAD / 2.0 - 512.0).abs() <= 0.5);
+        for head in heads {
+            assert_eq!(head.rect[1] + head.rect[3], 508.0 - HEADS_ABOVE_EDGE);
+        }
     }
 
     #[test]
-    fn test_crowd_of_citizens_stays_inside_its_pane() {
+    fn test_crowd_of_citizens_stays_inside_the_window() {
         let mut data = data();
-        data.city.population = 30;
+        data.city.population = 60;
         let (sprites, _) = drawn([1024.0, 768.0], &data);
         let heads: Vec<&Sprite> = sprites.iter().filter(|s| s.sheet == Sheet::Heads).collect();
-        assert_eq!(heads.len(), 30);
-        assert!(heads[0].rect[0] >= CITIZENS[0]);
-        let last = heads[29].rect;
-        assert!(last[0] + last[2] <= CITIZENS[0] + CITIZENS[2] + 1.0);
+        assert_eq!(heads.len(), 60);
+        assert!(heads[0].rect[0] >= 0.0);
+        let last = heads[59].rect;
+        assert!(last[0] + last[2] <= 1024.0);
     }
 
     #[test]
@@ -632,26 +956,210 @@ mod tests {
     }
 
     #[test]
-    fn test_texts_say_when_the_city_grows_and_finishes() {
+    fn test_texts_say_what_the_city_is_and_when_it_grows_and_finishes() {
         let (_, texts) = drawn([1024.0, 768.0], &data());
-        let says = |wanted: &str| texts.iter().any(|text| text.text == wanted);
-        assert!(says("Ur"));
-        assert!(says("Size 3"));
-        assert!(says("Grows in 5 turns"));
-        assert!(says("warrior"));
-        assert!(says("Done in 3 turns"));
-        assert!(says("palace"));
-        assert!(says("Culture 12 (+2)"));
-        assert!(texts
-            .iter()
-            .any(|text| text.text.starts_with("One citizen has nothing to do")));
+        for wanted in [
+            "Ur",
+            "Founded: 3900 BC",
+            "42 GOLD",
+            "DESPOTISM",
+            // Three citizens, and a quarter of the food for a fourth
+            "POP 62,000",
+            "3000 BC",
+            "CULTURE   2 per turn",
+            "Expand in 44 turns",
+            "Total: 12/100",
+            "IMPROVEMENTS",
+            "Palace",
+            "PRODUCTION   2 per turn",
+            "FOOD   3 per turn",
+            "COMMERCE   1 per turn",
+            "Growth in 5 turns",
+            "Warrior",
+            "Complete in 3 turns",
+        ] {
+            assert!(says(&texts, wanted), "{wanted}: {texts:?}");
+        }
 
         let mut data = data();
         data.city.food_per_turn = Some(-1);
         data.message = Some("no citizen is free".to_string());
+        data.founded = None;
+        data.border_goal = None;
         let (_, texts) = drawn([1024.0, 768.0], &data);
-        assert!(texts.iter().any(|text| text.text == "Starving"));
-        assert!(texts.iter().any(|text| text.text == "no citizen is free"));
+        assert!(says(&texts, "Starving"));
+        assert!(says(&texts, "no citizen is free"));
+        // A city from before the game has no date, and a border may be done growing
+        assert!(!texts.iter().any(|text| text.text.starts_with("Founded")));
+        assert!(says(&texts, "No expansion"));
+        assert!(says(&texts, "Total: 12"));
+    }
+
+    #[test]
+    fn test_names_are_written_as_titles_and_numbers_with_commas() {
+        assert_eq!(title("warrior"), "Warrior");
+        assert_eq!(title("bronze_working"), "Bronze Working");
+        assert_eq!(title("great library"), "Great Library");
+        assert_eq!(with_commas(0), "0");
+        assert_eq!(with_commas(10_000), "10,000");
+        assert_eq!(with_commas(1_250_000), "1,250,000");
+        assert_eq!(with_commas(-4_000), "-4,000");
+    }
+
+    fn production_button(sprites: &[Sprite]) -> Sprite {
+        let button = sprites.iter().find(|s| s.sheet == Sheet::ProductionButton);
+        *button.expect("the button is drawn")
+    }
+
+    #[test]
+    fn test_production_button_stands_where_its_sheet_says_and_names_what_is_made() {
+        let (sprites, texts) = drawn([1024.0, 768.0], &data());
+        let button = production_button(&sprites);
+        assert_eq!(button.rect, [905.0, 516.0, 115.0, 95.0]);
+        assert_eq!(button.source, [0.0, 0.0, 115.0, 95.0]);
+        let name = texts.iter().find(|text| text.text == "Warrior").unwrap();
+        assert!(contains(button.rect, [name.rect[0], name.rect[1]]));
+        // What is under it starts under it, in a window that squeezes the sheet too
+        let (sprites, texts) = drawn([1280.0, 720.0], &data());
+        let button = production_button(&sprites);
+        let done = texts
+            .iter()
+            .find(|text| text.text.starts_with("Complete"))
+            .unwrap();
+        assert!(done.rect[1] >= button.rect[1] + button.rect[3]);
+    }
+
+    #[test]
+    fn test_buttons_show_the_pointer_on_them_and_the_list_that_is_open() {
+        let data = data();
+        let over = |at: [f32; 2], choosing: bool| {
+            let (sprites, _) = drawn_with([1024.0, 768.0], &data, &Pointer { at, choosing });
+            let close = sprites.iter().find(|s| s.sheet == Sheet::Buttons).unwrap();
+            (production_button(&sprites).source[0], close.source[0])
+        };
+        // Each state is a button's width and a line further along its sheet
+        assert_eq!(over([500.0, 300.0], false), (0.0, 1.0));
+        assert_eq!(over([950.0, 560.0], false), (116.0, 1.0));
+        assert_eq!(over([500.0, 300.0], true), (232.0, 1.0));
+        assert_eq!(over([970.0, 40.0], false), (0.0, 38.0));
+    }
+
+    fn option(name: &str, item: ProductionItem) -> ProductionOption {
+        ProductionOption {
+            name: name.to_string(),
+            item,
+            cost: 10,
+            culture: 0,
+        }
+    }
+
+    /// A list of so many buildings and then wealth, in the box of a window.
+    fn list(screen: &CityScreen, buildings: usize) -> (PopupMenu, Vec<ProductionOption>) {
+        let mut options: Vec<ProductionOption> = (0..buildings)
+            .map(|index| {
+                let building_id = format!("building {index}");
+                option(
+                    &building_id.clone(),
+                    ProductionItem::Building { building_id },
+                )
+            })
+            .collect();
+        options.push(option("wealth", ProductionItem::Wealth));
+        let items = options
+            .iter()
+            .map(|option| PopupMenuItem {
+                label: title(&option.name),
+                detail: Some("5 turns".to_string()),
+                enabled: true,
+            })
+            .collect();
+        let [x, y, w, h] = screen.production_list(options.len());
+        let (row, margin) = screen.production_list_rows();
+        let menu = PopupMenu::in_box(items, Rect { x, y, w, h }, row, margin);
+        (menu, options)
+    }
+
+    #[test]
+    fn test_production_list_opens_beside_the_button_inside_the_window() {
+        for window in [[1024.0, 768.0], [1280.0, 720.0], [2048.0, 1536.0]] {
+            let screen = CityScreen::new(window);
+            let button = screen.production_button();
+            // A short list starts level with the button, a long one higher up
+            for (lines, level) in [(4, true), (100, false)] {
+                let [x, y, w, h] = screen.production_list(lines);
+                assert!(x >= 0.0 && y >= 0.0, "{window:?}");
+                assert!(x + w <= button[0], "{window:?}");
+                assert!(y + h <= window[1], "{window:?}");
+                assert_eq!(y == button[1], level, "{window:?} {lines}");
+            }
+            // And is no higher than its sheet
+            let [_, _, _, h] = screen.production_list(100);
+            assert!(h <= 360.0 * screen.detail);
+        }
+    }
+
+    #[test]
+    fn test_production_list_has_a_line_for_each_thing_and_a_bar_between_kinds() {
+        let screen = CityScreen::new([1024.0, 768.0]);
+        let (mut menu, options) = list(&screen, 3);
+        menu.hovered_index = Some(2);
+        let (sprites, texts) = draw_production_list(&screen, &menu, &options);
+
+        // The sheet as far down as the four lines need, and its lower edge
+        let [x, y, w, h] = screen.production_list(4);
+        assert_eq!(h, 2.0 * QUEUE_MARGIN + 4.0 * QUEUE_ROW);
+        assert_eq!(sprites[0].sheet, Sheet::QueueBox);
+        assert_eq!(sprites[0].rect, [x, y, w, h - 3.0]);
+        assert_eq!(sprites[0].source, [0.0, 0.0, 203.0, h - 3.0]);
+        assert_eq!(sprites[1].rect, [x, y + h - 3.0, w, 3.0]);
+        assert_eq!(sprites[1].source, [0.0, 357.0, 203.0, 3.0]);
+        // One bar, over the line of wealth: the only thing that is no building
+        let bars: Vec<&Sprite> = sprites
+            .iter()
+            .filter(|s| s.sheet == Sheet::QueueBar)
+            .collect();
+        assert_eq!(bars.len(), 1);
+        let wealth = texts.iter().find(|text| text.text == "Wealth").unwrap();
+        let above = texts.iter().find(|text| text.text == "Building 2").unwrap();
+        assert!(above.rect[1] < bars[0].rect[1] && bars[0].rect[1] < wealth.rect[1]);
+
+        // The line the keys are on and the one under the pointer stand out
+        let ink = |name: &str| texts.iter().find(|text| text.text == name).unwrap().color;
+        assert_eq!(ink("Building 0"), CHOSEN_INK);
+        assert_eq!(ink("Building 1"), INK);
+        assert_eq!(ink("Building 2"), CHOSEN_INK);
+        assert!(!says(&texts, "..."));
+    }
+
+    #[test]
+    fn test_long_production_list_shows_what_fits_and_marks_where_it_goes_on() {
+        let screen = CityScreen::new([1024.0, 768.0]);
+        let (mut menu, options) = list(&screen, 40);
+        let lines = |menu: &PopupMenu| {
+            let (_, texts) = draw_production_list(&screen, menu, &options);
+            let box_bottom = menu.bounds.y + menu.bounds.h;
+            for text in &texts {
+                assert!(text.rect[1] >= menu.bounds.y && text.rect[1] < box_bottom);
+            }
+            let marks = texts.iter().filter(|text| text.text == "...").count();
+            let names = texts
+                .iter()
+                .filter(|text| text.text.starts_with("Building"));
+            (names.count(), marks)
+        };
+        // 360 pixels less the margins, in lines of 17
+        assert_eq!(lines(&menu), (19, 1));
+        menu.scroll(1.0);
+        assert_eq!(lines(&menu), (19, 2));
+        assert_eq!(
+            menu.hit_test(menu.bounds.x + 20.0, menu.bounds.y + 14.0 + 1.0),
+            Some(1)
+        );
+        for _ in 0..40 {
+            menu.scroll(1.0);
+        }
+        // The last lines: eighteen buildings and wealth
+        assert_eq!(lines(&menu), (18, 1));
     }
 
     #[test]

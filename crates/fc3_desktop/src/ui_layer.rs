@@ -77,9 +77,29 @@ pub struct PopupMenu {
     pub hovered_index: Option<usize>,
     pub scroll_offset: usize,
     pub max_visible: usize,
+    /// How high a line is, and how much room is left around the lines
+    pub item_height: f32,
+    pub padding: f32,
 }
 
 impl PopupMenu {
+    /// A menu without a title that fills a box it is given, showing as many of
+    /// its lines as the box has room for.
+    pub fn in_box(items: Vec<PopupMenuItem>, bounds: Rect, item_height: f32, padding: f32) -> Self {
+        let room = ((bounds.h - 2.0 * padding) / item_height).floor().max(0.0);
+        PopupMenu {
+            title: None,
+            max_visible: (room as usize).min(items.len()),
+            items,
+            bounds,
+            selected_index: 0,
+            hovered_index: None,
+            scroll_offset: 0,
+            item_height,
+            padding,
+        }
+    }
+
     /// Create a new popup menu positioned near an anchor point, clamped to screen.
     pub fn new(
         title: Option<String>,
@@ -107,6 +127,8 @@ impl PopupMenu {
             hovered_index: None,
             scroll_offset: 0,
             max_visible,
+            item_height: ITEM_HEIGHT,
+            padding: PADDING,
         }
     }
 
@@ -143,11 +165,11 @@ impl PopupMenu {
             return None;
         }
         let header = header_height(self.title.is_some());
-        let rel_y = screen_y - self.bounds.y - PADDING - header;
+        let rel_y = screen_y - self.bounds.y - self.padding - header;
         if rel_y < 0.0 {
             return None;
         }
-        let idx = (rel_y / ITEM_HEIGHT) as usize;
+        let idx = (rel_y / self.item_height) as usize;
         let visible = self.max_visible.min(self.items.len());
         if idx < visible {
             let actual = idx + self.scroll_offset;

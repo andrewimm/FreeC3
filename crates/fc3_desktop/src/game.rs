@@ -29,7 +29,7 @@ use crate::screen::UIScreen;
 use crate::tech_dialog::{TechDialogProps, TechItem};
 use crate::ui_box::UIBox;
 use crate::ui_component::StateStore;
-use crate::ui_layer::{LayerEvent, PopupMenu, PopupMenuItem, UILayer};
+use crate::ui_layer::{LayerEvent, PopupMenu, PopupMenuItem, Rect, UILayer};
 use crate::{AI_STEP_INTERVAL, MAP_HEIGHT, MAP_WIDTH, MAX_TURNS, NUM_PLAYERS, SEED};
 
 /// Where the debug console's `save` writes the game when it is given no path.
@@ -467,7 +467,7 @@ impl GameState {
                 screen.close_button(),
                 Some(screen.map_layout(city, &self.camera))
                     .filter(|_| city_screen::contains(screen.map_rect(), [sx, sy])),
-                screen.production_box(),
+                screen.production_button(),
             )
         } else {
             let half_h = h / 2.0;
@@ -496,14 +496,61 @@ impl GameState {
                 data.message = result.errors.first().map(|error| error.to_string());
             }
         } else if city_screen::contains(production, [sx, sy]) {
-            let [x, y, _, height] = production;
-            // The list opens under the line, or beside the top of the pane
-            let at = match self.city_screen_art {
-                true => [sx, y],
-                false => [x, y + height],
-            };
-            self.open_production_popup(city_id, at, [w, h]);
+            match self.city_screen_art {
+                true => self.open_production_list(city_id, &CityScreen::new([w, h])),
+                false => {
+                    // The list opens under the line
+                    let [x, y, _, height] = production;
+                    self.open_production_popup(city_id, [x, y + height], [w, h]);
+                }
+            }
         }
+    }
+
+    /// Offer what the city can make on the city screen of an install's art: a
+    /// list beside the button, each thing with the turns it would take. The
+    /// line of what the city makes now is the one the keys start on.
+    fn open_production_list(&mut self, city_id: CityId, screen: &CityScreen) {
+        let options = self.engine.production_options(self.viewing_player, city_id);
+        let Some(data) = self.city_view_data.as_ref().filter(|_| !options.is_empty()) else {
+            return;
+        };
+        let city = &data.city;
+        let rate = city.shields_per_turn.unwrap_or(0);
+        let current = |option: &fc3_core::protocol::ProductionOption| {
+            Some(&option.name) == city.producing.as_ref()
+        };
+        let items: Vec<PopupMenuItem> = options
+            .iter()
+            .map(|option| {
+                // Only what is being made keeps the shields gathered so far
+                let stock = match current(option) {
+                    true => city.shield_stockpile.unwrap_or(0),
+                    false => 0,
+                };
+                let detail = match city_screen::turns_until(stock, option.cost, rate) {
+                    _ if option.cost <= 0 => None,
+                    Some(turns) => Some(city_screen::in_turns(turns.max(1))),
+                    None => Some(format!("{} shields", option.cost)),
+                };
+                PopupMenuItem {
+                    label: city_screen::title(&option.name),
+                    detail,
+                    enabled: true,
+                }
+            })
+            .collect();
+        let [x, y, w, h] = screen.production_list(options.len());
+        let (row, margin) = screen.production_list_rows();
+        let mut menu = PopupMenu::in_box(items, Rect { x, y, w, h }, row, margin);
+        for _ in 0..options.iter().position(current).unwrap_or(0) {
+            menu.select_next();
+        }
+        self.ui_layers.push(UILayer::ProductionPopup {
+            city_id,
+            menu,
+            options,
+        });
     }
 
     /// Offer what the city can make, in a list at a place on the screen.
@@ -638,6 +685,13 @@ impl GameState {
             tile_yields,
             tile_snapshots,
             message: None,
+            founded: self.engine.query_city_founded(self.viewing_player, city_id),
+            border_goal: self
+                .engine
+                .query_city_border_goal(self.viewing_player, city_id),
+            gold: view.gold,
+            government: view.government_name.clone().unwrap_or_default(),
+            date: view.date.clone(),
         });
         true
     }
