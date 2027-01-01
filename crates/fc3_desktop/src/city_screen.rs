@@ -438,6 +438,8 @@ pub fn draw(
 
     // What has been built
     let [x, y, w, _] = BUILDINGS;
+    texts.push(screen.text(culture_line(city), 12.0, [x, y, w, 16.0], INK));
+    let y = y + 24.0;
     texts.push(screen.text("Improvements", 12.0, [x, y, w, 16.0], INK));
     let buildings = city.buildings.as_deref().unwrap_or_default();
     for (line, name) in buildings.iter().enumerate() {
@@ -454,6 +456,13 @@ pub fn draw(
     }
 
     (sprites, texts)
+}
+
+/// The culture a city has gathered and what a turn adds to it, as "Culture 12 (+2)".
+fn culture_line(city: &CitySnapshot) -> String {
+    let culture = city.culture.unwrap_or(0);
+    let rate = city.culture_per_turn.unwrap_or(0);
+    format!("Culture {culture} ({rate:+})")
 }
 
 #[cfg(test)]
@@ -491,8 +500,8 @@ mod tests {
             production_cost: Some(10),
             food_growth_threshold: Some(20),
             buildings: Some(vec!["palace".to_string()]),
-            culture: None,
-            culture_per_turn: None,
+            culture: Some(12),
+            culture_per_turn: Some(2),
         }
     }
 
@@ -632,6 +641,7 @@ mod tests {
         assert!(says("warrior"));
         assert!(says("Done in 3 turns"));
         assert!(says("palace"));
+        assert!(says("Culture 12 (+2)"));
         assert!(texts
             .iter()
             .any(|text| text.text.starts_with("One citizen has nothing to do")));

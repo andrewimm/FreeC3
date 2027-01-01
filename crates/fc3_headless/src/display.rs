@@ -177,13 +177,19 @@ pub fn render_ascii(view: &PlayerView, map_width: u32, map_height: u32) -> Strin
                 (Some(name), None) => format!(", building {}", name),
                 _ => String::new(),
             };
+            // Known of the player's own cities only
+            let culture_str = match (c.culture, c.culture_per_turn) {
+                (Some(culture), Some(rate)) => format!(", culture {culture} ({rate:+})"),
+                _ => String::new(),
+            };
             writeln!(
                 out,
-                "  {}{} (P{}, pop {}{}){}",
+                "  {}{} (P{}, pop {}{}{}){}",
                 fg_color(c.owner),
                 c.name,
                 c.owner.0,
                 c.population,
+                culture_str,
                 prod_str,
                 RESET,
             )
@@ -583,10 +589,11 @@ mod tests {
             production_cost: None,
             food_growth_threshold: None,
             buildings: None,
-            culture: None,
-            culture_per_turn: None,
+            culture: Some(12),
+            culture_per_turn: Some(2),
         });
         let rendered = render_ascii(&view, 5, 3);
+        assert!(rendered.contains("culture 12 (+2)"), "Should show culture");
         assert!(rendered.contains('^'), "Should show city as ^");
         assert!(rendered.contains("Cities:"), "Should have city legend");
         assert!(rendered.contains("Rome"), "Should show city name");
