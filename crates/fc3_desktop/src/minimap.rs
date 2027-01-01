@@ -411,6 +411,8 @@ mod tests {
         PlayerView {
             player: PlayerId(0),
             turn: 1,
+            year: 1,
+            date: String::new(),
             gold: 0,
             science: 0,
             culture: 0,

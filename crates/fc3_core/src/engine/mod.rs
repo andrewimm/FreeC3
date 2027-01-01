@@ -1,4 +1,5 @@
 mod action;
+mod calendar;
 mod city;
 mod combat;
 mod movement;
@@ -251,6 +252,7 @@ impl Engine {
             }
         }
 
+        engine.settle_date();
         // Fire on_game_start hook
         engine.fire_hook_simple("on_game_start", &[]);
         engine.settle_changes();
@@ -624,6 +626,7 @@ impl Engine {
             world.current_player = player;
             world.turn = turn;
         }
+        self.settle_date();
         self.movement_cache.get_mut().invalidate();
 
         self.fire_hook_simple(

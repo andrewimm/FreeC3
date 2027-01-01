@@ -85,6 +85,9 @@ impl Engine {
             // The turn order has both
             turn: _,
             current_player: _,
+            // The rules say which year the turn is when the game is loaded
+            year: _,
+            date: _,
             // Empty between commands
             pending_events: _,
             pending_city_ids: _,
@@ -199,6 +202,7 @@ impl Engine {
             engine.scripts.fire_hook("on_game_load", ctx).map(|_| ())
         };
         hand_back().map_err(|error| LoadError::Mods(error.to_string()))?;
+        engine.settle_date();
 
         // What the save names no price for costs what the rules say
         for city_id in unpriced {

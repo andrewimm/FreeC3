@@ -77,6 +77,10 @@ The engine does not know any of that. When a city is founded or taken, when its 
 
 A player sees their land and as far past its border as `on_calculate_territory_sight` says, one tile in the base rules; a city has no sight of its own. So the fog lifts as a border grows and falls on land that is lost.
 
+## Calendar
+
+Which year a turn is, the rules say: `mods/base/calendar.lua` has the year the game starts in and the spans it goes through, each so many turns of so many years, from 50 years a turn down to one. The engine asks in `on_calculate_date` when a turn begins and keeps the year and the text that players are shown (`World.year`, `World.date`, `PlayerView`); rules read them with `Engine.year()` or work out any turn's year with `year_of_turn`. Neither is saved: a loaded game asks again.
+
 ## Saved games
 
 `Engine::save_game()` and `Engine::load_game()` turn a game into a `SavedGame` (`save.rs`) and back; the binaries read and write it as JSON. The one format serves whole games and scenarios written by hand. Nearly every field has a default, so a test states only what it is about:

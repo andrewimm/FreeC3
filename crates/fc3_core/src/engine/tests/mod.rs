@@ -1,5 +1,6 @@
 mod border_tests;
 mod building_tests;
+mod calendar_tests;
 mod city_tests;
 mod civ_tests;
 mod combat_tests;

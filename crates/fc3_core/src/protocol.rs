@@ -480,6 +480,10 @@ pub struct CitySnapshot {
 pub struct PlayerView {
     pub player: PlayerId,
     pub turn: u32,
+    /// The year that the turn is, negative before the year 0, and how the rules
+    /// write it: "4000 BC"
+    pub year: i32,
+    pub date: String,
     pub gold: i32,
     pub science: i32,
     pub culture: i32,

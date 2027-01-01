@@ -44,6 +44,19 @@ pub fn register(lua: &Lua) -> LuaResult<()> {
         })?,
     )?;
 
+    // Engine.turn() — the number of the turn, from 1
+    engine_table.set(
+        "turn",
+        lua.create_function(|lua, ()| Ok(shared_world(lua)?.borrow().turn))?,
+    )?;
+
+    // Engine.year() — the year that the turn is, as the rules worked it out in
+    // on_calculate_date
+    engine_table.set(
+        "year",
+        lua.create_function(|lua, ()| Ok(shared_world(lua)?.borrow().year))?,
+    )?;
+
     // Engine.register_attribute(store_name, attr_name, type_name, default)
     // store_name: "unit" (future: "city", "tile")
     // type_name: "int", "float", "bool"

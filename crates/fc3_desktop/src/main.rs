@@ -895,9 +895,12 @@ fn render_overworld(game: &mut GameState, rs: &mut RenderState) {
         let w = winner.map(|p| p.0).unwrap_or(0);
         format!("GAME OVER — Player {} wins!", w)
     } else if auto_play {
-        format!("Turn {} — Player {}", turn, viewing_player.0)
+        format!(
+            "{} — Turn {} — Player {}",
+            view.date, turn, viewing_player.0
+        )
     } else {
-        format!("Turn {}", turn)
+        format!("{} — Turn {}", view.date, turn)
     };
 
     let mut labels = vec![Label::new(

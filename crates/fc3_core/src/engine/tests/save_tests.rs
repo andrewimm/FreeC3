@@ -142,6 +142,8 @@ fn state_of(engine: &Engine) -> String {
         cities,
         players,
         turn,
+        year,
+        date,
         current_player,
         rng_seed,
         difficulty,
@@ -186,7 +188,14 @@ fn state_of(engine: &Engine) -> String {
         (
             free,
             (tiles, units, cities, players),
-            (turn, current_player, rng_seed, world.rng_position()),
+            (
+                turn,
+                year,
+                date,
+                current_player,
+                rng_seed,
+                world.rng_position()
+            ),
             difficulty,
             (
                 pending_events,

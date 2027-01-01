@@ -81,6 +81,10 @@ pub struct World {
     pub difficulty: Option<String>,
     pub players: Vec<Player>,
     pub turn: u32,
+    /// The year that the turn is and how players are shown it ("4000 BC"), as
+    /// the rules worked them out from the turn (`Engine::settle_date`)
+    pub year: i32,
+    pub date: String,
     pub current_player: PlayerId,
     pub rng: ChaCha8Rng,
     /// The seed that the RNG was made from. With how far the RNG has run, it
@@ -376,6 +380,8 @@ impl World {
         PlayerView {
             player,
             turn: self.turn,
+            year: self.year,
+            date: self.date.clone(),
             gold,
             science,
             culture,
@@ -504,6 +510,8 @@ impl World {
             difficulty: None,
             players,
             turn: 1,
+            year: 1,
+            date: String::new(),
             current_player: PlayerId(0),
             rng: ChaCha8Rng::seed_from_u64(config.seed),
             rng_seed: config.seed,

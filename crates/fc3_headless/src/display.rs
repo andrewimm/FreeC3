@@ -70,8 +70,9 @@ pub fn render_ascii(view: &PlayerView, map_width: u32, map_height: u32) -> Strin
     // Header
     writeln!(
         out,
-        "Turn {} — Player {} — Gold: {} ({:+} per turn) — {}, {} units of {} free",
+        "Turn {} ({}) — Player {} — Gold: {} ({:+} per turn) — {}, {} units of {} free",
         view.turn,
+        view.date,
         view.player.0,
         view.gold,
         view.gold_per_turn,
@@ -506,6 +507,8 @@ mod tests {
         PlayerView {
             player: PlayerId(0),
             turn: 5,
+            year: -3800,
+            date: "3800 BC".to_string(),
             gold: 0,
             science: 0,
             culture: 0,
@@ -538,7 +541,7 @@ mod tests {
     fn test_render_ascii_contains_header() {
         let view = make_view();
         let rendered = render_ascii(&view, 5, 3);
-        assert!(rendered.contains("Turn 5 — Player 0 — Gold: 0"));
+        assert!(rendered.contains("Turn 5 (3800 BC) — Player 0 — Gold: 0"));
     }
 
     #[test]
