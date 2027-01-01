@@ -791,8 +791,7 @@ fn render_overworld(game: &mut GameState, rs: &mut RenderState) {
                 && u.current_action.is_none()
         });
         let has_idle_city = view.own_cities.iter().any(|c| c.producing.is_none());
-        let needs_research = view.researching.is_none() && !view.own_cities.is_empty();
-        !has_unhandled && !has_idle_city && !needs_research
+        !has_unhandled && !has_idle_city && !game::needs_research(&view)
     };
     // With nothing left to do, the box asks for the next turn, and blinks
     let turn_prompt_due = can_end_turn && right_box_unit_lines.is_empty();

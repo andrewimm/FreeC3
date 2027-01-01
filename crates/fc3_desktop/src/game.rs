@@ -575,9 +575,39 @@ impl GameState {
         }
     }
 
+    /// Back to the map, and to the question of what to research if that is
+    /// open: it comes up with the player's first city.
     fn close_city_view(&mut self) {
         self.active_screen = UIScreen::Overworld;
         self.city_view_data = None;
+        self.ask_for_research();
+    }
+
+    /// Opens the list of technologies if the player has cities and researches
+    /// nothing. Returns whether it is open now.
+    fn ask_for_research(&mut self) -> bool {
+        if self.tech_dialog.is_none() && needs_research(&self.view()) {
+            self.open_tech_popup();
+        }
+        self.tech_dialog.is_some()
+    }
+
+    /// Takes the player to what stands in the way of ending the turn: the
+    /// choice of what to research, or a city that builds nothing. Returns
+    /// whether something did.
+    fn attend_to_turn_blocker(&mut self) -> bool {
+        if self.ask_for_research() {
+            return true;
+        }
+        let view = self.view();
+        let idle = view.own_cities.iter().find(|city| city.producing.is_none());
+        match idle {
+            Some(city) => {
+                self.open_city_view(city.id);
+                true
+            }
+            None => false,
+        }
     }
 
     /// Collect the data of the city view screen. Returns false, and leaves the data as it
@@ -794,7 +824,8 @@ impl GameState {
         match self.active_screen {
             UIScreen::Overworld => self.handle_key_overworld(key),
             UIScreen::CityView { .. } => {
-                if key == KeyCode::Escape {
+                let closes = [KeyCode::Escape, KeyCode::Enter, KeyCode::NumpadEnter];
+                if closes.contains(&key) {
                     self.close_city_view();
                 }
             }
@@ -993,9 +1024,13 @@ impl GameState {
         }
     }
 
-    /// Enter key handler: cycles through unhandled units, then ends the turn.
+    /// Enter key handler: cycles through unhandled units, then goes to what
+    /// else the turn is waiting for, then ends the turn.
     fn handle_enter(&mut self) {
-        if self.accepts_commands() && !self.select_next_unit() {
+        if !self.accepts_commands() || self.select_next_unit() {
+            return;
+        }
+        if !self.attend_to_turn_blocker() {
             self.end_turn();
         }
     }
@@ -1015,12 +1050,8 @@ impl GameState {
         self.input.unit_cycle_index = 0;
         self.select_next_unit();
 
-        // Check if tech popup needed at turn start:
-        // player has science income but no research selected
-        let view = self.view();
-        if view.science_per_turn > 0 && view.researching.is_none() {
-            self.open_tech_popup();
-        }
+        // What to research next, if the last turn finished a technology
+        self.ask_for_research();
     }
 
     /// Run all AI player turns until it's the human player's turn again.
@@ -1289,6 +1320,12 @@ impl GameState {
     }
 }
 
+/// Whether the player has yet to say what to research: nothing is chosen, and
+/// there is a city to do the research.
+pub fn needs_research(view: &PlayerView) -> bool {
+    view.researching.is_none() && !view.own_cities.is_empty()
+}
+
 /// Check if two tiles are adjacent (including diagonal), handling wrapping.
 fn is_adjacent(
     a: TileCoord,
@@ -1369,6 +1406,50 @@ mod tests {
         }
         game.input.selected_unit = None;
         game.handle_key_overworld(KeyCode::Space);
+        assert_eq!(game.view().turn, view.turn + 1);
+    }
+
+    #[test]
+    fn test_leaving_the_first_city_brings_up_the_choice_of_research() {
+        let mut game = GameState::new(false);
+        let unit_id = settler(&mut game);
+        game.found_city(unit_id);
+        assert!(matches!(game.active_screen, UIScreen::CityView { .. }));
+        assert!(game.tech_dialog.is_none());
+
+        // Enter leaves the city screen, as Escape does
+        game.handle_key(KeyCode::Enter, [1280.0, 720.0]);
+        assert!(matches!(game.active_screen, UIScreen::Overworld));
+        assert!(game.tech_dialog.is_some());
+    }
+
+    #[test]
+    fn test_enter_asks_for_research_before_it_ends_a_turn() {
+        let mut game = GameState::new(false);
+        found_first_city(&mut game);
+        let player = game.viewing_player;
+        let view = game.view();
+        let own = view.known_units.iter().filter(|unit| unit.owner == player);
+        for unit_id in own.map(|unit| unit.id).collect::<Vec<_>>() {
+            game.submit(player, Command::SkipUnit { unit_id });
+        }
+        assert!(needs_research(&game.view()));
+
+        // Nothing is researched yet: the turn stays, and the list comes up
+        game.handle_key(KeyCode::Enter, [1280.0, 720.0]);
+        assert_eq!(game.view().turn, view.turn);
+        assert!(game.tech_dialog.is_some());
+
+        // With research chosen, Enter ends the turn
+        game.tech_dialog = None;
+        let available = game.available_commands();
+        let tech_id = available.iter().find_map(|cmd| match cmd {
+            AvailableCommand::SetResearch { options } => Some(options[0].id.clone()),
+            _ => None,
+        });
+        let tech_id = tech_id.expect("there is something to research");
+        game.submit(player, Command::SetResearch { tech_id });
+        game.handle_key(KeyCode::Enter, [1280.0, 720.0]);
         assert_eq!(game.view().turn, view.turn + 1);
     }
 
