@@ -13,6 +13,10 @@ pub struct BuildingDef {
     /// The culture it adds each turn to the city it stands in
     #[serde(default)]
     pub culture: i32,
+    /// Which row of a sheet of building pictures is the building's, counted
+    /// from 0. Clients draw it; the engine reads nothing into it.
+    #[serde(default)]
+    pub icon: Option<u32>,
 }
 
 /// Registry of all defined buildings.
@@ -66,6 +70,7 @@ mod tests {
             maintenance: 1,
             requires: vec!["pottery".to_string()],
             culture: 0,
+            icon: None,
         };
         assert!(reg.register(building));
         let b = reg.get("granary").unwrap();
@@ -91,6 +96,7 @@ mod tests {
             maintenance: 0,
             requires: vec![],
             culture: 0,
+            icon: None,
         });
         let replaced = reg.register(BuildingDef {
             id: "test".to_string(),
@@ -99,6 +105,7 @@ mod tests {
             maintenance: 1,
             requires: vec![],
             culture: 0,
+            icon: None,
         });
         assert!(!replaced);
         assert_eq!(reg.get("test").unwrap().name, "Test V2");
@@ -115,6 +122,7 @@ mod tests {
             maintenance: 0,
             requires: vec![],
             culture: 0,
+            icon: None,
         });
         reg.register(BuildingDef {
             id: "granary".to_string(),
@@ -123,6 +131,7 @@ mod tests {
             maintenance: 1,
             requires: vec!["pottery".to_string()],
             culture: 0,
+            icon: None,
         });
         assert_eq!(reg.all().len(), 2);
     }
@@ -137,6 +146,7 @@ mod tests {
             maintenance: 1,
             requires: vec!["alphabet".to_string()],
             culture: 0,
+            icon: None,
         });
         let lib = reg.get("library").unwrap();
         assert_eq!(lib.requires, vec!["alphabet".to_string()]);

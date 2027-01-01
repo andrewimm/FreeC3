@@ -729,6 +729,38 @@ impl Engine {
         }
     }
 
+    /// A thing a city could make, as clients are told of it: its name, what it
+    /// would cost this city, and what its definition says of it.
+    fn production_option(&self, city_id: CityId, item: ProductionItem) -> ProductionOption {
+        let (name, culture, icon) = {
+            let world = self.world.borrow();
+            let name = world.production_item_name(&item);
+            match &item {
+                ProductionItem::Unit { unit_type_id } => {
+                    let icon = world.unit_types.get(*unit_type_id).and_then(|ut| ut.icon);
+                    (name, 0, icon)
+                }
+                ProductionItem::Building { building_id } => {
+                    let building = world.building_registry.get(building_id);
+                    let culture = building.map_or(0, |b| b.culture);
+                    (name, culture, building.and_then(|b| b.icon))
+                }
+                ProductionItem::Wealth => (name, 0, None),
+            }
+        };
+        let cost = match item {
+            ProductionItem::Wealth => 0,
+            _ => self.production_cost(city_id, &item),
+        };
+        ProductionOption {
+            name,
+            item,
+            cost,
+            culture,
+            icon,
+        }
+    }
+
     /// Returns the list of buildable production options for a city.
     /// Calls `check_can_produce` for each unit type and always appends wealth.
     pub(super) fn buildable_options(&self, city_id: CityId) -> Vec<ProductionOption> {
@@ -741,50 +773,29 @@ impl Engine {
                 .map(|ut| (ut.name.clone(), ut.id))
                 .collect()
         };
-        let buildings: Vec<(String, String, i32)> = {
+        let buildings: Vec<String> = {
             let world = self.world.borrow();
-            world
-                .building_registry
-                .all()
-                .iter()
-                .map(|b| (b.id.clone(), b.name.clone(), b.culture))
-                .collect()
+            let all = world.building_registry.all();
+            all.iter().map(|b| b.id.clone()).collect()
         };
 
         let mut options = Vec::new();
         for (name, unit_type_id) in unit_types {
             if self.check_can_produce(city_id, &name).is_none() {
                 let item = ProductionItem::Unit { unit_type_id };
-                let cost = self.production_cost(city_id, &item);
-                options.push(ProductionOption {
-                    name,
-                    item,
-                    cost,
-                    culture: 0,
-                });
+                options.push(self.production_option(city_id, item));
             }
         }
-        for (building_id, name, culture) in buildings {
+        for building_id in buildings {
             if self
                 .check_can_produce_building(city_id, &building_id)
                 .is_none()
             {
                 let item = ProductionItem::Building { building_id };
-                let cost = self.production_cost(city_id, &item);
-                options.push(ProductionOption {
-                    name,
-                    item,
-                    cost,
-                    culture,
-                });
+                options.push(self.production_option(city_id, item));
             }
         }
-        options.push(ProductionOption {
-            name: "wealth".to_string(),
-            item: ProductionItem::Wealth,
-            cost: 0,
-            culture: 0,
-        });
+        options.push(self.production_option(city_id, ProductionItem::Wealth));
         options
     }
 
@@ -1253,6 +1264,25 @@ impl Engine {
             (world.cities.owner[idx] == player).then_some(world.cities.founded[idx])?
         };
         (founded > 0).then(|| self.date_of_turn(founded).1)
+    }
+
+    /// What a player's city is making, as the list of what it could make would
+    /// have it. None for a city that is not the player's, and for one that is
+    /// making nothing.
+    pub fn query_city_production(
+        &self,
+        player: PlayerId,
+        city_id: CityId,
+    ) -> Option<ProductionOption> {
+        let item = {
+            let world = self.world.borrow();
+            let idx = world.cities.get(city_id)?;
+            if world.cities.owner[idx] != player {
+                return None;
+            }
+            world.cities.producing[idx].clone()?
+        };
+        Some(self.production_option(city_id, item))
     }
 
     /// The culture at which the border of a player's city next grows, which the

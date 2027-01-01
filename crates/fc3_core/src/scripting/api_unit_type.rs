@@ -54,6 +54,7 @@ pub fn register(lua: &Lua) -> LuaResult<()> {
                 .map(UnitTypeId);
             let requires_civ: Option<String> = table.get("requires_civ").unwrap_or(None);
             let art_ini: Option<String> = table.get("art_ini").unwrap_or(None);
+            let icon: Option<u32> = table.get("icon").unwrap_or(None);
 
             // Store the callbacks in __unit_type_handlers[name]: can_produce, asked
             // before a city may build the unit, and on_produced, called when it has
@@ -87,6 +88,7 @@ pub fn register(lua: &Lua) -> LuaResult<()> {
                     replaces,
                     requires_civ,
                     art_ini,
+                    icon,
                 };
 
                 world.unit_types.register(ut)
@@ -141,6 +143,9 @@ pub fn register(lua: &Lua) -> LuaResult<()> {
                     Some(s) => Value::String(lua.create_string(s)?),
                     None => Value::Nil,
                 },
+                "icon" => ut
+                    .icon
+                    .map_or(Value::Nil, |icon| Value::Integer(icon as i64)),
                 _ => Value::Nil,
             };
             Ok(val)

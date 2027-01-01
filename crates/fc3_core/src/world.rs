@@ -596,6 +596,7 @@ mod tests {
             replaces: None,
             requires_civ: None,
             art_ini: None,
+            icon: None,
         };
         let wid = world.unit_types.register(warrior.clone());
 
@@ -655,6 +656,7 @@ mod tests {
             replaces: None,
             requires_civ: None,
             art_ini: None,
+            icon: None,
         };
         let wid = world.unit_types.register(warrior.clone());
 
@@ -694,6 +696,7 @@ mod tests {
             replaces: None,
             requires_civ: None,
             art_ini: None,
+            icon: None,
         };
         let wid = world.unit_types.register(warrior.clone());
 

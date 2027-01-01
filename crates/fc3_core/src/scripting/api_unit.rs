@@ -261,6 +261,7 @@ mod tests {
             replaces: None,
             requires_civ: None,
             art_ini: None,
+            icon: None,
         }
     }
 

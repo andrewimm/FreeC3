@@ -1,8 +1,13 @@
 -- Base building definitions
+--
+-- A building's `icon` is its row on the sheets of building pictures of an
+-- install (Art/city screen/buildings-small.pcx and buildings-large.pcx),
+-- counted from 0.
 
 Building.define({
     id = "palace",
     name = "Palace",
+    icon = 0,
     cost = 200,
     maintenance = 0,
     requires = {},
@@ -17,6 +22,7 @@ Building.define({
 Building.define({
     id = "granary",
     name = "Granary",
+    icon = 2,
     cost = 60,
     maintenance = 1,
     requires = {"pottery"},
@@ -26,6 +32,7 @@ Building.define({
 Building.define({
     id = "walls",
     name = "Walls",
+    icon = 7,
     cost = 20,
     maintenance = 0,
     requires = {"masonry"},
@@ -35,6 +42,7 @@ Building.define({
 Building.define({
     id = "barracks",
     name = "Barracks",
+    icon = 1,
     cost = 40,
     maintenance = 1,
     requires = {},
@@ -45,6 +53,7 @@ Building.define({
 Building.define({
     id = "temple",
     name = "Temple",
+    icon = 3,
     cost = 60,
     maintenance = 1,
     requires = {"ceremonial_burial"},
@@ -54,6 +63,7 @@ Building.define({
 Building.define({
     id = "library",
     name = "Library",
+    icon = 5,
     cost = 80,
     maintenance = 1,
     requires = {"literature"},

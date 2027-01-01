@@ -27,6 +27,10 @@ pub struct UnitType {
     /// Path to the unit art INI file, relative to the resource directory.
     /// Example: "Art/Units/warrior/Warrior.INI"
     pub art_ini: Option<String>,
+    /// Which picture of a sheet of unit icons is the type's, counted along its
+    /// rows from 0. Clients draw it; the engine reads nothing into it.
+    #[serde(default)]
+    pub icon: Option<u32>,
 }
 
 /// Registry of all defined unit types. Types are registered by name and
@@ -103,6 +107,7 @@ mod tests {
             replaces: None,
             requires_civ: None,
             art_ini: None,
+            icon: None,
         }
     }
 
@@ -121,6 +126,7 @@ mod tests {
             replaces: None,
             requires_civ: None,
             art_ini: None,
+            icon: None,
         }
     }
 

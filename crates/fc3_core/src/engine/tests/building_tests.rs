@@ -502,3 +502,55 @@ fn test_no_granary_food_stockpile_resets_on_growth() {
         "Without granary, overflow should be 14 - 12 = 2"
     );
 }
+
+// ── Pictures ─────────────────────────────────────────────────────
+
+#[test]
+fn test_production_options_carry_the_icons_of_their_definitions() {
+    let mut engine = Engine::new_game(&test_config()).unwrap();
+    let city_id = found_city(&mut engine, PlayerId(0), TileCoord { x: 5, y: 5 }, "Rome");
+    let define = r#"
+        UnitType.define({ name = "piper", icon = 41 })
+        UnitType.define({ name = "drummer" })
+        Building.define({ id = "stage", name = "Stage", icon = 12 })
+    "#;
+    engine.scripts.lua.load(define).exec().unwrap();
+
+    let options = engine.buildable_options(city_id);
+    let icon = |name: &str| {
+        let option = options.iter().find(|option| option.name == name);
+        option.unwrap_or_else(|| panic!("{name} is offered")).icon
+    };
+    assert_eq!(icon("piper"), Some(41));
+    assert_eq!(icon("drummer"), None);
+    assert_eq!(icon("Stage"), Some(12));
+    assert_eq!(icon("wealth"), None);
+    // And the rules of the base game give their own a picture each
+    assert_eq!(icon("warrior"), Some(6));
+    assert_eq!(icon("Barracks"), Some(1));
+}
+
+#[test]
+fn test_owner_is_told_what_a_city_makes_as_the_list_of_options_has_it() {
+    let mut engine = Engine::new_game(&test_config()).unwrap();
+    let city_id = found_city(&mut engine, PlayerId(0), TileCoord { x: 5, y: 5 }, "Rome");
+    let barracks = ProductionItem::Building {
+        building_id: "barracks".to_string(),
+    };
+    let order = Command::SetProduction {
+        city_id,
+        item: barracks.clone(),
+    };
+    assert!(engine.submit_command(PlayerId(0), order).is_ok());
+
+    let making = engine.query_city_production(PlayerId(0), city_id).unwrap();
+    let options = engine.buildable_options(city_id);
+    let listed = options.iter().find(|option| option.item == barracks);
+    let listed = listed.expect("barracks are offered");
+    assert_eq!(making.name, "Barracks");
+    assert_eq!(making.item, barracks);
+    assert_eq!((making.cost, making.icon), (listed.cost, listed.icon));
+
+    // Nobody else is told
+    assert!(engine.query_city_production(PlayerId(1), city_id).is_none());
+}

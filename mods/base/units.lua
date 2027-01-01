@@ -1,7 +1,11 @@
 -- units.lua — Base game unit type definitions
+--
+-- A type's `icon` is its place on the sheet of unit icons of an install
+-- (Art/Units/units_32.pcx), counted along the rows from 0.
 
 UnitType.define({
     name = "warrior",
+    icon = 6,
     attack = 1,
     defense = 1,
     movement = 1,
@@ -12,6 +16,7 @@ UnitType.define({
 
 UnitType.define({
     name = "spearman",
+    icon = 8,
     attack = 1,
     defense = 2,
     movement = 1,
@@ -29,6 +34,7 @@ UnitType.define({
 
 UnitType.define({
     name = "swordsman",
+    icon = 9,
     attack = 3,
     defense = 2,
     movement = 1,
@@ -42,6 +48,7 @@ UnitType.define({
 -- attacks it destroys it
 UnitType.define({
     name = "scout",
+    icon = 2,
     attack = 0,
     defense = 0,
     movement = 2,
@@ -52,6 +59,7 @@ UnitType.define({
 
 UnitType.define({
     name = "galley",
+    icon = 29,
     attack = 1,
     defense = 1,
     movement = 3,
@@ -73,6 +81,7 @@ SETTLER_POPULATION_COST = 2
 
 UnitType.define({
     name = "settler",
+    icon = 0,
     attack = 0,
     defense = 0,
     movement = 1,
@@ -100,6 +109,7 @@ UnitType.define({
 
 UnitType.define({
     name = "worker",
+    icon = 1,
     attack = 0,
     defense = 0,
     movement = 1,

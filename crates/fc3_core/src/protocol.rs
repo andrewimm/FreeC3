@@ -388,6 +388,9 @@ pub struct ProductionOption {
     pub cost: i32,
     /// The culture it would add to the city each turn, if it is a building
     pub culture: i32,
+    /// Which picture its definition says is its own, on the sheet of unit
+    /// icons or in the rows of building pictures
+    pub icon: Option<u32>,
 }
 
 /// What it costs a player to keep units, as the rules worked it out: how many
