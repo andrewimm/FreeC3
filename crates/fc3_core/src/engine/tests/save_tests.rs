@@ -148,6 +148,7 @@ fn state_of(engine: &Engine) -> String {
         pending_events,
         pending_city_ids,
         unit_support_stale,
+        borders_stale,
         sight_stale,
         changed_tiles,
         changed_cities,
@@ -193,7 +194,7 @@ fn state_of(engine: &Engine) -> String {
                 changed_tiles,
                 changed_cities
             ),
-            (unit_support_stale, sight_stale),
+            (unit_support_stale, borders_stale, sight_stale),
         )
     )
 }

@@ -29,6 +29,10 @@ fn str_to_vegetation(s: &str) -> Option<Vegetation> {
     }
 }
 
+/// The most steps from a tile that `Tile.around` looks: more than any border
+/// reaches, and few enough that a mistaken number does not list the whole map.
+const MAX_REACH: i32 = 32;
+
 /// A `{x, y}` table, the form in which the API returns tile coordinates.
 pub(super) fn coord_table(lua: &Lua, coord: TileCoord) -> LuaResult<Table> {
     let table = lua.create_table_with_capacity(0, 2)?;
@@ -141,6 +145,54 @@ pub fn register(lua: &Lua) -> LuaResult<()> {
         })?,
     )?;
 
+    // Tile.around(x, y, reach) -> array of {x, y, dx, dy, index}: the tiles up to
+    // `reach` steps from a tile in x and in y, itself among them, each with its
+    // offset from that tile and its place in the map (y * width + x). Where the
+    // map wraps, the offsets go around it.
+    tile_table.set(
+        "around",
+        lua.create_function(|lua, (x, y, reach): (u32, u32, i32)| {
+            let world = shared_world(lua)?;
+            let world = world.borrow();
+
+            let result = lua.create_table()?;
+            if !world.tiles.in_bounds(x, y) {
+                return Ok(result);
+            }
+            let reach = reach.clamp(0, MAX_REACH);
+            for dy in -reach..=reach {
+                for dx in -reach..=reach {
+                    let Some(at) = world.tiles.offset(x, y, dx, dy) else {
+                        continue;
+                    };
+                    let tile = coord_table(lua, at)?;
+                    tile.set("dx", dx)?;
+                    tile.set("dy", dy)?;
+                    tile.set("index", world.tiles.idx(at.x, at.y))?;
+                    result.push(tile)?;
+                }
+            }
+            Ok(result)
+        })?,
+    )?;
+
+    // Tile.step(index, dx, dy) -> index | nil: the place in the map of the tile
+    // that lies dx and dy from the tile at the place `index`, or nil off the map
+    tile_table.set(
+        "step",
+        lua.create_function(|lua, (index, dx, dy): (usize, i32, i32)| {
+            let world = shared_world(lua)?;
+            let world = world.borrow();
+            let tiles = &world.tiles;
+            if index >= tiles.owner.len() {
+                return Ok(None);
+            }
+            let from = tiles.coords(index);
+            let to = tiles.offset(from.x, from.y, dx, dy);
+            Ok(to.map(|to| tiles.idx(to.x, to.y)))
+        })?,
+    )?;
+
     // Tile.rivers(x, y) -> array of {edge, x, y}: the edges of the tile that a river
     // runs along, each with the tile across it (no x and y at the rim of the map)
     tile_table.set(
@@ -202,11 +254,16 @@ mod tests {
     use std::rc::Rc;
 
     fn setup() -> ScriptEngine {
+        setup_on(false)
+    }
+
+    /// A map of 10 by 10 that goes around in x or does not, and never in y.
+    fn setup_on(wrap_x: bool) -> ScriptEngine {
         let engine = ScriptEngine::new().unwrap();
         let mut world = World::new(&WorldConfig {
             width: 10,
             height: 10,
-            wrap_x: false,
+            wrap_x,
             wrap_y: false,
             num_players: 2,
             seed: 42,
@@ -365,6 +422,101 @@ mod tests {
             .eval()
             .unwrap();
         assert!(result, "(4,4) should be a neighbor of (5,5)");
+    }
+
+    #[test]
+    fn test_tiles_around_a_tile_come_with_their_offsets_and_places() {
+        let engine = setup();
+        let around: Vec<(u32, u32, i32, i32, usize)> = engine
+            .lua
+            .load(
+                r#"
+                local listed = {}
+                for _, tile in ipairs(Tile.around(5, 5, 1)) do
+                    listed[#listed + 1] = { tile.x, tile.y, tile.dx, tile.dy, tile.index }
+                end
+                return listed
+                "#,
+            )
+            .eval::<Vec<Vec<i64>>>()
+            .unwrap()
+            .into_iter()
+            .map(|t| {
+                (
+                    t[0] as u32,
+                    t[1] as u32,
+                    t[2] as i32,
+                    t[3] as i32,
+                    t[4] as usize,
+                )
+            })
+            .collect();
+        assert_eq!(around.len(), 9);
+        assert_eq!(around[0], (4, 4, -1, -1, 44));
+        assert_eq!(around[4], (5, 5, 0, 0, 55));
+        assert_eq!(around[8], (6, 6, 1, 1, 66));
+    }
+
+    #[test]
+    fn test_tiles_around_a_tile_go_around_the_map_where_it_wraps_and_no_further() {
+        let engine = setup_on(true);
+        // The map wraps in x and not in y: three columns, two rows
+        let around: Vec<Vec<i64>> = engine
+            .lua
+            .load(
+                r#"
+                local listed = {}
+                for _, tile in ipairs(Tile.around(0, 0, 1)) do
+                    listed[#listed + 1] = { tile.x, tile.y, tile.dx, tile.dy }
+                end
+                return listed
+                "#,
+            )
+            .eval()
+            .unwrap();
+        assert_eq!(
+            around,
+            [
+                [9, 0, -1, 0],
+                [0, 0, 0, 0],
+                [1, 0, 1, 0],
+                [9, 1, -1, 1],
+                [0, 1, 0, 1],
+                [1, 1, 1, 1]
+            ]
+        );
+    }
+
+    #[test]
+    fn test_tiles_around_a_tile_are_the_tile_alone_or_none_off_the_map() {
+        let engine = setup();
+        let counts: Vec<i64> = engine
+            .lua
+            .load("return { #Tile.around(5, 5, 0), #Tile.around(5, 5, -3), #Tile.around(5, 50, 1), #Tile.around(5, 5, 2) }")
+            .eval()
+            .unwrap();
+        assert_eq!(counts, [1, 1, 0, 25]);
+    }
+
+    #[test]
+    fn test_a_step_from_a_place_in_the_map_leads_to_the_place_beside_it() {
+        let engine = setup_on(true);
+        let steps: Vec<Option<i64>> = engine
+            .lua
+            .load(
+                r#"
+                local function step(...) return Tile.step(...) or -1 end
+                return { step(55, 1, 0), step(55, 0, -1), step(50, -1, 0), step(5, 0, -1),
+                    step(95, 0, 1), step(100, 0, 0) }
+                "#,
+            )
+            .eval::<Vec<i64>>()
+            .unwrap()
+            .into_iter()
+            .map(|place| (place >= 0).then_some(place))
+            .collect();
+        // Around the map in x, and off it in y and past its last tile
+        assert_eq!(steps, [Some(56), Some(45), Some(59), None, None, None]);
     }
 
     #[test]

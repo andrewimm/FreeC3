@@ -1,6 +1,5 @@
 use mlua::{Lua, Result as LuaResult, Value};
 
-use crate::engine::Engine;
 use crate::id::CityId;
 use crate::scripting::api_engine::{assign, shared_world};
 use crate::scripting::api_tile::coord_table;
@@ -98,6 +97,8 @@ pub fn register(lua: &Lua) -> LuaResult<()> {
             let stored = assign(slot, value.as_integer().map(|v| v as i32));
             if stored {
                 world.changed_cities.push(cid);
+                // How far a city's border reaches hangs on its culture
+                world.borders_stale |= attr == "culture";
             }
             Ok(stored)
         })?,
@@ -155,11 +156,8 @@ pub fn register(lua: &Lua) -> LuaResult<()> {
             let city_id = world.cities.spawn(name.clone(), player, pos);
             world.cities.founded[city_id.index as usize] = world.turn;
 
-            // The new city owns the tiles in its radius
-            for tile in Engine::city_radius_static(&world.tiles, pos) {
-                let tile_idx = world.tiles.idx(tile.x, tile.y);
-                world.tiles.owner[tile_idx] = Some(player);
-            }
+            // What land the new city has, and takes from others, the rules say
+            world.borders_stale = true;
 
             // Push pending event and city_id
             world

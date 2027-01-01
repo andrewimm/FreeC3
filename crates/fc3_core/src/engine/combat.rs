@@ -634,13 +634,7 @@ impl Engine {
             world.cities.producing[idx] = None;
             world.cities.production_cost[idx] = 0;
 
-            let city_pos = world.cities.position[idx];
-            for tile in Self::city_radius_static(&world.tiles, city_pos) {
-                let tile_idx = world.tiles.idx(tile.x, tile.y);
-                if world.tiles.owner[tile_idx] == Some(old_owner) {
-                    world.tiles.owner[tile_idx] = Some(new_owner);
-                }
-            }
+            world.borders_stale = true;
         }
 
         // What else a conquest does to a city is up to the rules

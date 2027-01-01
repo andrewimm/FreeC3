@@ -90,8 +90,10 @@ impl Engine {
             pending_city_ids: _,
             changed_tiles: _,
             changed_cities: _,
-            // Unit support and sight are worked out again
+            // Unit support and sight are worked out again, and the borders are
+            // saved as the rules last drew them
             unit_support_stale: _,
+            borders_stale: _,
             sight_stale: _,
         } = &*world;
 
@@ -756,16 +758,10 @@ fn restore_cities(
     }
 
     let cities: Vec<(CityId, usize)> = world.cities.iter_alive().collect();
-    // A save that says nothing of whose the land is gives each city the land
-    // around it, as founding the city would have
+    // A save that says nothing of whose the land is leaves it to the rules, which
+    // draw the borders of its cities
     if map.owners.is_empty() && map.tiles.iter().all(|tile| tile.owner.is_none()) {
-        for &(_, idx) in &cities {
-            let owner = world.cities.owner[idx];
-            for tile in Engine::city_radius_static(&world.tiles, world.cities.position[idx]) {
-                let tile_idx = world.tiles.idx(tile.x, tile.y);
-                world.tiles.owner[tile_idx].get_or_insert(owner);
-            }
-        }
+        world.borders_stale = true;
     }
     let city_ids = cities.into_iter().map(|(city_id, _)| city_id).collect();
     Ok((city_ids, unpriced))

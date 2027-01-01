@@ -459,6 +459,8 @@ impl Engine {
     /// command and before a player's cities are processed, so that a mine counts
     /// from the turn it is finished.
     pub(super) fn settle_changes(&self) {
+        // The borders first: a tile that has changed hands is a changed tile
+        self.settle_borders();
         let sight_stale;
         let (tiles, mut cities) = {
             let mut world = self.world.borrow_mut();
@@ -492,6 +494,40 @@ impl Engine {
             }
         }
         self.settle_unit_support();
+    }
+
+    /// Asks the rules whose land each tile is, if something has changed that the
+    /// borders may hang on. The `on_claim_territory` hook fills `ctx.owners`: the
+    /// owner of a tile under the tile's place in the map (y * width + x). A tile
+    /// that it leaves out is nobody's.
+    fn settle_borders(&self) {
+        if !std::mem::take(&mut self.world.borrow_mut().borders_stale) {
+            return;
+        }
+        let ask = || -> mlua::Result<Table> {
+            let ctx = self.scripts.lua.create_table()?;
+            ctx.set("owners", self.scripts.lua.create_table()?)?;
+            self.scripts
+                .fire_hook("on_claim_territory", ctx)?
+                .get("owners")
+        };
+        // Rules that fail leave the borders as they are
+        let Ok(owners) = ask() else {
+            return;
+        };
+        let mut world = self.world.borrow_mut();
+        let world = &mut *world;
+        let players = world.players.len() as i64;
+        for idx in 0..world.tiles.owner.len() {
+            let named: Option<i64> = owners.get(idx).unwrap_or(None);
+            let owner = named
+                .filter(|player| (0..players).contains(player))
+                .map(|player| PlayerId(player as u8));
+            if world.tiles.owner[idx] != owner {
+                world.tiles.owner[idx] = owner;
+                world.changed_tiles.push(world.tiles.coords(idx));
+            }
+        }
     }
 
     /// Builds the fields common to every `can_produce` context.
@@ -895,8 +931,10 @@ impl Engine {
 
     /// Adds a turn's culture to each of a player's cities, as the rules say in the
     /// `on_city_process_culture` hook, and what the cities gained to the culture of
-    /// the player. Called at the start of a player's turn.
-    pub(super) fn process_city_culture(&self, player: PlayerId) {
+    /// the player. The rules also say whether the city's border has grown with it.
+    /// Called at the start of a player's turn.
+    pub(super) fn process_city_culture(&self, player: PlayerId) -> Vec<Event> {
+        let mut events = Vec::new();
         for city_id in self.cities_of(player) {
             let state = {
                 let world = self.world.borrow();
@@ -908,17 +946,18 @@ impl Engine {
             let Some((culture, culture_per_turn)) = state else {
                 continue;
             };
-            let fire = || -> mlua::Result<i32> {
+            let fire = || -> mlua::Result<(i32, bool)> {
                 let ctx = self.scripts.lua.create_table()?;
                 ctx.set("city_id", city_id_to_lua(city_id))?;
                 ctx.set("player_id", player.0)?;
+                ctx.set("culture_before", culture)?;
                 ctx.set("culture", culture)?;
                 ctx.set("culture_per_turn", culture_per_turn)?;
-                self.scripts
-                    .fire_hook("on_city_process_culture", ctx)?
-                    .get("culture")
+                ctx.set("border_expanded", false)?;
+                let ctx = self.scripts.fire_hook("on_city_process_culture", ctx)?;
+                Ok((ctx.get("culture")?, ctx.get("border_expanded")?))
             };
-            let new_culture = fire().unwrap_or(culture);
+            let (new_culture, border_expanded) = fire().unwrap_or((culture, false));
             let mut world = self.world.borrow_mut();
             // The hook ran in between and may have removed the city
             let Some(idx) = world.cities.get(city_id) else {
@@ -929,7 +968,12 @@ impl Engine {
             if let Some(owner) = world.players.get_mut(player.0 as usize) {
                 owner.culture += (new_culture - culture).max(0);
             }
+            if border_expanded {
+                world.borders_stale = true;
+                events.push(Event::BorderExpanded { city_id });
+            }
         }
+        events
     }
 
     /// Processes city production for all cities belonging to the given player.

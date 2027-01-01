@@ -297,6 +297,7 @@ pub fn format_event(event: &Event) -> String {
         } => {
             format!("City grew to population {new_population}")
         }
+        Event::BorderExpanded { city_id: _ } => "A city's border expands".to_string(),
         Event::CityStarved {
             city_id: _,
             new_population,
@@ -855,6 +856,7 @@ mod tests {
                 city_id: id0,
                 new_population: 2,
             },
+            Event::BorderExpanded { city_id: id0 },
             Event::CityStarved {
                 city_id: id0,
                 new_population: 1,

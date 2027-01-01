@@ -194,15 +194,16 @@ fn test_found_city_claims_tiles_across_the_y_wrap() {
     found_city(&mut engine, PlayerId(0), TileCoord { x: 5, y: 0 }, "Edge");
 
     let world = engine.world.borrow();
-    for (x, y) in [(5, 9), (5, 8), (4, 9), (6, 9), (3, 9), (7, 9)] {
+    for (x, y) in [(5, 9), (4, 9), (6, 9)] {
         assert_eq!(
             world.tiles.owner[world.tiles.idx(x, y)],
             Some(PlayerId(0)),
-            "tile ({x}, {y}) is in the city's radius across the wrap"
+            "tile ({x}, {y}) touches the city across the wrap"
         );
     }
-    // The corners of the radius are not part of it
-    assert_eq!(world.tiles.owner[world.tiles.idx(3, 8)], None);
+    // A city without culture has no more than the tiles that touch it
+    assert_eq!(world.tiles.owner[world.tiles.idx(5, 8)], None);
+    assert_eq!(world.tiles.owner[world.tiles.idx(3, 9)], None);
 }
 
 #[test]

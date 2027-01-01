@@ -93,6 +93,10 @@ pub struct World {
     /// Set when something changed that the support of units may hang on, and
     /// cleared when the engine has asked the rules again
     pub unit_support_stale: bool,
+    /// Set when something changed that the borders may hang on (a city founded,
+    /// taken, or with other culture), and cleared when the engine has asked the
+    /// rules again whose land each tile is
+    pub borders_stale: bool,
     /// Set when the rules have put a unit on the map, and cleared when the
     /// engine has worked out again what every player sees
     pub sight_stale: bool,
@@ -506,6 +510,7 @@ impl World {
             pending_events: Vec::new(),
             pending_city_ids: Vec::new(),
             unit_support_stale: false,
+            borders_stale: false,
             sight_stale: false,
             changed_tiles: Vec::new(),
             changed_cities: Vec::new(),

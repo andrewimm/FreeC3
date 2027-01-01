@@ -13,8 +13,16 @@ register_hook("on_calculate_city_culture", function(ctx)
     return ctx
 end, 50)
 
+-- A city that is taken begins again: the culture it had gathered was that of
+-- the people who held it. They keep it in their own count.
+register_hook("on_city_captured", function(ctx)
+    City.set(ctx.city_id, "culture", 0)
+    return ctx
+end, 50)
+
 -- on_city_process_culture: a turn passes for the culture of a city.
--- Context: city_id, player_id, culture (what the city has), culture_per_turn.
+-- Context: city_id, player_id, culture (what the city has), culture_before (the
+-- same, for handlers that come later), culture_per_turn, border_expanded.
 -- The handler leaves what the city has after the turn in ctx.culture.
 register_hook("on_city_process_culture", function(ctx)
     ctx.culture = ctx.culture + ctx.culture_per_turn

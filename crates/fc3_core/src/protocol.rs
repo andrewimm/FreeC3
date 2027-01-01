@@ -162,6 +162,10 @@ pub enum Event {
         city_id: CityId,
         new_population: i32,
     },
+    /// A city has gathered the culture to push its border out
+    BorderExpanded {
+        city_id: CityId,
+    },
     CityStarved {
         city_id: CityId,
         new_population: i32,

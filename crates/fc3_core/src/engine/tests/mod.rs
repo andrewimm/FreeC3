@@ -1,3 +1,4 @@
+mod border_tests;
 mod building_tests;
 mod city_tests;
 mod civ_tests;

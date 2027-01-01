@@ -657,7 +657,7 @@ impl Engine {
         }
 
         events.extend(self.process_city_food(player));
-        self.process_city_culture(player);
+        events.extend(self.process_city_culture(player));
         events.extend(self.process_city_production(player));
         events.extend(self.process_unit_actions(player));
         events.extend(self.auto_move_units(player));
