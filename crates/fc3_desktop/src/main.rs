@@ -79,6 +79,21 @@ const MAX_TURNS: u32 = 100;
 const SEED: u64 = 42;
 const AI_STEP_INTERVAL: f32 = 0.1; // seconds between AI actions
 
+/// The size the window opens at when `--window-size` names none.
+const WINDOW_SIZE: (u32, u32) = (1280, 720);
+/// The smallest the window can be made: room for the boxes in the lower corners
+/// and the buttons between them.
+const MIN_WINDOW_SIZE: (u32, u32) = (800, 480);
+/// How many frames the window insists on its size before it lets go of it.
+const FIXED_SIZE_FRAMES: u32 = 3;
+
+/// Reads a window size written as `1280x720`.
+fn parse_window_size(text: &str) -> Option<(u32, u32)> {
+    let (width, height) = text.split_once(['x', 'X'])?;
+    let size = (width.trim().parse().ok()?, height.trim().parse().ok()?);
+    (size.0 > 0 && size.1 > 0).then_some(size)
+}
+
 const MINIMAP_W: f32 = 200.0;
 const MINIMAP_H: f32 = 125.0;
 const MINIMAP_MARGIN: f32 = 10.0;
@@ -254,6 +269,10 @@ struct DesktopApp {
     loaded: Option<Engine>,
     /// The level of difficulty that `--difficulty` asked for a new game at
     difficulty: Option<String>,
+    /// The size the window opens at
+    window_size: (u32, u32),
+    /// Frames drawn so far, as far as `FIXED_SIZE_FRAMES` counts them
+    frames_shown: u32,
 }
 
 impl DesktopApp {
@@ -261,6 +280,7 @@ impl DesktopApp {
         resource_dir: Option<PathBuf>,
         loaded: Option<Engine>,
         difficulty: Option<String>,
+        window_size: (u32, u32),
     ) -> Self {
         DesktopApp {
             render_state: None,
@@ -268,6 +288,28 @@ impl DesktopApp {
             resource_dir,
             loaded,
             difficulty,
+            window_size,
+            frames_shown: 0,
+        }
+    }
+
+    /// Lets the window be resized, once it has been up for a few frames at the
+    /// size it opened with (see `resumed`).
+    fn release_window_size(&mut self) {
+        if self.frames_shown >= FIXED_SIZE_FRAMES {
+            return;
+        }
+        self.frames_shown += 1;
+        if self.frames_shown < FIXED_SIZE_FRAMES {
+            return;
+        }
+        if let Some(rs) = &self.render_state {
+            let (width, height) = MIN_WINDOW_SIZE;
+            let smallest = winit::dpi::LogicalSize::new(width, height);
+            rs.renderer.window.set_min_inner_size(Some(smallest));
+            rs.renderer
+                .window
+                .set_max_inner_size(None::<winit::dpi::LogicalSize<u32>>);
         }
     }
 }
@@ -278,9 +320,24 @@ impl ApplicationHandler for DesktopApp {
             return;
         }
 
+        // A window cannot ask to float, but one that can have only one size is
+        // left floating at that size by a tiling window manager, which has no
+        // way to fit it into its tiles. So the window opens with its smallest
+        // and largest size the same, and lets go of both once it is up
+        // (`release_window_size`): floating still, and free to be resized.
+        let (width, height) = self.window_size;
+        let size = winit::dpi::LogicalSize::new(width, height);
         let window_attrs = WindowAttributes::default()
-            .with_title("FreeC3 — Desktop Viewer")
-            .with_inner_size(winit::dpi::LogicalSize::new(1280.0, 720.0));
+            .with_title("FreeC3")
+            .with_inner_size(size)
+            .with_min_inner_size(size)
+            .with_max_inner_size(size);
+        // The name by which a window manager's own rules can tell the window
+        #[cfg(target_os = "linux")]
+        let window_attrs = {
+            use winit::platform::wayland::WindowAttributesExtWayland;
+            window_attrs.with_name("freec3", "freec3")
+        };
 
         let window = Arc::new(event_loop.create_window(window_attrs).unwrap());
 
@@ -460,6 +517,7 @@ impl ApplicationHandler for DesktopApp {
             }
             WindowEvent::RedrawRequested => {
                 self.update_and_render();
+                self.release_window_size();
             }
             _ => {}
         }
@@ -1533,13 +1591,14 @@ fn main() {
     env_logger::init();
     log::info!("FreeC3 Desktop Viewer starting...");
 
-    // --resource-dir, with the RESOURCE_DIR env var to fall back on, --load and
-    // --difficulty
-    let (resource_dir, load_path, difficulty) = {
+    // --resource-dir, with the RESOURCE_DIR env var to fall back on, --load,
+    // --difficulty and --window-size
+    let (resource_dir, load_path, difficulty, window_size) = {
         let args: Vec<String> = std::env::args().collect();
         let mut dir: Option<PathBuf> = None;
         let mut load: Option<PathBuf> = None;
         let mut difficulty: Option<String> = None;
+        let mut window_size = WINDOW_SIZE;
         let mut i = 1;
         while i < args.len() {
             let value = args.get(i + 1).map(PathBuf::from);
@@ -1547,6 +1606,13 @@ fn main() {
                 ("--resource-dir", Some(path)) => dir = Some(path),
                 ("--load", Some(path)) => load = Some(path),
                 ("--difficulty", Some(_)) => difficulty = args.get(i + 1).cloned(),
+                ("--window-size", Some(_)) => match parse_window_size(&args[i + 1]) {
+                    Some(size) => window_size = size,
+                    None => {
+                        eprintln!("--window-size takes a size such as 1280x720");
+                        std::process::exit(1);
+                    }
+                },
                 _ => {
                     i += 1;
                     continue;
@@ -1559,7 +1625,7 @@ fn main() {
                 dir = Some(PathBuf::from(val));
             }
         }
-        (dir, load, difficulty)
+        (dir, load, difficulty, window_size)
     };
     // A game to go on with, read before there is a window to show it in
     let loaded = load_path.map(|path| match load_game(&path, difficulty.as_ref()) {
@@ -1576,6 +1642,24 @@ fn main() {
     let event_loop = EventLoop::new().unwrap();
     event_loop.set_control_flow(winit::event_loop::ControlFlow::Poll);
 
-    let mut app = DesktopApp::new(resource_dir, loaded, difficulty);
+    let mut app = DesktopApp::new(resource_dir, loaded, difficulty, window_size);
     event_loop.run_app(&mut app).unwrap();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_window_size_is_read_as_width_by_height() {
+        assert_eq!(parse_window_size("1280x720"), Some((1280, 720)));
+        assert_eq!(parse_window_size("1024X768"), Some((1024, 768)));
+    }
+
+    #[test]
+    fn test_window_size_without_two_whole_sizes_is_refused() {
+        for text in ["big", "1280", "1280x", "x720", "0x720", "1280x-5", "12.5x7"] {
+            assert_eq!(parse_window_size(text), None, "{text}");
+        }
+    }
 }

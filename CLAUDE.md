@@ -22,7 +22,7 @@ tools/replay_check.sh record              # then `check` after a refactor: fixed
 
 CI runs the fmt, clippy and test commands; run all three before committing.
 
-The desktop client takes its sprites from a Civilization III install (the directory containing `Art/`), given with `--resource-dir` or `RESOURCE_DIR`. Without one it draws flat-colored tiles. `AUTOPLAY=1` runs AI-vs-AI spectator mode. `--load <file>` starts from a saved game. In game, backquote opens a debug console: `reveal` toggles fog of war, and `save [file]` writes the game out.
+The desktop client takes its sprites from a Civilization III install (the directory containing `Art/`), given with `--resource-dir` or `RESOURCE_DIR`. Without one it draws flat-colored tiles. `AUTOPLAY=1` runs AI-vs-AI spectator mode. `--load <file>` starts from a saved game. The window opens at 1280x720, or at the `--window-size 1600x900` it is given; it opens as a window of that one size, which a tiling window manager leaves floating, and can be resized once it is up (its `app_id` is `freec3`, for a window manager's own rules). In game, backquote opens a debug console: `reveal` toggles fog of war, and `save [file]` writes the game out.
 
 ## Architecture invariants
 
