@@ -214,6 +214,8 @@ pub struct Renderer {
     /// text too: the list of what the city could make
     city_screen_over: InstanceBuffer,
     city_screen_over_runs: Vec<(usize, u32, u32)>,
+    /// Whether the units are drawn on the city screen's sheet instead of under it
+    units_on_city_screen: bool,
 }
 
 impl Renderer {
@@ -580,6 +582,7 @@ impl Renderer {
             city_screen_runs: Vec::new(),
             city_screen_over: InstanceBuffer::default(),
             city_screen_over_runs: Vec::new(),
+            units_on_city_screen: false,
         }
     }
 
@@ -644,6 +647,27 @@ impl Renderer {
 
     /// The units, in batches by sprite sheet, and the bars that go over them.
     pub fn upload_units(
+        &mut self,
+        instances: &[UnitInstance],
+        batches: Vec<UnitDrawBatch>,
+        bars: &[SpriteInstance],
+    ) {
+        self.units_on_city_screen = false;
+        self.upload_unit_instances(instances, batches, bars);
+    }
+
+    /// Units that stand on the city screen, not on the map behind it: they are
+    /// drawn after its sheet.
+    pub fn upload_units_on_city_screen(
+        &mut self,
+        instances: &[UnitInstance],
+        batches: Vec<UnitDrawBatch>,
+    ) {
+        self.units_on_city_screen = true;
+        self.upload_unit_instances(instances, batches, &[]);
+    }
+
+    fn upload_unit_instances(
         &mut self,
         instances: &[UnitInstance],
         batches: Vec<UnitDrawBatch>,
@@ -956,8 +980,12 @@ impl Renderer {
                 );
             }
 
-            // Pass 3: Units (batched by unit type for per-type textures)
-            if let Some(ref buf) = self.units.buffer {
+            // Pass 3: Units (batched by unit type for per-type textures). Those
+            // that stand on the city screen wait for its sheet
+            let draw_units = |render_pass: &mut wgpu::RenderPass| {
+                let Some(ref buf) = self.units.buffer else {
+                    return;
+                };
                 render_pass.set_pipeline(&self.unit_pipeline);
                 render_pass.set_bind_group(0, &self.camera_bind_group, &[]);
                 render_pass.set_bind_group(2, &self.team_bind_group, &[]);
@@ -969,6 +997,9 @@ impl Renderer {
                     render_pass.set_bind_group(1, bg, &[]);
                     render_pass.draw(0..6, batch.start..batch.start + batch.count);
                 }
+            };
+            if !self.units_on_city_screen {
+                draw_units(&mut render_pass);
             }
 
             // Pass 3.1: The bars of the units, over all of them
@@ -988,6 +1019,9 @@ impl Renderer {
                     render_pass.set_bind_group(0, &sheets[sheet].bind_group, &[]);
                     render_pass.draw(0..6, start..start + count);
                 }
+            }
+            if self.units_on_city_screen {
+                draw_units(&mut render_pass);
             }
 
             // Pass 3.5: UI rectangles (screen-space, alpha-blended)

@@ -86,6 +86,9 @@ pub struct AnimationState {
     anim_durations: HashMap<(String, String), f32>,
 }
 
+/// How long a frame of a unit at ease is shown: about 150 ms, a relaxed pace.
+const IDLE_FRAME_SECONDS: f32 = 0.15;
+
 impl AnimationState {
     pub fn new() -> Self {
         AnimationState {
@@ -310,15 +313,19 @@ impl AnimationState {
         self.anim_time
     }
 
+    /// The frame an animation of so many frames is at when it loops at the pace
+    /// of a unit at ease, for a picture of a unit that is none of the map's.
+    pub fn loop_frame(&self, frames: u32) -> u32 {
+        ((self.anim_time / IDLE_FRAME_SECONDS) as u32) % frames.max(1)
+    }
+
     /// Returns the current idle animation frame for a unit, desynchronized per unit.
     /// `frames_per_dir` is the total frame count for this unit type's animation.
     pub fn idle_frame(&self, unit_id: UnitId, frames_per_dir: u32) -> u32 {
         if frames_per_dir <= 1 {
             return 0;
         }
-        // ~150ms per frame (~6.67 fps) for a relaxed idle animation
-        const FRAME_DURATION: f32 = 0.15;
-        let global_frame = (self.anim_time / FRAME_DURATION) as u32;
+        let global_frame = (self.anim_time / IDLE_FRAME_SECONDS) as u32;
         // Offset by unit index + generation to desynchronize different units
         let offset = unit_id
             .index

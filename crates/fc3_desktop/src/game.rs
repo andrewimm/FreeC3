@@ -684,6 +684,9 @@ impl GameState {
             gold: view.gold,
             government: view.government_name.clone().unwrap_or_default(),
             date: view.date.clone(),
+            production: self
+                .engine
+                .query_city_production(self.viewing_player, city_id),
         });
         true
     }

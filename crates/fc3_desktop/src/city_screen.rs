@@ -5,6 +5,7 @@
 //! Everything here is placement. The sheet is measured in its own pixels and
 //! stretched over the window; what stands on it keeps its shape.
 
+use fc3_core::city::ProductionItem;
 use fc3_core::protocol::{CitySnapshot, ProductionOption};
 use fc3_core::types::TileCoord;
 
@@ -22,10 +23,13 @@ pub enum Sheet {
     ProductionButton,
     QueueBox,
     QueueBar,
+    UnitIcons,
+    BuildingIcons,
+    BuildingPictures,
 }
 
 impl Sheet {
-    pub const ALL: [Sheet; 7] = [
+    pub const ALL: [Sheet; 10] = [
         Sheet::Background,
         Sheet::Icons,
         Sheet::Buttons,
@@ -33,6 +37,9 @@ impl Sheet {
         Sheet::ProductionButton,
         Sheet::QueueBox,
         Sheet::QueueBar,
+        Sheet::UnitIcons,
+        Sheet::BuildingIcons,
+        Sheet::BuildingPictures,
     ];
 
     pub fn path(self) -> &'static str {
@@ -44,6 +51,9 @@ impl Sheet {
             Sheet::ProductionButton => "city screen/ProdButton.pcx",
             Sheet::QueueBox => "city screen/ProductionQueueBox.pcx",
             Sheet::QueueBar => "city screen/ProductionQueueBar.pcx",
+            Sheet::UnitIcons => "Units/units_32.pcx",
+            Sheet::BuildingIcons => "city screen/buildings-small.pcx",
+            Sheet::BuildingPictures => "city screen/buildings-large.pcx",
         }
     }
 }
@@ -110,9 +120,29 @@ const RIGHT_COLUMN: [f32; 2] = [902.0, 122.0];
 const QUEUE_BOX: [f32; 2] = [203.0, 360.0];
 const QUEUE_FRAME: f32 = 3.0;
 const QUEUE_BAR: [f32; 2] = [199.0, 3.0];
-const QUEUE_ROW: f32 = 17.0;
+/// A row of the list has the small picture of its thing, with a pixel to spare
+/// above and below.
+const QUEUE_ROW: f32 = 34.0;
 /// Above and under the rows, with room for the mark that says there are more.
-const QUEUE_MARGIN: f32 = 14.0;
+const QUEUE_MARGIN: f32 = 10.0;
+/// The sheet of unit icons, `Units/units_32.pcx`: squares in a grid of lines
+/// one pixel wide, so many to a row. A unit type says which is its own.
+const UNIT_ICON: f32 = 32.0;
+const UNIT_ICONS_ACROSS: u32 = 14;
+/// The sheets of building pictures, `buildings-small.pcx` and
+/// `buildings-large.pcx`: a row for each building, in a grid of lines one pixel
+/// wide that starts this far in from the left and from the top, past the
+/// sheet's notes. A building says which row is its own. The first picture of
+/// the row is drawn; the others are the building of a later age or of another
+/// people.
+const BUILDING_GRID: f32 = 32.0;
+const BUILDING_ICON: [f32; 2] = [32.0, 32.0];
+const BUILDING_PICTURE: [f32; 2] = [50.0, 40.0];
+/// The row of those sheets that is wealth, which is no building and has no
+/// definition to say so.
+const WEALTH_ROW: u32 = 29;
+/// How far down the button the ground under a unit is, as a part of its height.
+const UNIT_STANDS_AT: f32 = 0.6;
 /// How far the heads of the citizens stand above the lower edge of the map.
 const HEADS_ABOVE_EDGE: f32 = 25.0;
 /// The panes and arrows drawn on the background.
@@ -269,6 +299,18 @@ impl CityScreen {
         [x, y, w, h]
     }
 
+    /// Where on the button a unit that the city makes stands: the middle of the
+    /// tile under it, as the map would draw it.
+    pub fn production_unit_stand(&self) -> [f32; 2] {
+        let [x, y, w, h] = self.production_button();
+        [(x + w / 2.0).round(), (y + h * UNIT_STANDS_AT).round()]
+    }
+
+    /// How many times their own size the pictures on the screen are drawn.
+    pub fn detail(&self) -> f32 {
+        self.detail
+    }
+
     /// How high a line of that list is, and how much room is left above the
     /// first and under the last.
     pub fn production_list_rows(&self) -> (f32, f32) {
@@ -296,6 +338,46 @@ impl Text {
     fn aligned(self, align: Align) -> Text {
         Text { align, ..self }
     }
+}
+
+/// The first picture of a building's row, on a sheet whose pictures are so large.
+fn building_picture(row: u32, [w, h]: [f32; 2]) -> [f32; 4] {
+    let top = BUILDING_GRID + 1.0 + row as f32 * (h + 1.0);
+    [BUILDING_GRID + 1.0, top, w, h]
+}
+
+/// The small picture of a thing a city could make, for a line of the list: the
+/// sheet it is on and where. None for a thing that names no picture.
+fn small_picture(option: &ProductionOption) -> Option<(Sheet, [f32; 4])> {
+    match option.item {
+        ProductionItem::Unit { .. } => {
+            let icon = option.icon?;
+            let (column, row) = (icon % UNIT_ICONS_ACROSS, icon / UNIT_ICONS_ACROSS);
+            let place = |cell: u32| 1.0 + cell as f32 * (UNIT_ICON + 1.0);
+            let source = [place(column), place(row), UNIT_ICON, UNIT_ICON];
+            Some((Sheet::UnitIcons, source))
+        }
+        ProductionItem::Building { .. } => {
+            let source = building_picture(option.icon?, BUILDING_ICON);
+            Some((Sheet::BuildingIcons, source))
+        }
+        ProductionItem::Wealth => {
+            let source = building_picture(WEALTH_ROW, BUILDING_ICON);
+            Some((Sheet::BuildingIcons, source))
+        }
+    }
+}
+
+/// The large picture of a thing a city makes, for the button. A unit has none:
+/// it stands on the button itself.
+fn large_picture(option: &ProductionOption) -> Option<(Sheet, [f32; 4])> {
+    let row = match option.item {
+        ProductionItem::Unit { .. } => return None,
+        ProductionItem::Building { .. } => option.icon?,
+        ProductionItem::Wealth => WEALTH_ROW,
+    };
+    let source = building_picture(row, BUILDING_PICTURE);
+    Some((Sheet::BuildingPictures, source))
 }
 
 /// Whether a point of the window is in a rectangle of it.
@@ -466,11 +548,14 @@ fn head_count(city: &CitySnapshot) -> i64 {
 }
 
 /// Everything on the screen but the map behind it, from the back to the front.
+/// A unit that the city makes stands on the button of what it makes, drawn by
+/// the caller from the unit's own animation: `unit_stands` says whether it is.
 pub fn draw(
     screen: &CityScreen,
     data: &CityViewData,
     map: &CityMapLayout,
     pointer: &Pointer,
+    unit_stands: bool,
 ) -> (Vec<Sprite>, Vec<Text>) {
     let city = &data.city;
     let detail = screen.detail;
@@ -637,25 +722,40 @@ pub fn draw(
         source: [state_of(button, pointer.choosing) * (w + 1.0), 0.0, w, h],
         rect: button,
     });
+    // On it, the picture of the thing: a building's from the sheet of large
+    // pictures. A unit stands there itself, which the caller draws from the
+    // unit's animation; one that has none has its icon there.
     let [x, y, w, h] = button;
+    let picture = data
+        .production
+        .as_ref()
+        .and_then(|making| match making.item {
+            ProductionItem::Unit { .. } if unit_stands => None,
+            ProductionItem::Unit { .. } => small_picture(making),
+            _ => large_picture(making),
+        });
+    if let Some((sheet, source)) = picture {
+        let [pw, ph] = [source[2] * detail, source[3] * detail];
+        let rect = [x + (w - pw) / 2.0, y + (h - ph) / 2.0, pw, ph];
+        sprites.push(Sprite {
+            sheet,
+            source,
+            rect: rect.map(f32::round),
+        });
+    }
+
+    // Under it, its name, when it is done and the shields gathered for it
     let making = city
         .producing
         .as_deref()
         .map_or("Nothing".to_string(), title);
     let line = (18.0 * screen.text).round();
-    let inside = [
-        x + 4.0 * detail,
-        y + (h - line) / 2.0,
-        w - 8.0 * detail,
-        line,
-    ];
-    texts.push(screen.text_at(making, 13.0, inside.map(f32::round), INK));
-
-    // Under it, when that is done and the shields gathered for it
     let shields = city.shield_stockpile.unwrap_or(0);
     let cost = city.production_cost.unwrap_or(0);
     let [column, width] = screen.right_column();
-    let under = y + h + 3.0 * detail;
+    let name_top = y + h + 2.0 * detail;
+    texts.push(screen.text_at(making, 13.0, [column, name_top, width, line], INK));
+    let under = name_top + line - 2.0 * detail;
     let done = match (
         city.producing.is_some(),
         turns_until(shields, cost, shield_rate),
@@ -711,7 +811,7 @@ pub fn draw_production_list(
         },
     ];
     let mut texts = Vec::new();
-    let inset = 10.0 * detail;
+    let inset = 8.0 * detail;
     let size = 12.0;
     // The text stands in the middle of its line
     let drop = ((menu.item_height - (size * screen.text * 1.25).round()) / 2.0).round();
@@ -744,7 +844,18 @@ pub fn draw_production_list(
             (true, true) => CHOSEN_INK,
             (true, false) => INK,
         };
-        let line = [x + inset, top + drop, w - 2.0 * inset, menu.item_height];
+        // Its picture, and beside it its name
+        let picture = [UNIT_ICON * detail, UNIT_ICON * detail];
+        if let Some((sheet, source)) = options.get(index).and_then(small_picture) {
+            let down = ((menu.item_height - picture[1]) / 2.0).round();
+            sprites.push(Sprite {
+                sheet,
+                source,
+                rect: [x + inset, top + down, picture[0], picture[1]],
+            });
+        }
+        let indent = inset + picture[0] + 6.0 * detail;
+        let line = [x + indent, top + drop, w - indent - inset, menu.item_height];
         let name = screen.text_at(item.label.clone(), size, line, color);
         texts.push(name.aligned(Align::Left));
         if let Some(detail) = &item.detail {
@@ -771,7 +882,6 @@ pub fn draw_production_list(
 mod tests {
     use super::*;
     use crate::ui_layer::{PopupMenuItem, Rect};
-    use fc3_core::city::ProductionItem;
     use fc3_core::id::CityId;
     use fc3_core::types::PlayerId;
 
@@ -820,6 +930,22 @@ mod tests {
             gold: 42,
             government: "Despotism".to_string(),
             date: "3000 BC".to_string(),
+            production: Some(ProductionOption {
+                icon: Some(6),
+                ..option("warrior", unit())
+            }),
+        }
+    }
+
+    fn unit() -> ProductionItem {
+        ProductionItem::Unit {
+            unit_type_id: fc3_core::types::UnitTypeId(0),
+        }
+    }
+
+    fn building(id: &str) -> ProductionItem {
+        ProductionItem::Building {
+            building_id: id.to_string(),
         }
     }
 
@@ -834,7 +960,7 @@ mod tests {
     ) -> (Vec<Sprite>, Vec<Text>) {
         let screen = CityScreen::new(window);
         let map = screen.map_layout(data.city.position, &camera());
-        draw(&screen, data, &map, pointer)
+        draw(&screen, data, &map, pointer, true)
     }
 
     fn says(texts: &[Text], wanted: &str) -> bool {
@@ -1017,16 +1143,99 @@ mod tests {
         let button = production_button(&sprites);
         assert_eq!(button.rect, [905.0, 516.0, 115.0, 95.0]);
         assert_eq!(button.source, [0.0, 0.0, 115.0, 95.0]);
-        let name = texts.iter().find(|text| text.text == "Warrior").unwrap();
-        assert!(contains(button.rect, [name.rect[0], name.rect[1]]));
-        // What is under it starts under it, in a window that squeezes the sheet too
-        let (sprites, texts) = drawn([1280.0, 720.0], &data());
-        let button = production_button(&sprites);
-        let done = texts
-            .iter()
-            .find(|text| text.text.starts_with("Complete"))
-            .unwrap();
-        assert!(done.rect[1] >= button.rect[1] + button.rect[3]);
+        // What is under it starts under it, in a window that squeezes the sheet
+        // too: the name of the thing, and under that when it is done
+        for window in [[1024.0, 768.0], [1280.0, 720.0]] {
+            let (sprites, texts) = drawn(window, &data());
+            let button = production_button(&sprites);
+            let top = |starts: &str| {
+                let text = texts.iter().find(|text| text.text.starts_with(starts));
+                text.unwrap_or_else(|| panic!("{starts}: {texts:?}")).rect[1]
+            };
+            assert!(top("Warrior") >= button.rect[1] + button.rect[3]);
+            assert!(top("Complete") > top("Warrior"));
+        }
+    }
+
+    /// What is drawn on the button besides itself, when the city makes a thing.
+    fn pictures_on_button(making: ProductionOption, unit_stands: bool) -> Vec<Sprite> {
+        let mut data = data();
+        data.production = Some(making);
+        let screen = CityScreen::new([1024.0, 768.0]);
+        let map = screen.map_layout(data.city.position, &camera());
+        let (sprites, _) = draw(&screen, &data, &map, &Pointer::default(), unit_stands);
+        let button = screen.production_button();
+        let sheets = [
+            Sheet::UnitIcons,
+            Sheet::BuildingIcons,
+            Sheet::BuildingPictures,
+        ];
+        let pictures = sprites.into_iter().filter(|s| sheets.contains(&s.sheet));
+        let pictures: Vec<Sprite> = pictures.collect();
+        for picture in &pictures {
+            let [x, y, w, h] = picture.rect;
+            assert!(contains(button, [x, y]) && contains(button, [x + w - 1.0, y + h - 1.0]));
+        }
+        pictures
+    }
+
+    #[test]
+    fn test_button_shows_the_large_picture_of_a_building_and_of_wealth() {
+        let barracks = ProductionOption {
+            icon: Some(1),
+            ..option("Barracks", building("barracks"))
+        };
+        let pictures = pictures_on_button(barracks, true);
+        assert_eq!(pictures.len(), 1);
+        assert_eq!(pictures[0].sheet, Sheet::BuildingPictures);
+        // The second row of pictures 50 by 40, past the notes and the lines
+        assert_eq!(pictures[0].source, [33.0, 74.0, 50.0, 40.0]);
+        // In the middle of the button
+        let [x, y, w, h] = pictures[0].rect;
+        assert_eq!([w, h], [50.0, 40.0]);
+        assert!((x + w / 2.0 - 962.5).abs() <= 0.5 && (y + h / 2.0 - 563.5).abs() <= 0.5);
+
+        // Wealth has a row of the sheets without a definition to say which
+        let wealth = pictures_on_button(option("wealth", ProductionItem::Wealth), true);
+        assert_eq!(wealth[0].source, [33.0, 33.0 + 29.0 * 41.0, 50.0, 40.0]);
+        // And a building that names no picture has none
+        assert!(pictures_on_button(option("Stage", building("stage")), true).is_empty());
+    }
+
+    #[test]
+    fn test_button_is_left_to_the_unit_that_stands_on_it_or_shows_its_icon() {
+        let warrior = ProductionOption {
+            icon: Some(6),
+            ..option("warrior", unit())
+        };
+        assert!(pictures_on_button(warrior.clone(), true).is_empty());
+        let pictures = pictures_on_button(warrior, false);
+        assert_eq!(pictures.len(), 1);
+        assert_eq!(pictures[0].sheet, Sheet::UnitIcons);
+        assert_eq!(pictures[0].source, [199.0, 1.0, 32.0, 32.0]);
+
+        // The unit stands in the button, below its middle
+        let screen = CityScreen::new([1024.0, 768.0]);
+        let [x, y, w, h] = screen.production_button();
+        let [stand_x, stand_y] = screen.production_unit_stand();
+        assert!((stand_x - (x + w / 2.0)).abs() <= 0.5);
+        assert!(stand_y > y + h / 2.0 && stand_y < y + h);
+    }
+
+    #[test]
+    fn test_unit_icons_are_counted_along_the_rows_of_their_sheet() {
+        let icon = |icon: u32| {
+            let galley = ProductionOption {
+                icon: Some(icon),
+                ..option("galley", unit())
+            };
+            small_picture(&galley).unwrap().1
+        };
+        assert_eq!(icon(0), [1.0, 1.0, 32.0, 32.0]);
+        assert_eq!(icon(13), [430.0, 1.0, 32.0, 32.0]);
+        assert_eq!(icon(14), [1.0, 34.0, 32.0, 32.0]);
+        assert_eq!(icon(29), [34.0, 67.0, 32.0, 32.0]);
+        assert_eq!(small_picture(&option("galley", unit())), None);
     }
 
     #[test]
@@ -1050,6 +1259,7 @@ mod tests {
             item,
             cost: 10,
             culture: 0,
+            icon: None,
         }
     }
 
@@ -1058,10 +1268,10 @@ mod tests {
         let mut options: Vec<ProductionOption> = (0..buildings)
             .map(|index| {
                 let building_id = format!("building {index}");
-                option(
-                    &building_id.clone(),
-                    ProductionItem::Building { building_id },
-                )
+                ProductionOption {
+                    icon: Some(index as u32),
+                    ..option(&building_id.clone(), building(&building_id))
+                }
             })
             .collect();
         options.push(option("wealth", ProductionItem::Wealth));
@@ -1123,6 +1333,21 @@ mod tests {
         let above = texts.iter().find(|text| text.text == "Building 2").unwrap();
         assert!(above.rect[1] < bars[0].rect[1] && bars[0].rect[1] < wealth.rect[1]);
 
+        // Each line starts with the small picture of its thing, in its line and
+        // left of its name
+        let pictures: Vec<&Sprite> = sprites
+            .iter()
+            .filter(|s| s.sheet == Sheet::BuildingIcons)
+            .collect();
+        assert_eq!(pictures.len(), 4);
+        for (line, picture) in pictures.iter().enumerate() {
+            let row = if line < 3 { line as f32 } else { 29.0 };
+            assert_eq!(picture.source, [33.0, 33.0 + row * 33.0, 32.0, 32.0]);
+            let top = y + QUEUE_MARGIN + line as f32 * QUEUE_ROW;
+            assert_eq!(picture.rect, [x + 8.0, top + 1.0, 32.0, 32.0]);
+        }
+        assert!(pictures[3].rect[0] + 32.0 <= wealth.rect[0]);
+
         // The line the keys are on and the one under the pointer stand out
         let ink = |name: &str| texts.iter().find(|text| text.text == name).unwrap().color;
         assert_eq!(ink("Building 0"), CHOSEN_INK);
@@ -1147,19 +1372,19 @@ mod tests {
                 .filter(|text| text.text.starts_with("Building"));
             (names.count(), marks)
         };
-        // 360 pixels less the margins, in lines of 17
-        assert_eq!(lines(&menu), (19, 1));
+        // 360 pixels less the margins, in lines of 34
+        assert_eq!(lines(&menu), (10, 1));
         menu.scroll(1.0);
-        assert_eq!(lines(&menu), (19, 2));
+        assert_eq!(lines(&menu), (10, 2));
         assert_eq!(
-            menu.hit_test(menu.bounds.x + 20.0, menu.bounds.y + 14.0 + 1.0),
+            menu.hit_test(menu.bounds.x + 20.0, menu.bounds.y + QUEUE_MARGIN + 1.0),
             Some(1)
         );
         for _ in 0..40 {
             menu.scroll(1.0);
         }
-        // The last lines: eighteen buildings and wealth
-        assert_eq!(lines(&menu), (18, 1));
+        // The last lines: nine buildings and wealth
+        assert_eq!(lines(&menu), (9, 1));
     }
 
     #[test]

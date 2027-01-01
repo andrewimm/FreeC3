@@ -9,11 +9,12 @@ use winit::event_loop::{ActiveEventLoop, EventLoop};
 use winit::keyboard::PhysicalKey;
 use winit::window::{WindowAttributes, WindowId};
 
+use fc3_core::city::ProductionItem;
 use fc3_core::engine::Engine;
 use fc3_core::protocol::{AvailableCommand, Command, PlayerView};
 use fc3_core::save::SavedGame;
 use fc3_core::tile::Vegetation;
-use fc3_core::types::TileCoord;
+use fc3_core::types::{Direction, TileCoord};
 
 mod advisor;
 mod animation;
@@ -47,7 +48,7 @@ mod ui_component;
 mod ui_layer;
 mod unit_atlas;
 
-use camera::{logical_to_iso, Camera, CameraUniform};
+use camera::{iso_to_logical, logical_to_iso, Camera, CameraUniform};
 use city_banner::{CityBannerInfo, BANNER_CHAR_W, BANNER_TEXT_PAD};
 use city_screen::CityScreen;
 use colors::{improvement_tint, player_color, road_tint, terrain_color, vegetation_tint, Srgb};
@@ -55,6 +56,7 @@ use features::wrap_back_to_front;
 use game::GameState;
 use instances::{
     SelectionCircleInstance, SpriteInstance, TileInstance, UIRectInstance, UITexturedRectInstance,
+    UnitInstance,
 };
 use junctions::apply_wrap_junction;
 use map_instances::{
@@ -64,7 +66,7 @@ use map_instances::{
 use minimap::{
     build_minimap_tiles, build_minimap_viewport_indicator, minimap_backdrop, MinimapWindow,
 };
-use renderer::Renderer;
+use renderer::{Renderer, UnitDrawBatch};
 use screen::UIScreen;
 use tech_dialog::{TechDialog, TechDialogAction};
 use text::{Label, TextState};
@@ -77,6 +79,8 @@ const MAP_HEIGHT: u32 = 60;
 const NUM_PLAYERS: u8 = 3;
 const MAX_TURNS: u32 = 100;
 const SEED: u64 = 42;
+/// The animation of a unit that stands at ease
+const STANDING: &str = "DEFAULT";
 const AI_STEP_INTERVAL: f32 = 0.1; // seconds between AI actions
 
 /// The size the window opens at when `--window-size` names none.
@@ -1200,7 +1204,52 @@ fn render_city_screen(game: &mut GameState, rs: &mut RenderState) {
     rs.renderer.upload_path_lines(&[]);
     rs.renderer.upload_selection_circles(&[]);
     rs.renderer.upload_reticles(&[]);
-    rs.renderer.upload_units(&[], Vec::new(), &[]);
+
+    // A unit that the city makes stands on the button of what it makes, as it
+    // would stand on the map: in its owner's colors and at ease
+    let stand = screen.production_unit_stand();
+    let unit_on_button = cvd.production.as_ref().and_then(|making| {
+        let ProductionItem::Unit { .. } = making.item else {
+            return None;
+        };
+        let atlas = &rs.renderer.unit_atlas;
+        if !atlas.has_anim(&making.name, STANDING) {
+            return None;
+        }
+        let frames = atlas.frames_per_dir(&making.name, STANDING);
+        let frame = game.animations.loop_frame(frames);
+        let sprite = atlas.sprite_info(&making.name, STANDING, Direction::SW.flic_index(), frame);
+        // The place on the map that the camera shows at that point of the window
+        let (center_x, center_y) = camera.drawn_center();
+        let iso_x = center_x + (stand[0] - width / 2.0) / camera.zoom;
+        let iso_y = center_y + (stand[1] - height / 2.0) / camera.zoom;
+        let (lx, ly) = iso_to_logical(iso_x, iso_y);
+        // And at the size of the screen's pictures, whatever the map's is
+        let size = 64.0 * screen.detail() / camera.zoom;
+        let instance = UnitInstance {
+            position: [0.0, 0.0],
+            color: player_color(cvd.city.owner).to_linear(),
+            shape: 0.0,
+            offset: [lx - 0.5, ly - 0.5],
+            atlas_rect: sprite.atlas_rect,
+            sprite_size: sprite.sprite_size.map(|side| side * size),
+            palette: atlas.palette_row(cvd.city.owner),
+        };
+        let batch = UnitDrawBatch {
+            unit_type: making.name.clone(),
+            anim_name: STANDING.to_string(),
+            start: 0,
+            count: 1,
+        };
+        Some((instance, batch))
+    });
+    let unit_stands = unit_on_button.is_some();
+    match unit_on_button {
+        Some((instance, batch)) => rs
+            .renderer
+            .upload_units_on_city_screen(&[instance], vec![batch]),
+        None => rs.renderer.upload_units(&[], Vec::new(), &[]),
+    }
 
     // Nothing of the overworld's interface
     rs.uploaded_minimap = None;
@@ -1226,7 +1275,7 @@ fn render_city_screen(game: &mut GameState, rs: &mut RenderState) {
         at: [mouse_x, mouse_y],
         choosing: list.is_some(),
     };
-    let (sprites, texts) = city_screen::draw(&screen, cvd, &layout, &pointer);
+    let (sprites, texts) = city_screen::draw(&screen, cvd, &layout, &pointer, unit_stands);
     let (list_sprites, list_texts) = match list {
         Some((menu, options)) => city_screen::draw_production_list(&screen, menu, options),
         None => Default::default(),

@@ -1,5 +1,5 @@
 use fc3_core::id::CityId;
-use fc3_core::protocol::{CitySnapshot, Command, TileSnapshot};
+use fc3_core::protocol::{CitySnapshot, Command, ProductionOption, TileSnapshot};
 use fc3_core::types::TileCoord;
 
 use crate::camera::{iso_to_logical, logical_to_iso, Camera};
@@ -19,6 +19,8 @@ pub struct CityViewData {
     pub gold: i32,
     pub government: String,
     pub date: String,
+    /// What the city is making, with the picture its definition names
+    pub production: Option<ProductionOption>,
 }
 
 /// Where the tiles around a city are on the city screen. They are laid out by how
