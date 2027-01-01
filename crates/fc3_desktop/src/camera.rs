@@ -237,10 +237,29 @@ impl Camera {
         }
     }
 
+    /// The center that the map is drawn around: the camera's, moved by less than
+    /// a pixel so that the corner of the viewport lies on a whole pixel of the
+    /// map. Art drawn at its own size then has each of its pixels on one pixel of
+    /// the screen. Without that, a viewport of odd width or a camera that has
+    /// scrolled by part of a pixel puts every pixel of the screen on the line
+    /// between two of the art's, and the edges of the sprites pick up whatever
+    /// lies beside them on their sheets.
+    pub fn drawn_center(&self) -> (f32, f32) {
+        let snap = |center: f32, viewport: f32| {
+            let corner = center * self.zoom - viewport / 2.0;
+            (corner.round() + viewport / 2.0) / self.zoom
+        };
+        (
+            snap(self.center_x, self.viewport_width),
+            snap(self.center_y, self.viewport_height),
+        )
+    }
+
     /// Convert screen pixel coordinates to iso world coordinates.
     pub fn screen_to_world(&self, screen_x: f32, screen_y: f32) -> (f32, f32) {
-        let iso_x = (screen_x - self.viewport_width / 2.0) / self.zoom + self.center_x;
-        let iso_y = (screen_y - self.viewport_height / 2.0) / self.zoom + self.center_y;
+        let (center_x, center_y) = self.drawn_center();
+        let iso_x = (screen_x - self.viewport_width / 2.0) / self.zoom + center_x;
+        let iso_y = (screen_y - self.viewport_height / 2.0) / self.zoom + center_y;
         (iso_x, iso_y)
     }
 
@@ -302,8 +321,9 @@ impl Camera {
 
     /// Convert to GPU uniform.
     pub fn to_uniform(&self) -> CameraUniform {
+        let (center_x, center_y) = self.drawn_center();
         CameraUniform {
-            center: [self.center_x, self.center_y],
+            center: [center_x, center_y],
             zoom: self.zoom,
             aspect: self.viewport_width / self.viewport_height,
             viewport_w: self.viewport_width,
@@ -317,6 +337,49 @@ impl Camera {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Where the top left corner of the viewport lies on the map, in pixels.
+    fn drawn_corner(camera: &Camera) -> (f32, f32) {
+        let (x, y) = camera.drawn_center();
+        (
+            x * camera.zoom - camera.viewport_width / 2.0,
+            y * camera.zoom - camera.viewport_height / 2.0,
+        )
+    }
+
+    fn is_whole(value: f32) -> bool {
+        (value - value.round()).abs() < 0.01
+    }
+
+    #[test]
+    fn test_map_is_drawn_on_whole_pixels_in_a_viewport_of_odd_size() {
+        for (width, height) in [(1280.0, 720.0), (1281.0, 721.0), (1365.0, 767.0)] {
+            let camera = Camera::new(60.0, 60.0, width, height, true, false);
+            let (x, y) = drawn_corner(&camera);
+            assert!(is_whole(x) && is_whole(y), "{width}x{height}: {x}, {y}");
+            // And by less than a pixel from where the camera is
+            let (center_x, center_y) = camera.drawn_center();
+            assert!((center_x - camera.center_x).abs() * camera.zoom <= 0.5);
+            assert!((center_y - camera.center_y).abs() * camera.zoom <= 0.5);
+        }
+    }
+
+    #[test]
+    fn test_map_is_drawn_on_whole_pixels_when_the_camera_has_moved_by_part_of_one() {
+        let mut camera = Camera::new(60.0, 60.0, 1280.0, 720.0, true, false);
+        camera.center_x += 0.3 / camera.zoom;
+        camera.center_y -= 0.7 / camera.zoom;
+        let (x, y) = drawn_corner(&camera);
+        assert!(is_whole(x) && is_whole(y), "{x}, {y}");
+    }
+
+    #[test]
+    fn test_a_click_lands_on_the_map_as_it_is_drawn() {
+        let camera = Camera::new(60.0, 60.0, 1281.0, 721.0, true, false);
+        let (center_x, center_y) = camera.drawn_center();
+        let (x, y) = camera.screen_to_world(1281.0 / 2.0, 721.0 / 2.0);
+        assert_eq!((x, y), (center_x, center_y));
+    }
 
     #[test]
     fn test_logical_iso_roundtrip() {

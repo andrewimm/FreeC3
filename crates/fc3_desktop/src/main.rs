@@ -584,8 +584,8 @@ fn render_overworld(game: &mut GameState, rs: &mut RenderState) {
     let paused = game.paused;
     let fps = game.current_fps;
     let winner = game.engine.is_game_over();
-    let camera_center_x = game.camera.center_x;
-    let camera_center_y = game.camera.center_y;
+    // Where the map is drawn, so that what is placed over it stays on it
+    let (camera_center_x, camera_center_y) = game.camera.drawn_center();
     let camera_zoom = game.camera.zoom;
 
     let map_height_f = view.map_height as f32;
