@@ -10,4 +10,6 @@ register_hook("on_turn_start_unit", function(ctx)
     Unit.set(uid, "has_moved", false)
     -- Reset skipped flag
     Unit.set(uid, "skipped", false)
+    -- And what it has attacked
+    Unit.set(uid, "attacks", 0)
 end, 100)

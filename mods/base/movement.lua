@@ -4,6 +4,9 @@
 -- Movement costs use integer-thirds: 1 movement point = 3 internal units.
 -- Road = 1 (1/3 of a movement point), Grassland = 3, Hill/Forest = 6.
 
+-- One movement point, in the thirds that movement is counted in
+MOVEMENT_POINT = 3
+
 local function block(ctx)
     ctx.cost = -1
     ctx.blocked = true

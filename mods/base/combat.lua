@@ -1,13 +1,32 @@
 -- combat.lua — Combat for the base mod: who may attack what, who answers an
 -- attack on a tile, what each side fights with, and the rounds of the fight.
 
+-- How often a unit has attacked in its owner's turn
+Engine.register_attribute("unit", "attacks", "int", 0)
+
+-- Whether the type of a unit has a trait
+function unit_has_trait(unit_id, trait)
+    for _, name in ipairs(UnitType.get_traits(unit_id) or {}) do
+        if name == trait then
+            return true
+        end
+    end
+    return false
+end
+
 -- A unit attacks where it lives: one of the land a tile of land, a ship a tile
--- of water. A unit without strength in attack attacks nothing.
+-- of water. A unit without strength in attack attacks nothing, and the others
+-- once a turn, but for those with the trait "blitz", which attack for as long
+-- as they can move.
 register_hook("on_can_attack", function(ctx)
     local at_sea = is_water(ctx.target_terrain)
     if ctx.attacker_strength <= 0 then
         ctx.blocked = true
         ctx.reason = "this unit cannot attack"
+    elseif (Unit.get(ctx.attacker_id, "attacks") or 0) > 0
+        and not unit_has_trait(ctx.attacker_id, "blitz") then
+        ctx.blocked = true
+        ctx.reason = "this unit has attacked this turn"
     elseif ctx.attacker_class == "land" and at_sea then
         ctx.blocked = true
         ctx.reason = "units of the land cannot attack a unit at sea"
@@ -113,36 +132,71 @@ register_hook("on_calculate_combat_strength", function(ctx)
     return ctx
 end, COMBAT_BONUSES_APPLIED)
 
--- Combat resolution (priority 50)
--- Civ3-style: each round, attacker has (atk / (atk + def)) chance to deal 1 HP.
--- Otherwise defender deals 1 HP to attacker. Continues until one reaches 0 HP.
+-- An attack takes one movement point, or what the unit has left of one
+register_hook("on_pre_combat", function(ctx)
+    if ctx.movement_cost then
+        ctx.movement_cost = math.min(ctx.movement_cost, MOVEMENT_POINT)
+    end
+    return ctx
+end)
+
+-- A fast unit, one whose type moves two tiles a turn or more, may break off a
+-- fight with a slower one that it is losing. It has one chance in a fight, of
+-- this many in a hundred, when it is down to its last hit point.
+RETREAT_CHANCE = 50
+
+local function is_fast(type_name)
+    return type_name ~= nil and (UnitType.get(type_name, "movement") or 1) >= 2
+end
+
+-- The rounds of a fight. In each, one of the two loses a hit point: the defender
+-- with the chance attack / (attack + defense), the attacker otherwise. It goes
+-- on until one has none left, or one breaks it off.
 register_hook("on_resolve_combat", function(ctx)
     local atk_str = ctx.attacker_strength
     local def_str = ctx.defender_strength
-    local atk_hp = ctx.attacker_hp
-    local def_hp = ctx.defender_hp
+    local hp = { attacker = ctx.attacker_hp, defender = ctx.defender_hp }
     local rounds = {}
     -- Attacker wins a round if roll <= threshold (out of 1000)
     local total = atk_str + def_str
     local threshold = total > 0 and (atk_str * 1000 // total) or 0
 
-    while atk_hp > 0 and def_hp > 0 do
-        local roll = Engine.random(1, 1000)
+    local attacker_fast, defender_fast = is_fast(ctx.attacker_type), is_fast(ctx.defender_type)
+    -- Who may still try to get away. A unit that comes to the fight on its last
+    -- hit point has nothing to break it off with.
+    local may_retreat = {
+        attacker = attacker_fast and not defender_fast and hp.attacker > 1,
+        defender = defender_fast and not attacker_fast and hp.defender > 1,
+    }
 
-        if roll <= threshold then
-            def_hp = def_hp - 1
-        else
-            atk_hp = atk_hp - 1
+    while hp.attacker > 0 and hp.defender > 0 do
+        local hurt = Engine.random(1, 1000) <= threshold and "defender" or "attacker"
+        hp[hurt] = hp[hurt] - 1
+        rounds[#rounds + 1] = { attacker_hp = hp.attacker, defender_hp = hp.defender }
+
+        if hp[hurt] == 1 and may_retreat[hurt] then
+            may_retreat[hurt] = false
+            if Engine.random(1, 100) <= RETREAT_CHANCE then
+                ctx.retreated = hurt
+                break
+            end
         end
-
-        rounds[#rounds + 1] = { attacker_hp = atk_hp, defender_hp = def_hp }
     end
 
-    ctx.attacker_hp = atk_hp
-    ctx.defender_hp = def_hp
+    ctx.attacker_hp = hp.attacker
+    ctx.defender_hp = hp.defender
     ctx.rounds = rounds
     return ctx
 end, 50)
+
+-- The attack is counted against the attacker's turn
+register_hook("on_post_combat", function(ctx)
+    if ctx.attacker_id then
+        local attacks = Unit.get(ctx.attacker_id, "attacks") or 0
+        Unit.set(ctx.attacker_id, "attacks", attacks + 1)
+    end
+    return ctx
+end)
 
 -- A conquered city loses one citizen, though never its last, and whatever it
 -- had stored

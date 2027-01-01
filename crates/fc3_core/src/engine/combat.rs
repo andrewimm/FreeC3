@@ -17,6 +17,10 @@ enum Fight {
         defender_hp: i32,
         /// The hit points of the attacker and the defender after each round.
         rounds: Vec<(i32, i32)>,
+        /// What the attack takes of the attacker's movement.
+        movement_cost: i32,
+        /// Whether it was the defender that broke off a fight both have survived.
+        defender_retreated: bool,
     },
 }
 
@@ -71,7 +75,7 @@ impl Engine {
             (world.units.owner[idx], world.units.hp[idx])
         };
 
-        let (final_attacker_hp, final_defender_hp, rounds) =
+        let (final_attacker_hp, final_defender_hp, rounds, movement_cost, defender_retreated) =
             match self.fight(attacker_id, defender_id) {
                 Ok(Fight::Cancelled(reason)) => {
                     return CommandResult::ok(Event::MoveBlocked {
@@ -83,9 +87,17 @@ impl Engine {
                     attacker_hp,
                     defender_hp,
                     rounds,
-                }) => (attacker_hp, defender_hp, rounds),
+                    movement_cost,
+                    defender_retreated,
+                }) => (
+                    attacker_hp,
+                    defender_hp,
+                    rounds,
+                    movement_cost,
+                    defender_retreated,
+                ),
                 // Without rules to fight by, the attacker loses
-                Err(_) => (0, defender_hp, Vec::new()),
+                Err(_) => (0, defender_hp, Vec::new(), i32::MAX, false),
             };
 
         let mut events = vec![Event::CombatStarted {
@@ -101,26 +113,14 @@ impl Engine {
             });
         }
 
-        // Determine winner/loser and apply results
-        let attacker_won = final_defender_hp <= 0;
-        let (winner_id, loser_id, winner_hp) = if attacker_won {
-            (attacker_id, defender_id, final_attacker_hp)
-        } else {
-            (defender_id, attacker_id, final_defender_hp)
-        };
-        events.push(Event::CombatResolved {
-            winner: winner_id,
-            loser: loser_id,
-            winner_hp,
-        });
-
-        // Apply HP changes and clear attacker destination
+        // Both are left with what the fight left them, and the attacker with
+        // what the attack left of its movement
         {
             let mut world = self.world.borrow_mut();
             if let Some(idx) = world.units.get(attacker_id) {
                 world.units.hp[idx] = final_attacker_hp;
-                // Attacker movement set to 0 after combat
-                world.units.movement[idx] = 0;
+                let left = world.units.movement[idx].saturating_sub(movement_cost.max(0));
+                world.units.movement[idx] = left.max(0);
                 world.units.destination[idx] = None;
             }
             if let Some(idx) = world.units.get(defender_id) {
@@ -128,8 +128,30 @@ impl Engine {
             }
         }
 
-        // Destroy the loser
-        let loser_pos = if attacker_won { target } else { attacker_pos };
+        // The one that is out of hit points is destroyed. Where the rules ended
+        // the fight with both standing, one of them has broken it off.
+        let attacker_won = final_defender_hp <= 0;
+        let loser = if attacker_won {
+            Some((defender_id, attacker_id, final_attacker_hp, target))
+        } else if final_attacker_hp <= 0 {
+            Some((attacker_id, defender_id, final_defender_hp, attacker_pos))
+        } else {
+            None
+        };
+        let Some((loser_id, winner_id, winner_hp, loser_pos)) = loser else {
+            let (unit_id, hp) = if defender_retreated {
+                (defender_id, final_defender_hp)
+            } else {
+                (attacker_id, final_attacker_hp)
+            };
+            events.push(Event::UnitRetreated { unit_id, hp });
+            return CommandResult::with_events(events);
+        };
+        events.push(Event::CombatResolved {
+            winner: winner_id,
+            loser: loser_id,
+            winner_hp,
+        });
         self.world.borrow_mut().units.destroy(loser_id);
         events.push(Event::UnitDestroyed {
             unit_id: loser_id,
@@ -325,9 +347,19 @@ impl Engine {
     }
 
     /// Has two units fight. `on_pre_combat` may call it off, `on_resolve_combat`
-    /// fights the rounds, and `on_post_combat` sees how it went.
+    /// fights the rounds, and `on_post_combat` sees how it went. The rules also
+    /// say what the attack costs the attacker in movement (`movement_cost`: all
+    /// it has left, unless they say less) and, where they end the fight with both
+    /// standing, which of them broke it off (`retreated`: "attacker" or
+    /// "defender").
     fn fight(&self, attacker_id: UnitId, defender_id: UnitId) -> mlua::Result<Fight> {
         let ctx = self.combat_strengths(attacker_id, defender_id)?;
+        let movement_left = {
+            let world = self.world.borrow();
+            let idx = world.units.get(attacker_id);
+            idx.map_or(0, |idx| world.units.movement[idx])
+        };
+        ctx.set("movement_cost", movement_left)?;
         ctx.set("rounds", self.scripts.lua.create_table()?)?;
 
         let ctx = self.scripts.fire_hook("on_pre_combat", ctx)?;
@@ -348,10 +380,14 @@ impl Engine {
                 rounds.push((after("attacker_hp"), after("defender_hp")));
             }
         }
+        let movement_cost: Option<i64> = ctx.get("movement_cost").unwrap_or(None);
+        let retreated: Option<String> = ctx.get("retreated").unwrap_or(None);
         Ok(Fight::Fought {
             attacker_hp: hp("attacker_hp"),
             defender_hp: hp("defender_hp"),
             rounds,
+            movement_cost: movement_cost.map_or(movement_left, |cost| cost as i32),
+            defender_retreated: retreated.as_deref() == Some("defender"),
         })
     }
 

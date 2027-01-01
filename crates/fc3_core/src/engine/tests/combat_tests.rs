@@ -1432,3 +1432,280 @@ fn test_the_rules_of_a_mod_can_forbid_an_attack() {
     let said = refusal(&mut engine, warrior);
     assert_eq!(said.as_deref(), Some("a truce holds here"));
 }
+
+// ── What an attack costs, and how a fight ends ──────────────────────────────────
+
+/// Gives a unit so many hit points that it loses no fight.
+fn make_unbeatable(engine: &Engine, unit: GenId) {
+    let mut world = engine.world.borrow_mut();
+    let idx = world.units.get(unit).unwrap();
+    world.units.hp[idx] = 1000;
+    world.units.max_hp[idx] = 1000;
+}
+
+fn movement_of(engine: &Engine, unit: GenId) -> i32 {
+    let world = engine.world.borrow();
+    world.units.movement[world.units.get(unit).unwrap()]
+}
+
+fn attack_target(unit_id: GenId) -> Command {
+    let target = TARGET;
+    Command::Attack { unit_id, target }
+}
+
+#[test]
+fn test_an_attack_costs_one_movement_point() {
+    let mut engine = open_field();
+    let scout = spawn_unit_by_name(&engine, "scout", PlayerId(0), ATTACKER_AT);
+    make_unbeatable(&engine, scout);
+    spawn_warrior(&engine, PlayerId(1), TARGET);
+    // Two movement points, in thirds
+    assert_eq!(movement_of(&engine, scout), 6);
+
+    assert!(engine
+        .submit_command(PlayerId(0), attack_target(scout))
+        .is_ok());
+    assert_eq!(movement_of(&engine, scout), 3);
+}
+
+#[test]
+fn test_an_attack_takes_what_is_left_of_a_movement_point() {
+    let mut engine = open_field();
+    let warrior = spawn_warrior(&engine, PlayerId(0), ATTACKER_AT);
+    make_unbeatable(&engine, warrior);
+    spawn_warrior(&engine, PlayerId(1), TARGET);
+    {
+        let mut world = engine.world.borrow_mut();
+        let idx = world.units.get(warrior).unwrap();
+        world.units.movement[idx] = 1;
+    }
+
+    assert!(engine
+        .submit_command(PlayerId(0), attack_target(warrior))
+        .is_ok());
+    assert_eq!(movement_of(&engine, warrior), 0);
+}
+
+#[test]
+fn test_a_unit_attacks_once_a_turn() {
+    let mut engine = open_field();
+    let scout = spawn_unit_by_name(&engine, "scout", PlayerId(0), ATTACKER_AT);
+    make_unbeatable(&engine, scout);
+    // Two to fight: the scout stays where it is while one of them stands
+    spawn_warrior(&engine, PlayerId(1), TARGET);
+    spawn_warrior(&engine, PlayerId(1), TARGET);
+
+    assert_eq!(attack_targets(&engine, scout), vec![TARGET]);
+    assert!(engine
+        .submit_command(PlayerId(0), attack_target(scout))
+        .is_ok());
+
+    // It can still move, and not attack
+    assert_eq!(movement_of(&engine, scout), 3);
+    assert_eq!(attack_targets(&engine, scout), vec![]);
+    let said = refusal(&mut engine, scout);
+    assert_eq!(said.as_deref(), Some("this unit has attacked this turn"));
+
+    // Until its next turn begins
+    let begin_turn = format!(
+        "fire_hook('on_turn_start_unit', {{ unit_id = {}, player_id = 0 }})",
+        crate::scripting::api_unit::unit_id_to_lua(scout)
+    );
+    engine.scripts.lua.load(begin_turn).exec().unwrap();
+    assert_eq!(attack_targets(&engine, scout), vec![TARGET]);
+}
+
+#[test]
+fn test_a_unit_with_blitz_attacks_for_as_long_as_it_can_move() {
+    let mut engine = open_field();
+    engine
+        .scripts
+        .lua
+        .load(
+            r#"UnitType.define({
+                name = "raider", attack = 2, defense = 1, movement = 2, max_hp = 3,
+                traits = { "blitz" },
+            })"#,
+        )
+        .exec()
+        .unwrap();
+    let raider = spawn_unit_by_name(&engine, "raider", PlayerId(0), ATTACKER_AT);
+    make_unbeatable(&engine, raider);
+    for _ in 0..3 {
+        spawn_warrior(&engine, PlayerId(1), TARGET);
+    }
+
+    assert!(engine
+        .submit_command(PlayerId(0), attack_target(raider))
+        .is_ok());
+    assert_eq!(attack_targets(&engine, raider), vec![TARGET]);
+    assert!(engine
+        .submit_command(PlayerId(0), attack_target(raider))
+        .is_ok());
+    // Out of movement
+    let result = engine.submit_command(PlayerId(0), attack_target(raider));
+    assert_eq!(result.errors, vec![GameError::NotEnoughMovement]);
+}
+
+/// Fights so many fights between units of two types by the rules, the attacker
+/// with `attack` against a defense of 1000 - `attack`, each with `hp` hit
+/// points. Returns how often the attacker died, the defender died, the attacker
+/// broke it off and the defender did.
+fn fights(attacker: &str, defender: &str, attack: i32, hp: (i32, i32)) -> [u32; 4] {
+    let engine = Engine::new_game(&test_config()).unwrap();
+    let fight = format!(
+        r#"local counts = {{ 0, 0, 0, 0 }}
+        for _ = 1, 400 do
+            local ctx = fire_hook("on_resolve_combat", {{
+                attacker_type = "{attacker}", defender_type = "{defender}",
+                attacker_strength = {attack}, defender_strength = 1000 - {attack},
+                attacker_hp = {}, defender_hp = {},
+            }})
+            local outcome
+            if ctx.retreated == "attacker" then
+                assert(ctx.attacker_hp == 1 and ctx.defender_hp > 0)
+                outcome = 3
+            elseif ctx.retreated == "defender" then
+                assert(ctx.defender_hp == 1 and ctx.attacker_hp > 0)
+                outcome = 4
+            elseif ctx.attacker_hp == 0 then
+                assert(ctx.defender_hp > 0)
+                outcome = 1
+            else
+                assert(ctx.defender_hp == 0 and ctx.attacker_hp > 0)
+                outcome = 2
+            end
+            assert(#ctx.rounds > 0)
+            counts[outcome] = counts[outcome] + 1
+        end
+        return counts"#,
+        hp.0, hp.1
+    );
+    let counts: Vec<u32> = engine.scripts.lua.load(fight).eval().unwrap();
+    [counts[0], counts[1], counts[2], counts[3]]
+}
+
+#[test]
+fn test_a_fast_attacker_breaks_off_half_the_fights_it_is_losing_to_a_slower_unit() {
+    // The scout hits nothing: it is down to its last hit point after two rounds
+    let [died, won, broke_off, defender_broke_off] = fights("scout", "warrior", 0, (3, 3));
+    assert_eq!((won, defender_broke_off), (0, 0));
+    assert_eq!(died + broke_off, 400);
+    assert!((150..=250).contains(&broke_off), "{broke_off} of 400");
+}
+
+#[test]
+fn test_a_fast_defender_breaks_off_half_the_fights_it_is_losing_to_a_slower_unit() {
+    let [died, won, broke_off, defender_broke_off] = fights("warrior", "scout", 1000, (3, 3));
+    assert_eq!((died, broke_off), (0, 0));
+    assert_eq!(won + defender_broke_off, 400);
+    assert!(
+        (150..=250).contains(&defender_broke_off),
+        "{defender_broke_off} of 400"
+    );
+}
+
+#[test]
+fn test_nobody_breaks_off_a_fight_between_units_of_the_same_pace() {
+    assert_eq!(fights("warrior", "warrior", 0, (3, 3)), [400, 0, 0, 0]);
+    assert_eq!(fights("scout", "scout", 0, (3, 3)), [400, 0, 0, 0]);
+    assert_eq!(fights("galley", "scout", 1000, (3, 3)), [0, 400, 0, 0]);
+}
+
+#[test]
+fn test_a_slow_unit_never_breaks_off_a_fight() {
+    assert_eq!(fights("warrior", "scout", 0, (3, 3)), [400, 0, 0, 0]);
+    assert_eq!(fights("scout", "warrior", 1000, (3, 3)), [0, 400, 0, 0]);
+}
+
+#[test]
+fn test_a_unit_on_its_last_hit_point_has_nothing_to_break_off_a_fight_with() {
+    assert_eq!(fights("scout", "warrior", 0, (1, 3)), [400, 0, 0, 0]);
+    assert_eq!(fights("warrior", "scout", 1000, (3, 1)), [0, 400, 0, 0]);
+}
+
+/// A fight on open ground that the rules of a mod end as `ending` says, which
+/// sets fields of the context of on_resolve_combat. Returns the game, the
+/// attacker, the defender and what the attack brought about.
+fn fight_that_ends(ending: &str) -> (Engine, GenId, GenId, Vec<Event>) {
+    let mut engine = open_field();
+    let rule = format!(
+        r#"register_hook("on_resolve_combat", function(ctx)
+            {ending}
+            return ctx
+        end, 200)"#
+    );
+    engine.scripts.lua.load(rule).exec().unwrap();
+    let attacker = spawn_warrior(&engine, PlayerId(0), ATTACKER_AT);
+    let defender = spawn_warrior(&engine, PlayerId(1), TARGET);
+    let result = engine.submit_command(PlayerId(0), attack_target(attacker));
+    assert!(result.is_ok(), "{:?}", result.errors);
+    (engine, attacker, defender, result.events)
+}
+
+fn hp_and_place(engine: &Engine, unit: GenId) -> (i32, TileCoord) {
+    let world = engine.world.borrow();
+    let idx = world.units.get(unit).expect("the unit is alive");
+    (world.units.hp[idx], world.units.position[idx])
+}
+
+#[test]
+fn test_a_fight_that_is_broken_off_leaves_both_where_they_were() {
+    let (engine, attacker, defender, events) =
+        fight_that_ends("ctx.attacker_hp, ctx.defender_hp, ctx.retreated = 1, 2, 'attacker'");
+
+    assert_eq!(hp_and_place(&engine, attacker), (1, ATTACKER_AT));
+    assert_eq!(hp_and_place(&engine, defender), (2, TARGET));
+    let retreated = events.iter().find_map(|event| match event {
+        Event::UnitRetreated { unit_id, hp } => Some((*unit_id, *hp)),
+        _ => None,
+    });
+    assert_eq!(retreated, Some((attacker, 1)));
+    let ended_otherwise = |event: &Event| {
+        matches!(
+            event,
+            Event::CombatResolved { .. } | Event::UnitDestroyed { .. }
+        )
+    };
+    assert!(!events.iter().any(ended_otherwise), "{events:?}");
+    // The attack was made all the same
+    assert_eq!(movement_of(&engine, attacker), 0);
+}
+
+#[test]
+fn test_the_defender_that_breaks_off_a_fight_is_the_one_reported() {
+    let (engine, attacker, defender, events) =
+        fight_that_ends("ctx.attacker_hp, ctx.defender_hp, ctx.retreated = 3, 1, 'defender'");
+
+    assert_eq!(hp_and_place(&engine, attacker), (3, ATTACKER_AT));
+    assert_eq!(hp_and_place(&engine, defender), (1, TARGET));
+    let retreated = events.iter().find_map(|event| match event {
+        Event::UnitRetreated { unit_id, hp } => Some((*unit_id, *hp)),
+        _ => None,
+    });
+    assert_eq!(retreated, Some((defender, 1)));
+}
+
+#[test]
+fn test_the_rules_of_a_mod_say_what_an_attack_costs_in_movement() {
+    let mut engine = open_field();
+    engine
+        .scripts
+        .lua
+        .load(
+            r#"register_hook("on_pre_combat", function(ctx)
+                ctx.movement_cost = 1
+                return ctx
+            end, 200)"#,
+        )
+        .exec()
+        .unwrap();
+    let warrior = spawn_warrior(&engine, PlayerId(0), ATTACKER_AT);
+    make_unbeatable(&engine, warrior);
+    spawn_warrior(&engine, PlayerId(1), TARGET);
+
+    assert!(engine
+        .submit_command(PlayerId(0), attack_target(warrior))
+        .is_ok());
+    assert_eq!(movement_of(&engine, warrior), 2);
+}

@@ -270,6 +270,9 @@ pub fn format_event(event: &Event) -> String {
         Event::UnitDestroyed { unit_id: _, at } => {
             format!("Unit destroyed at ({},{})", at.x, at.y)
         }
+        Event::UnitRetreated { unit_id: _, hp } => {
+            format!("  A unit breaks off the fight with {hp} HP remaining")
+        }
         Event::CityGrew {
             city_id: _,
             new_population,
@@ -799,6 +802,10 @@ mod tests {
                 round: 1,
                 attacker_hp: 2,
                 defender_hp: 3,
+            },
+            Event::UnitRetreated {
+                unit_id: id0,
+                hp: 1,
             },
             Event::CombatResolved {
                 winner: id0,

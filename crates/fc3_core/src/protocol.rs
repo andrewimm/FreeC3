@@ -135,6 +135,12 @@ pub enum Event {
         unit_id: UnitId,
         at: TileCoord,
     },
+    /// A fight ended with both units standing: this one broke it off, with so
+    /// many hit points left. It comes in place of `CombatResolved`.
+    UnitRetreated {
+        unit_id: UnitId,
+        hp: i32,
+    },
     CityGrew {
         city_id: CityId,
         new_population: i32,
@@ -660,6 +666,10 @@ mod tests {
             Event::UnitDestroyed {
                 unit_id: id1,
                 at: TileCoord { x: 3, y: 3 },
+            },
+            Event::UnitRetreated {
+                unit_id: id0,
+                hp: 1,
             },
             Event::CityGrew {
                 city_id: id0,
