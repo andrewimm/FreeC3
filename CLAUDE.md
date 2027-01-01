@@ -46,12 +46,15 @@ A unit attacks a tile beside it (`Command::Attack`), and the rules in `mods/base
 
 - `on_can_attack`: whether the unit may attack that tile. Also asked when the available commands are listed.
 - `on_calculate_combat_strength`: what each side fights with. It is fired for every unit that might answer the attack, so a handler changes the context and nothing else.
-- `on_choose_defender`: which of the enemy units on the tile answers.
+- `on_can_defend`: which of the enemy units on the tile fight at all. The others are captured by the unit that reaches them, once nobody is left to fight for them or when nobody was (`on_capture_unit` says what becomes of each).
+- `on_choose_defender`: which of those that fight answers.
 - `on_pre_combat` (may cancel the fight, and says what the attack costs in movement), `on_resolve_combat` (the rounds) and `on_post_combat`.
 
 Bonuses are percentages of a unit's strength and add up. A handler gives one with `add_defense_bonus(ctx, percent)` or `add_attack_bonus`, and never multiplies a strength itself. A fight can end with both units standing (`ctx.retreated`, `Event::UnitRetreated`).
 
-A unit type's `class` says where it lives: "land", "sea" or "air". Whether a unit can fight is read from its strengths, not from its class.
+A unit type's `class` says where it lives: "land", "sea" or "air". Whether a unit can fight is read from its strengths, not from its class, and whether it is captured from the trait "capturable" of its type: a unit without strength that lacks the trait is destroyed by an attack.
+
+A tile that enemy units hold is never walked onto with a move. The way onto it is to attack it.
 
 ## Saved games
 
