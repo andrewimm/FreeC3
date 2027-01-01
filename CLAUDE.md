@@ -49,12 +49,23 @@ A unit attacks a tile beside it (`Command::Attack`), and the rules in `mods/base
 - `on_can_defend`: which of the enemy units on the tile fight at all. The others are captured by the unit that reaches them, once nobody is left to fight for them or when nobody was (`on_capture_unit` says what becomes of each).
 - `on_choose_defender`: which of those that fight answers.
 - `on_pre_combat` (may cancel the fight, and says what the attack costs in movement), `on_resolve_combat` (the rounds) and `on_post_combat`.
+- `on_combat_experience`: once the result stands, for each unit that is still alive. See Experience.
 
 Bonuses are percentages of a unit's strength and add up. A handler gives one with `add_defense_bonus(ctx, percent)` or `add_attack_bonus`, and never multiplies a strength itself. A fight can end with both units standing (`ctx.retreated`, `Event::UnitRetreated`).
 
 A unit type's `class` says where it lives: "land", "sea" or "air". Whether a unit can fight is read from its strengths, not from its class, and whether it is captured from the trait "capturable" of its type: a unit without strength that lacks the trait is destroyed by an attack.
 
 A tile that enemy units hold is never walked onto with a move. The way onto it is to attack it.
+
+## Experience
+
+A unit is at one of the levels that `mods/base/experience.lua` defines with `Experience.define`, from the lowest to the highest: conscript, regular, veteran, elite. Its hit points are those of its level plus the `hp_bonus` of its type. The engine keeps the level and the hit points it allows; everything else a level does, the rules read from its definition, as they do `retreat_chance` and `promotion_odds`.
+
+Units are put on the map with `World::spawn_unit`, which gives them the level that is `initial`, not with `UnitStore::spawn`. The rules change a unit's level with `set_unit_experience`, which leaves its wounds as they are, or `promote_unit`.
+
+In `on_combat_experience` the rules promote a unit that has won its fight, by chance, and the engine tells the players of any unit whose level has risen (`Event::UnitPromoted`). A rule that makes promotion likelier or less likely changes `ctx.promotion_odds` in a handler that runs before the priority `PROMOTION_DECIDED`.
+
+`TRAINING_BUILDING` names the building that trains each class of unit: a city that has it builds veterans of the class, and heals them in one turn of rest.
 
 ## Saved games
 
