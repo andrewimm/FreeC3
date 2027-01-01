@@ -261,6 +261,28 @@ pub fn register(lua: &Lua) -> LuaResult<()> {
         })?,
     )?;
 
+    // City.setBuildingTurn(city_id_int, building_id, turn) -> bool
+    // Says in which turn a building of the city was built. False if the city
+    // has none like it.
+    city_table.set(
+        "setBuildingTurn",
+        lua.create_function(|lua, (cid_int, building_id, turn): (i64, String, u32)| {
+            let world = shared_world(lua)?;
+            let mut world = world.borrow_mut();
+            let cid = lua_to_city_id(cid_int);
+            let Some(idx) = world.cities.get(cid) else {
+                return Ok(false);
+            };
+            if !world.cities.buildings[idx].contains(&building_id) {
+                return Ok(false);
+            }
+            world.cities.building_turns[idx].insert(building_id, turn);
+            // What the city gathers may hang on how old its buildings are
+            world.changed_cities.push(cid);
+            Ok(true)
+        })?,
+    )?;
+
     // City.removeBuilding(city_id_int, building_id, reason) -> bool
     // Takes a building from a city and queues the event that tells of it.
     city_table.set(

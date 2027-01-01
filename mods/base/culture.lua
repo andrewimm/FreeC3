@@ -36,9 +36,13 @@ register_hook("on_calculate_city_culture", function(ctx)
 end, 50)
 
 -- A city that is taken begins again: the culture it had gathered was that of
--- the people who held it. They keep it in their own count.
+-- the people who held it. They keep it in their own count. Its buildings are
+-- new to those who took it, however long they have stood.
 register_hook("on_city_captured", function(ctx)
     City.set(ctx.city_id, "culture", 0)
+    for _, building in ipairs(City.get(ctx.city_id, "buildings")) do
+        City.setBuildingTurn(ctx.city_id, building, Engine.turn())
+    end
     return ctx
 end, 50)
 

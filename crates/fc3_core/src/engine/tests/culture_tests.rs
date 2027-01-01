@@ -312,6 +312,76 @@ fn test_a_mod_says_after_how_many_years_culture_doubles() {
 }
 
 #[test]
+fn test_the_buildings_of_a_captured_city_are_new_to_those_who_took_it() {
+    let scenario = r#"{
+        "map": {"width": 12, "height": 12},
+        "players": [{"gold": 500}, {"gold": 500}],
+        "turn": 141,
+        "cities": [{"name": "Susa", "owner": 1, "at": [5, 5],
+            "buildings": ["temple", "granary"], "built": {"temple": 91, "granary": 91}}],
+        "units": [{"type": "warrior", "owner": 0, "at": [4, 5]},
+            {"type": "worker", "owner": 1, "at": [5, 5]}]
+    }"#;
+    let mut engine = Engine::load_json(scenario).unwrap();
+    let (city, warrior) = {
+        let world = engine.world.borrow();
+        let city = world.cities.iter_alive().next().unwrap().0;
+        let mut units = world.units.iter_alive();
+        let warrior = units.find(|&(_, idx)| world.units.owner[idx] == PlayerId(0));
+        (city, warrior.unwrap().0)
+    };
+    assert_eq!(culture_of(&engine, city), (0, 4));
+
+    // Nobody in the city can fight: the warrior takes it
+    let attack = Command::Attack {
+        unit_id: warrior,
+        target: TileCoord { x: 5, y: 5 },
+    };
+    let result = engine.submit_command(PlayerId(0), attack);
+    assert!(result.is_ok(), "{:?}", result.errors);
+    assert_eq!(
+        engine.world.borrow().cities.owner[city.index as usize],
+        PlayerId(0)
+    );
+
+    assert_eq!(building_turn(&engine, city, "temple"), Some(141));
+    assert_eq!(building_turn(&engine, city, "granary"), Some(141));
+    assert_eq!(culture_of(&engine, city), (0, 2));
+    // And it is a thousand years again before the temple counts twice
+    // The player who lost their only city is out of the game, so the turns
+    // are the captor's alone
+    for _ in 0..2 {
+        let units: Vec<_> = engine.world.borrow().units.iter_alive().collect();
+        for (unit_id, _) in units {
+            engine.submit_command(PlayerId(0), Command::SkipUnit { unit_id });
+        }
+        let result = engine.submit_command(PlayerId(0), Command::EndTurn);
+        assert!(result.is_ok(), "the turn ends: {:?}", result.errors);
+    }
+    assert_eq!(culture_of(&engine, city), (4, 2));
+}
+
+#[test]
+fn test_the_rules_can_say_when_a_building_was_built() {
+    let (engine, city) = game_in_turn(141, r#", "buildings": ["temple"]"#);
+    let lua_id = crate::scripting::api_city::city_id_to_lua(city);
+    let set: (bool, bool) = engine
+        .scripts
+        .lua
+        .load(&format!(
+            "return City.setBuildingTurn({lua_id}, 'temple', 91), City.setBuildingTurn({lua_id}, 'library', 91)"
+        ))
+        .eval()
+        .unwrap();
+    assert_eq!(set, (true, false));
+    assert_eq!(building_turn(&engine, city, "temple"), Some(91));
+    assert_eq!(building_turn(&engine, city, "library"), None);
+    // The city gathers by the new age at once
+    engine.settle_changes();
+    assert_eq!(culture_of(&engine, city), (0, 4));
+}
+
+#[test]
 fn test_the_age_of_a_building_is_saved_with_it() {
     let fields = r#", "buildings": ["palace", "temple"], "built": {"temple": 92}"#;
     let (mut engine, city) = game_in_turn(141, fields);
