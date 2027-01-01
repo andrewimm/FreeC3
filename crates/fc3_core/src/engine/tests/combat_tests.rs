@@ -1709,3 +1709,87 @@ fn test_the_rules_of_a_mod_say_what_an_attack_costs_in_movement() {
         .is_ok());
     assert_eq!(movement_of(&engine, warrior), 2);
 }
+
+// ── Healing ─────────────────────────────────────────────────────────────────────
+
+/// The hit points of a wounded warrior of the first player after its next turn
+/// has begun, where `before` has changed the game first.
+fn hp_after_a_turn_begins(before: impl FnOnce(&mut Engine, GenId)) -> i32 {
+    let mut engine = open_field();
+    let warrior = spawn_warrior(&engine, PlayerId(0), ATTACKER_AT);
+    set_hp(&engine, warrior, 1);
+    before(&mut engine, warrior);
+    let begin_turn = format!(
+        "fire_hook('on_turn_start_unit', {{ unit_id = {}, player_id = 0 }})",
+        crate::scripting::api_unit::unit_id_to_lua(warrior)
+    );
+    engine.scripts.lua.load(begin_turn).exec().unwrap();
+    hp_and_place(&engine, warrior).0
+}
+
+fn set_owner_of_land(engine: &Engine, tile: TileCoord, owner: PlayerId) {
+    let mut world = engine.world.borrow_mut();
+    let idx = world.tiles.idx(tile.x, tile.y);
+    world.tiles.owner[idx] = Some(owner);
+}
+
+#[test]
+fn test_a_unit_that_did_nothing_recovers_a_hit_point() {
+    assert_eq!(hp_after_a_turn_begins(|_, _| {}), 2);
+}
+
+#[test]
+fn test_a_unit_recovers_on_its_owners_land_and_not_on_anothers() {
+    let on_land_of = |owner: u8| {
+        hp_after_a_turn_begins(|engine, _| set_owner_of_land(engine, ATTACKER_AT, PlayerId(owner)))
+    };
+    assert_eq!(on_land_of(0), 2);
+    assert_eq!(on_land_of(1), 1);
+}
+
+#[test]
+fn test_a_unit_that_moved_does_not_recover() {
+    let hp = hp_after_a_turn_begins(|engine, warrior| {
+        let step = Command::MoveUnit {
+            unit_id: warrior,
+            destination: TileCoord { x: 5, y: 6 },
+        };
+        assert!(engine.submit_command(PlayerId(0), step).is_ok());
+    });
+    assert_eq!(hp, 1);
+}
+
+#[test]
+fn test_a_unit_that_attacked_does_not_recover() {
+    let hp = hp_after_a_turn_begins(|engine, warrior| {
+        // A fight that a rule ends at once, with the warrior as it was
+        engine
+            .scripts
+            .lua
+            .load(
+                r#"register_hook("on_resolve_combat", function(ctx)
+                    ctx.attacker_hp, ctx.defender_hp, ctx.retreated = 1, 1, "attacker"
+                    return ctx
+                end, 200)"#,
+            )
+            .exec()
+            .unwrap();
+        spawn_warrior(engine, PlayerId(1), TARGET);
+        assert!(engine
+            .submit_command(PlayerId(0), attack_target(warrior))
+            .is_ok());
+    });
+    assert_eq!(hp, 1);
+}
+
+#[test]
+fn test_a_unit_recovers_no_more_than_it_can_have() {
+    let engine = open_field();
+    let warrior = spawn_warrior(&engine, PlayerId(0), ATTACKER_AT);
+    let begin_turn = format!(
+        "fire_hook('on_turn_start_unit', {{ unit_id = {}, player_id = 0 }})",
+        crate::scripting::api_unit::unit_id_to_lua(warrior)
+    );
+    engine.scripts.lua.load(begin_turn).exec().unwrap();
+    assert_eq!(hp_and_place(&engine, warrior).0, 3);
+}
