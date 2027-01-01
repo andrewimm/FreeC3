@@ -702,7 +702,10 @@ fn render_overworld(game: &mut GameState, rs: &mut RenderState) {
     };
     let mut right_box_bottom_lines = vec![
         format!("{} - {}", civ_name, government),
-        format!("{} Gold ({:+} per turn)", view.gold, view.gold_per_turn),
+        format!(
+            "{}   {} Gold ({:+} per turn)",
+            view.date, view.gold, view.gold_per_turn
+        ),
         research_line,
     ];
     let auto_play = game.auto_play;
@@ -895,12 +898,9 @@ fn render_overworld(game: &mut GameState, rs: &mut RenderState) {
         let w = winner.map(|p| p.0).unwrap_or(0);
         format!("GAME OVER — Player {} wins!", w)
     } else if auto_play {
-        format!(
-            "{} — Turn {} — Player {}",
-            view.date, turn, viewing_player.0
-        )
+        format!("Turn {} — Player {}", turn, viewing_player.0)
     } else {
-        format!("{} — Turn {}", view.date, turn)
+        format!("Turn {}", turn)
     };
 
     let mut labels = vec![Label::new(
