@@ -408,15 +408,16 @@ impl Engine {
 
                 // Attack targets: the adjacent tiles with enemy units, less those
                 // the rules will not have the unit attack, below
-                let has_enemy = |tile: &&TileCoord| has_enemy[world.tiles.idx(tile.x, tile.y)];
-                let targets: Vec<TileCoord> = neighbors.iter().filter(has_enemy).copied().collect();
+                let (targets, free): (Vec<TileCoord>, Vec<TileCoord>) = neighbors
+                    .iter()
+                    .partition(|tile| has_enemy[world.tiles.idx(tile.x, tile.y)]);
 
-                // Move destinations: the adjacent tiles, less those the movement
-                // rules rule out below
+                // Move destinations: the adjacent tiles that no enemy holds, less
+                // those the movement rules rule out below
                 move_candidates.push((commands.len(), world.units.unit_type[idx], pos));
                 commands.push(AvailableCommand::Move {
                     unit_id: uid,
-                    valid_destinations: neighbors,
+                    valid_destinations: free,
                 });
                 if !targets.is_empty() {
                     attack_candidates.push(commands.len());

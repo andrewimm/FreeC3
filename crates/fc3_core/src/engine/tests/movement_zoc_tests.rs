@@ -1119,3 +1119,94 @@ fn test_available_moves_are_the_tiles_the_movement_rules_allow() {
         assert!(!destinations.contains(&tile), "{blocked:?} is blocked");
     }
 }
+
+// ── Tiles that enemy units hold ─────────────────────────────────────────────────
+
+/// A game on open grassland with a warrior of the first player at (5, 5).
+fn warrior_on_open_ground() -> (Engine, GenId) {
+    let engine = Engine::new_game(&test_config()).unwrap();
+    let grassland = crate::tile::Terrain::Grassland;
+    engine.world.borrow_mut().tiles.terrain.fill(grassland);
+    let warrior = spawn_warrior(&engine, PlayerId(0), TileCoord { x: 5, y: 5 });
+    (engine, warrior)
+}
+
+fn place_of(engine: &Engine, unit: GenId) -> TileCoord {
+    let world = engine.world.borrow();
+    world.units.position[world.units.get(unit).unwrap()]
+}
+
+#[test]
+fn test_a_unit_does_not_walk_onto_a_tile_that_enemy_units_hold() {
+    let (mut engine, warrior) = warrior_on_open_ground();
+    let held = TileCoord { x: 6, y: 5 };
+    spawn_unit_by_name(&engine, "worker", PlayerId(1), held);
+    engine.update_visibility(PlayerId(0));
+
+    // It is not among the places to move to
+    let commands = engine.available_commands(PlayerId(0));
+    let destinations = commands.iter().find_map(|command| match command {
+        AvailableCommand::Move {
+            unit_id,
+            valid_destinations,
+        } if *unit_id == warrior => Some(valid_destinations.clone()),
+        _ => None,
+    });
+    let destinations = destinations.expect("the warrior can move");
+    assert_eq!(destinations.len(), 7);
+    assert!(!destinations.contains(&held));
+
+    // And an order to go there leaves the unit where it is
+    let order = Command::MoveUnit {
+        unit_id: warrior,
+        destination: held,
+    };
+    let result = engine.submit_command(PlayerId(0), order);
+    assert_eq!(place_of(&engine, warrior), TileCoord { x: 5, y: 5 });
+    let blocked = |event: &Event| matches!(event, Event::MoveBlocked { .. });
+    assert!(result.events.iter().any(blocked), "{:?}", result.events);
+    let world = engine.world.borrow();
+    assert_eq!(
+        world.units.destination[world.units.get(warrior).unwrap()],
+        None
+    );
+}
+
+#[test]
+fn test_the_way_to_a_destination_leads_around_enemy_units() {
+    let (mut engine, _) = warrior_on_open_ground();
+    let scout = spawn_unit_by_name(&engine, "scout", PlayerId(0), TileCoord { x: 5, y: 4 });
+    let held = TileCoord { x: 6, y: 4 };
+    spawn_unit_by_name(&engine, "worker", PlayerId(1), held);
+    engine.update_visibility(PlayerId(0));
+
+    let order = Command::MoveUnit {
+        unit_id: scout,
+        destination: TileCoord { x: 7, y: 4 },
+    };
+    let result = engine.submit_command(PlayerId(0), order);
+    assert!(result.is_ok(), "{:?}", result.errors);
+
+    assert_eq!(place_of(&engine, scout), TileCoord { x: 7, y: 4 });
+    let stepped_on = |event: &Event| matches!(event, Event::UnitMoved { to, .. } if *to == held);
+    assert!(!result.events.iter().any(stepped_on), "{:?}", result.events);
+}
+
+#[test]
+fn test_a_unit_stops_before_enemy_units_it_did_not_know_of() {
+    let (mut engine, warrior) = warrior_on_open_ground();
+    // Nobody has looked: the player has seen nothing of the map, and sends the
+    // unit to a tile it does not know to be held
+    let held = TileCoord { x: 6, y: 5 };
+    spawn_unit_by_name(&engine, "worker", PlayerId(1), held);
+
+    let order = Command::MoveUnit {
+        unit_id: warrior,
+        destination: held,
+    };
+    let result = engine.submit_command(PlayerId(0), order);
+
+    assert_eq!(place_of(&engine, warrior), TileCoord { x: 5, y: 5 });
+    let blocked = |event: &Event| matches!(event, Event::MoveBlocked { .. });
+    assert!(result.events.iter().any(blocked), "{:?}", result.events);
+}

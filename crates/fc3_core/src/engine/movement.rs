@@ -193,6 +193,17 @@ impl Engine {
                 return true;
             }
 
+            // A tile that enemy units hold is not walked onto: it is attacked
+            if self.holds_enemies(player, to) {
+                self.clear_destination(unit_id);
+                events.push(Event::DestinationCleared { unit_id });
+                events.push(Event::MoveBlocked {
+                    unit_id,
+                    reason: "enemy units hold the tile".to_string(),
+                });
+                return false;
+            }
+
             // A unit cannot move from one tile in an enemy ZoC to another: it is pinned
             if zoc.contains(from) && zoc.contains(to) {
                 {
@@ -307,6 +318,13 @@ impl Engine {
             }
         }
         false
+    }
+
+    /// Whether units of another player stand on a tile.
+    fn holds_enemies(&self, player: PlayerId, tile: TileCoord) -> bool {
+        let world = self.world.borrow();
+        let mut units = world.units.iter_alive();
+        units.any(|(_, idx)| world.units.owner[idx] != player && world.units.position[idx] == tile)
     }
 
     fn clear_destination(&self, unit_id: UnitId) {
@@ -462,8 +480,14 @@ impl Engine {
             {
                 let tiles = &self.world.borrow().tiles;
                 // Unseen tiles assume default movement cost (1 move = 3 thirds)
-                if tiles.get_visibility(player, edge_to.x, edge_to.y) == Visibility::Unseen {
+                let seen = tiles.get_visibility(player, edge_to.x, edge_to.y);
+                if seen == Visibility::Unseen {
                     return 3;
+                }
+                // No way leads over a tile that enemy units are seen to hold.
+                // Those the player cannot see stop the unit when it gets there.
+                if seen == Visibility::Visible && zoc.has_enemies[tiles.idx(edge_to.x, edge_to.y)] {
+                    return IMPASSABLE;
                 }
             }
 
