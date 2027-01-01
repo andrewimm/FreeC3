@@ -169,7 +169,7 @@ impl IcePart {
 /// transparent, so that the ice can lie over whatever terrain is really there. Ice is
 /// near white and the water a strong teal, so the red channel tells them apart.
 fn keep_ice_only(rgba: &mut [u8]) {
-    for pixel in rgba.chunks_exact_mut(4) {
+    for pixel in rgba.as_chunks_mut::<4>().0 {
         if pixel[0] < 128 {
             pixel[3] = 0;
         }
@@ -195,8 +195,8 @@ fn srgb_byte(linear: f32) -> u8 {
 /// paler. Everything else is transparent.
 fn territory_to_tint_mask(rgba: &mut [u8]) {
     let outline = srgb_byte(BORDER_OUTLINE_SHADE);
-    for pixel in rgba.chunks_exact_mut(4) {
-        let [r, g, b, a] = [pixel[0], pixel[1], pixel[2], pixel[3]];
+    for pixel in rgba.as_chunks_mut::<4>().0 {
+        let [r, g, b, a] = *pixel;
         let (shade, alpha) = if a == 0 || r < 200 {
             (0, 0)
         } else if b < 100 && g > 200 {
@@ -208,7 +208,7 @@ fn territory_to_tint_mask(rgba: &mut [u8]) {
         } else {
             (0, 0)
         };
-        pixel.copy_from_slice(&[shade, shade, shade, alpha]);
+        *pixel = [shade, shade, shade, alpha];
     }
 }
 
@@ -251,7 +251,7 @@ impl AtlasLayout {
     /// sheets of similar width.
     fn pack(sizes: &[(Sheet, u32, u32)], max_column_height: u32) -> Self {
         let mut order = sizes.to_vec();
-        order.sort_by(|a, b| b.1.cmp(&a.1));
+        order.sort_by_key(|&(_, width, _)| std::cmp::Reverse(width));
 
         let mut sheets = BTreeMap::new();
         let (mut column_x, mut column_width, mut y, mut height) = (0, 0, 0, 0);

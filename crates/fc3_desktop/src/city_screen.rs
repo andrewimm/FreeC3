@@ -1139,7 +1139,7 @@ mod tests {
 
     #[test]
     fn test_production_button_stands_where_its_sheet_says_and_names_what_is_made() {
-        let (sprites, texts) = drawn([1024.0, 768.0], &data());
+        let (sprites, _) = drawn([1024.0, 768.0], &data());
         let button = production_button(&sprites);
         assert_eq!(button.rect, [905.0, 516.0, 115.0, 95.0]);
         assert_eq!(button.source, [0.0, 0.0, 115.0, 95.0]);

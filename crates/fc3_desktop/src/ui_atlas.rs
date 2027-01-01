@@ -86,11 +86,9 @@ impl UIAtlas {
             );
             return None;
         }
-        for (pixel, alpha) in color
-            .data
-            .chunks_exact_mut(4)
-            .zip(alpha.data.chunks_exact(4))
-        {
+        let (pixels, _) = color.data.as_chunks_mut::<4>();
+        let (alphas, _) = alpha.data.as_chunks::<4>();
+        for (pixel, alpha) in pixels.iter_mut().zip(alphas) {
             pixel[3] = alpha[0];
         }
         let (width, height) = (color.width as u32, color.height as u32);
@@ -127,7 +125,8 @@ impl UIAtlas {
             return None;
         }
         let width = color.width as usize;
-        let mask: Vec<u8> = alpha.data.chunks_exact(4).map(|pixel| pixel[0]).collect();
+        let (alphas, _) = alpha.data.as_chunks::<4>();
+        let mask: Vec<u8> = alphas.iter().map(|pixel| pixel[0]).collect();
         apply_band_alpha(&mut color.data, width, &mask, pitch, bands);
         let (width, height) = (color.width as u32, color.height as u32);
         log::info!(
@@ -182,7 +181,7 @@ fn apply_band_alpha(pixels: &mut [u8], width: usize, mask: &[u8], pitch: usize, 
             .chunks_exact(width)
             .nth(row_in_band)
             .filter(|_| band < bands);
-        for (column, pixel) in pixels.chunks_exact_mut(4).enumerate() {
+        for (column, pixel) in pixels.as_chunks_mut::<4>().0.iter_mut().enumerate() {
             pixel[3] = covered.map_or(0, |mask| mask[column]);
         }
     }

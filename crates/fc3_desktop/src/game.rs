@@ -457,8 +457,8 @@ impl GameState {
             let screen = CityScreen::new([w, h]);
             (
                 screen.close_button(),
-                Some(screen.map_layout(city, &self.camera))
-                    .filter(|_| city_screen::contains(screen.map_rect(), [sx, sy])),
+                city_screen::contains(screen.map_rect(), [sx, sy])
+                    .then(|| screen.map_layout(city, &self.camera)),
                 screen.production_button(),
             )
         } else {
@@ -468,7 +468,7 @@ impl GameState {
             let producing_y = half_h + 20.0 + 6.0 * line_height;
             (
                 [w - 50.0, 0.0, 50.0, 30.0],
-                Some(CityMapLayout::top_half(city, [w, h], &self.camera)).filter(|_| sy < half_h),
+                (sy < half_h).then(|| CityMapLayout::top_half(city, [w, h], &self.camera)),
                 [30.0, producing_y, 370.0, line_height],
             )
         };

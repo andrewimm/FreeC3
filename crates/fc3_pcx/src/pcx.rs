@@ -95,7 +95,8 @@ pub fn read_pcx_with_transparency(
     // Resolve each palette index to its RGBA value once
     let palette_offset = palette_offset(data)?;
     let mut colors = [[0u8; 4]; 256];
-    for (index, rgb) in data[palette_offset..].chunks_exact(3).enumerate() {
+    let (palette, _) = data[palette_offset..].as_chunks::<3>();
+    for (index, rgb) in palette.iter().enumerate() {
         if !is_transparent(index as u8) {
             colors[index] = [rgb[0], rgb[1], rgb[2], 255];
         }
@@ -129,9 +130,9 @@ fn palette_offset(data: &[u8]) -> Result<usize, PcxError> {
 pub fn read_pcx_palette(data: &[u8]) -> Result<PcxPalette, PcxError> {
     PcxHeader::from_bytes(data)?;
     let mut palette = [[0u8; 3]; 256];
-    let colors = data[palette_offset(data)?..].chunks_exact(3);
+    let (colors, _) = data[palette_offset(data)?..].as_chunks::<3>();
     for (entry, rgb) in palette.iter_mut().zip(colors) {
-        entry.copy_from_slice(rgb);
+        *entry = *rgb;
     }
     Ok(palette)
 }
@@ -167,9 +168,8 @@ fn decode_pcx_data(
             // Only write pixels within image width; the rest is line padding
             let visible = run_length.min(image.width.saturating_sub(line_index));
             let end = output_index + usize::from(visible) * 4;
-            for pixel in image.data[output_index..end].chunks_exact_mut(4) {
-                pixel.copy_from_slice(&colors[usize::from(value)]);
-            }
+            let (pixels, _) = image.data[output_index..end].as_chunks_mut::<4>();
+            pixels.fill(colors[usize::from(value)]);
             output_index = end;
             line_index += run_length;
         }

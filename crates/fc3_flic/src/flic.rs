@@ -339,7 +339,7 @@ fn decode_delta_flc(body: &mut Reader, width: usize, picture: &mut [u8]) -> Resu
             if count < 0 {
                 // a single word, repeated
                 let word = body.take(2)?;
-                for pair in pixels.chunks_exact_mut(2) {
+                for pair in pixels.as_chunks_mut::<2>().0 {
                     pair.copy_from_slice(word);
                 }
             } else {
@@ -434,8 +434,9 @@ fn team_colors(palette: &Palette) -> Palette {
 
 /// Convert an indexed frame to RGBA.
 fn write_rgba(indexed: &[u8], colors: &Palette, rgba: &mut [u8]) {
-    for (pixel, &index) in rgba.chunks_exact_mut(4).zip(indexed) {
-        pixel.copy_from_slice(&colors[usize::from(index)]);
+    let (pixels, _) = rgba.as_chunks_mut::<4>();
+    for (pixel, &index) in pixels.iter_mut().zip(indexed) {
+        *pixel = colors[usize::from(index)];
     }
 }
 

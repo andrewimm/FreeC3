@@ -80,10 +80,10 @@ impl ReticleFrames {
 /// Make light of the painted pixels of RGBA frames: each becomes white, as solid as
 /// it was bright. Haze is that already, and shadow and the clear background stay.
 fn paint_as_light(rgba: &mut [u8]) {
-    for pixel in rgba.chunks_exact_mut(4) {
+    for pixel in rgba.as_chunks_mut::<4>().0 {
         if pixel[3] == u8::MAX {
             let brightness = pixel[0].max(pixel[1]).max(pixel[2]);
-            pixel.copy_from_slice(&[u8::MAX, u8::MAX, u8::MAX, brightness]);
+            *pixel = [u8::MAX, u8::MAX, u8::MAX, brightness];
         }
     }
 }
