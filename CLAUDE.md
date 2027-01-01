@@ -57,6 +57,12 @@ A unit type's `class` says where it lives: "land", "sea" or "air". Whether a uni
 
 A tile that enemy units hold is never walked onto with a move. The way onto it is to attack it.
 
+## Movement
+
+What a step costs, the rules say in `on_calculate_movement_cost` (`mods/base/movement.lua`), in thirds of a movement point: the land a unit enters costs the points of its terrain or of what grows on it, whichever is more (`TERRAIN_MOVEMENT`, `VEGETATION_MOVEMENT`; a mountain three), and no land unit is kept off a mountain but one with the trait "wheeled", which needs a road there. A unit with any movement left makes its next step whatever it costs, and has none left after a step it could not pay for.
+
+A road is of use only along it: the step costs a third of a point when both of its ends have a road, and a city's tile counts as one. So the cost of a step depends on where it starts, and the engine caches costs by unit type, destination and the direction of the step (`MovementCostCache`); the cache is emptied when a turn begins and when the rules change a tile or found a city.
+
 ## Experience
 
 A unit is at one of the levels that `mods/base/experience.lua` defines with `Experience.define`, from the lowest to the highest: conscript, regular, veteran, elite. Its hit points are those of its level plus the `hp_bonus` of its type. The engine keeps the level and the hit points it allows; everything else a level does, the rules read from its definition, as they do `retreat_chance` and `promotion_odds`.

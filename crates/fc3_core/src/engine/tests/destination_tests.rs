@@ -403,7 +403,7 @@ fn test_no_path_clears_destination() {
     let mut engine = Engine::new_game(&test_config()).unwrap();
     let uid = spawn_warrior(&engine, PlayerId(0), TileCoord { x: 5, y: 5 });
 
-    // Surround the unit with mountains (impassable)
+    // Surround the unit with ice (impassable)
     {
         let mut world = engine.world.borrow_mut();
         for (dx, dy) in &[
@@ -417,7 +417,7 @@ fn test_no_path_clears_destination() {
             (6, 6),
         ] {
             let idx = world.tiles.idx(*dx, *dy);
-            world.tiles.terrain[idx] = crate::tile::Terrain::Mountain;
+            world.tiles.terrain[idx] = crate::tile::Terrain::Ice;
         }
     }
 

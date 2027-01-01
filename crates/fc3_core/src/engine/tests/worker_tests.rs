@@ -543,6 +543,9 @@ fn test_road_is_cheaper_to_enter_from_the_moment_it_is_built() {
         world.units.unit_type[world.units.get(warrior).unwrap()]
     };
     let cost = |engine: &Engine| engine.tile_cost(warrior, warrior_type, from, to);
+    // A road is of use from a tile that has one, as the warrior's does
+    run_lua(&engine, "Tile.set(1, 1, 'road_level', 1)");
+    engine.settle_changes();
     assert_eq!(cost(&engine), 3);
 
     run_lua(&engine, "Tile.set(2, 1, 'road_level', 1)");

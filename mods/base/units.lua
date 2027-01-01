@@ -47,7 +47,6 @@ UnitType.define({
     movement = 2,
     cost = 10,
     class = "land",
-    traits = {"ignore_terrain_cost"},
     art_ini = "Art/Units/Scout/Scout.INI",
 })
 

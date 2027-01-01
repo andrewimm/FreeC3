@@ -38,6 +38,16 @@ fn wrapped_delta(from: TileCoord, to: TileCoord, tiles: &TileStore) -> (i32, i32
     (dx, dy)
 }
 
+/// The direction of the step from a tile to one beside it, around the map's edges
+/// where it wraps. None for two tiles that are not neighbors.
+fn step_direction(from: TileCoord, to: TileCoord, tiles: &TileStore) -> Option<Direction> {
+    let (dx, dy) = wrapped_delta(from, to, tiles);
+    if dx.abs().max(dy.abs()) != 1 {
+        return None;
+    }
+    Direction::from_delta(dx, dy)
+}
+
 /// The zones of control that enemy units exert against one moving unit, as they
 /// are while one order is carried out. The rules decide which units exert one and whether the moving unit is subject to
 /// them. They are asked only when a tile beside enemy units comes up, and once
@@ -343,13 +353,14 @@ impl Engine {
         from: TileCoord,
         to: TileCoord,
     ) -> i32 {
-        let (terrain, vegetation, road_level, class) = {
+        let (terrain, vegetation, road_level, from_road_level, class) = {
             let world = self.world.borrow();
             let tile_idx = world.tiles.idx(to.x, to.y);
             (
                 world.tiles.terrain[tile_idx],
                 world.tiles.vegetation[tile_idx],
                 world.tiles.road_level[tile_idx],
+                world.tiles.road_level[world.tiles.idx(from.x, from.y)],
                 world
                     .unit_types
                     .get(unit_type_id)
@@ -371,6 +382,8 @@ impl Engine {
             ctx.set("terrain", terrain_to_str(terrain))?;
             ctx.set("vegetation", vegetation_to_str(vegetation))?;
             ctx.set("road_level", road_level)?;
+            // The road the unit is on before the step
+            ctx.set("from_road_level", from_road_level)?;
             ctx.set("unit_class", class)?;
             ctx.set("cost", default_cost)?;
             ctx.set("blocked", false)?;
@@ -389,8 +402,9 @@ impl Engine {
         }
     }
 
-    /// Returns the movement cost for a unit type entering a tile, from the cache
-    /// or the Lua hook. Returns IMPASSABLE for blocked tiles.
+    /// Returns the movement cost for a unit type of the step from a tile to one
+    /// beside it, from the cache or the Lua hook. Returns IMPASSABLE for blocked
+    /// tiles.
     pub(super) fn tile_cost(
         &self,
         unit_id: UnitId,
@@ -398,19 +412,24 @@ impl Engine {
         from: TileCoord,
         to: TileCoord,
     ) -> i32 {
-        let (tile_idx, unsettled) = {
+        let (tile_idx, direction, unsettled) = {
             let world = self.world.borrow();
-            (world.tiles.idx(to.x, to.y), !world.changed_tiles.is_empty())
+            (
+                world.tiles.idx(to.x, to.y),
+                step_direction(from, to, &world.tiles),
+                !world.changed_tiles.is_empty(),
+            )
         };
         // A tile that the rules changed a moment ago may be the one asked about, and
-        // the cache does not know of the change before it is settled
-        if unsettled {
+        // the cache does not know of the change before it is settled. Nor does it
+        // hold anything but steps
+        let Some(direction) = direction.filter(|_| !unsettled) else {
             return self.calculate_tile_cost(unit_id, unit_type_id, from, to);
-        }
+        };
         // The cache stays borrowed during the hook, which is safe: Lua cannot reach it
         self.movement_cache
             .borrow_mut()
-            .get_or_compute(unit_type_id, tile_idx, || {
+            .get_or_compute(unit_type_id, tile_idx, direction, || {
                 self.calculate_tile_cost(unit_id, unit_type_id, from, to)
             })
     }
@@ -433,7 +452,9 @@ impl Engine {
             if world.changed_tiles.is_empty() {
                 let cache = self.movement_cache.borrow();
                 for (cost, to) in cached.iter_mut().zip(tiles.iter()) {
-                    *cost = cache.cached(unit_type_id, world.tiles.idx(to.x, to.y));
+                    *cost = step_direction(from, *to, &world.tiles).and_then(|direction| {
+                        cache.cached(unit_type_id, world.tiles.idx(to.x, to.y), direction)
+                    });
                 }
             }
         }

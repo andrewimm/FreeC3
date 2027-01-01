@@ -2,14 +2,13 @@
 //
 // ## Design Decision: Movement Cost Cache Key Granularity
 //
-// The `MovementCostCache` is keyed by unit type and destination tile,
-// NOT by `(UnitId, from, to)`.
+// The `MovementCostCache` is keyed by unit type and by step: the destination
+// tile and the direction it is entered in, NOT by `(UnitId, from, to)`.
 //
-// Rationale: In Civ3, the movement cost to enter a tile depends on the tile's
-// terrain and the unit's type (land/sea/air), not on which specific tile you're
-// coming from. The exception is river crossings (which cost extra when crossing
-// a river edge). For river support, the cache key may later need to include the
-// edge direction, but for now terrain-only is correct.
+// Rationale: what a step costs depends on the type of the unit and on both of
+// its ends. A road is only of use to a unit that is on one already, and what
+// lies between two tiles (a river) may count too. The direction names the tile
+// the step starts on, so a rule may read anything about either end.
 //
 // If a mod needs per-unit costs (e.g., a unit with a special ability that halves
 // forest cost), it should use traits checked at pathfinding time, not per-unit
@@ -25,18 +24,27 @@
 use std::cmp::Ordering;
 use std::collections::{BinaryHeap, HashMap};
 
-use crate::types::{TileCoord, UnitTypeId};
+use crate::types::{Direction, TileCoord, UnitTypeId};
 
 /// Sentinel value for impassable tiles. The Lua hook uses -1 to signal
 /// impassable; we convert to this constant at the boundary.
 pub const IMPASSABLE: i32 = i32::MAX;
 
-/// Caches movement costs by unit type and destination tile, which is all that the
-/// cost of a step may depend on. Avoids redundant Lua hook calls during pathfinding.
+/// Caches movement costs by unit type and by step, which is all that the cost of
+/// a step may depend on: the tile it ends on and the direction it is made in.
+/// Avoids redundant Lua hook calls during pathfinding.
 #[derive(Default)]
 pub struct MovementCostCache {
-    /// By unit type, then by tile index; `UNKNOWN` where no cost was asked for yet
+    /// By unit type, then by step; `UNKNOWN` where no cost was asked for yet
     costs: Vec<Vec<i32>>,
+}
+
+/// The directions a tile can be entered in
+const DIRECTIONS: usize = 8;
+
+/// Where the cache keeps the cost of entering a tile in a direction.
+fn step_slot(tile_idx: usize, direction: Direction) -> usize {
+    tile_idx * DIRECTIONS + direction as usize
 }
 
 /// Marks a tile whose cost is not cached. No cost function returns it.
@@ -54,32 +62,42 @@ impl MovementCostCache {
         }
     }
 
-    /// The cost of entering the tile with index `tile_idx`, if the cache holds it.
-    pub fn cached(&self, unit_type: UnitTypeId, tile_idx: usize) -> Option<i32> {
-        let cost = *self.costs.get(unit_type.0 as usize)?.get(tile_idx)?;
+    /// The cost of entering the tile with index `tile_idx` in `direction`, if the
+    /// cache holds it.
+    pub fn cached(
+        &self,
+        unit_type: UnitTypeId,
+        tile_idx: usize,
+        direction: Direction,
+    ) -> Option<i32> {
+        let slot = step_slot(tile_idx, direction);
+        let cost = *self.costs.get(unit_type.0 as usize)?.get(slot)?;
         (cost != UNKNOWN).then_some(cost)
     }
 
-    /// Returns the cached cost of entering the tile with index `tile_idx`, or
-    /// computes it with `compute`, caches the result, and returns it.
+    /// Returns the cached cost of entering the tile with index `tile_idx` in
+    /// `direction`, or computes it with `compute`, caches the result, and returns
+    /// it.
     pub fn get_or_compute(
         &mut self,
         unit_type: UnitTypeId,
         tile_idx: usize,
+        direction: Direction,
         compute: impl FnOnce() -> i32,
     ) -> i32 {
         let type_idx = unit_type.0 as usize;
         if self.costs.len() <= type_idx {
             self.costs.resize_with(type_idx + 1, Vec::new);
         }
+        let slot = step_slot(tile_idx, direction);
         let costs = &mut self.costs[type_idx];
-        if costs.len() <= tile_idx {
-            costs.resize(tile_idx + 1, UNKNOWN);
+        if costs.len() <= slot {
+            costs.resize(slot + 1, UNKNOWN);
         }
-        if costs[tile_idx] == UNKNOWN {
-            costs[tile_idx] = compute();
+        if costs[slot] == UNKNOWN {
+            costs[slot] = compute();
         }
-        costs[tile_idx]
+        costs[slot]
     }
 }
 
@@ -271,7 +289,7 @@ mod tests {
     fn test_cache_first_lookup_calls_compute() {
         let mut cache = MovementCostCache::new();
         let mut called = false;
-        let cost = cache.get_or_compute(UnitTypeId(0), 11, || {
+        let cost = cache.get_or_compute(UnitTypeId(0), 11, Direction::N, || {
             called = true;
             3
         });
@@ -286,12 +304,12 @@ mod tests {
         let ut = UnitTypeId(0);
 
         let mut call_count = 0;
-        cache.get_or_compute(ut, tile, || {
+        cache.get_or_compute(ut, tile, Direction::N, || {
             call_count += 1;
             5
         });
         // Second call should NOT invoke compute_fn
-        let cost = cache.get_or_compute(ut, tile, || {
+        let cost = cache.get_or_compute(ut, tile, Direction::N, || {
             call_count += 1;
             99
         });
@@ -305,11 +323,11 @@ mod tests {
         let tile = 0;
         let ut = UnitTypeId(0);
 
-        cache.get_or_compute(ut, tile, || 3);
+        cache.get_or_compute(ut, tile, Direction::N, || 3);
         cache.invalidate();
 
         let mut called_after = false;
-        let cost = cache.get_or_compute(ut, tile, || {
+        let cost = cache.get_or_compute(ut, tile, Direction::N, || {
             called_after = true;
             7
         });
@@ -322,11 +340,25 @@ mod tests {
         let mut cache = MovementCostCache::new();
         let tile = 11;
 
-        let cost_a = cache.get_or_compute(UnitTypeId(0), tile, || 3);
-        let cost_b = cache.get_or_compute(UnitTypeId(1), tile, || 6);
+        let cost_a = cache.get_or_compute(UnitTypeId(0), tile, Direction::N, || 3);
+        let cost_b = cache.get_or_compute(UnitTypeId(1), tile, Direction::N, || 6);
 
         assert_eq!(cost_a, 3);
         assert_eq!(cost_b, 6);
+    }
+
+    #[test]
+    fn test_cache_keeps_a_cost_for_each_direction_a_tile_is_entered_in() {
+        let mut cache = MovementCostCache::new();
+        let (ut, tile) = (UnitTypeId(0), 11);
+
+        assert_eq!(cache.get_or_compute(ut, tile, Direction::N, || 1), 1);
+        assert_eq!(cache.cached(ut, tile, Direction::S), None);
+        assert_eq!(cache.get_or_compute(ut, tile, Direction::S, || 9), 9);
+        assert_eq!(cache.cached(ut, tile, Direction::N), Some(1));
+        // And the tile after it is not touched by the last direction of this one
+        assert_eq!(cache.get_or_compute(ut, tile, Direction::NW, || 4), 4);
+        assert_eq!(cache.cached(ut, tile + 1, Direction::N), None);
     }
 
     // ── Test helper: map_from_ascii ────────────────────────────────

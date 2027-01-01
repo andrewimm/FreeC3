@@ -102,7 +102,7 @@ impl SimpleAgent {
     fn is_passable_land(terrain: Terrain) -> bool {
         !matches!(
             terrain,
-            Terrain::Ocean | Terrain::Sea | Terrain::Coast | Terrain::Mountain | Terrain::Ice
+            Terrain::Ocean | Terrain::Sea | Terrain::Coast | Terrain::Ice
         )
     }
 

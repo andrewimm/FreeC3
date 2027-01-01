@@ -1,15 +1,16 @@
 use super::*;
+use crate::pathfinding::IMPASSABLE;
 
 #[test]
 fn test_multitile_two_grassland_stops_after_movement_exhausted() {
     // Unit with 2 movement (6 internal) on grassland (cost 3 each).
     // Move 4 tiles away. Should move 2 tiles then stop.
     let mut engine = Engine::new_game(&test_config()).unwrap();
-    // Create a corridor: grassland at x=5, mountains on either side
+    // Create a corridor: grassland at x=5, ice on either side
     {
         let mut world = engine.world.borrow_mut();
         for i in 0..world.tiles.terrain.len() {
-            world.tiles.terrain[i] = crate::tile::Terrain::Mountain;
+            world.tiles.terrain[i] = crate::tile::Terrain::Ice;
         }
         // Grassland corridor at x=5
         for y in 0..10 {
@@ -55,10 +56,10 @@ fn test_multitile_road_chain_three_roads_for_one_movement() {
     // Road cost = 1 internal unit. A warrior with 3 movement (1 game point = 3 internal)
     // should traverse 3 road tiles.
     let mut engine = Engine::new_game(&test_config()).unwrap();
-    // Set road tiles at (4,3), (5,3), (6,3)
+    // Set road tiles at (4,3), (5,3), (6,3), and under the warrior
     {
         let mut world = engine.world.borrow_mut();
-        for x in 4..=6 {
+        for x in 3..=6 {
             let idx = world.tiles.idx(x, 3);
             world.tiles.road_level[idx] = 1;
         }
@@ -97,7 +98,7 @@ fn test_multitile_events_per_step_with_correct_movement_left() {
     {
         let mut world = engine.world.borrow_mut();
         for i in 0..world.tiles.terrain.len() {
-            world.tiles.terrain[i] = crate::tile::Terrain::Mountain;
+            world.tiles.terrain[i] = crate::tile::Terrain::Ice;
         }
         for y in 0..10 {
             let idx = world.tiles.idx(5, y);
@@ -279,7 +280,7 @@ fn test_multitile_fog_reveals_during_movement() {
 
 #[test]
 fn test_enemy_spotted_interrupt_stops_movement() {
-    // Corridor: grassland at y=5, mountains everywhere else. No wrapping.
+    // Corridor: grassland at y=5, ice everywhere else. No wrapping.
     // P0 unit at (0,5) with lots of movement.
     // P1 unit at (7,5), not visible to P0 (sight range 1).
     // P0 moves to (9,5). Should stop when enemy comes into sight range.
@@ -287,7 +288,7 @@ fn test_enemy_spotted_interrupt_stops_movement() {
     {
         let mut world = engine.world.borrow_mut();
         for i in 0..world.tiles.terrain.len() {
-            world.tiles.terrain[i] = crate::tile::Terrain::Mountain;
+            world.tiles.terrain[i] = crate::tile::Terrain::Ice;
         }
         for x in 0..10 {
             let idx = world.tiles.idx(x, 5);
@@ -298,13 +299,13 @@ fn test_enemy_spotted_interrupt_stops_movement() {
     let p0_unit = spawn_warrior(&engine, PlayerId(0), TileCoord { x: 0, y: 5 });
     let _p1_unit = spawn_warrior(&engine, PlayerId(1), TileCoord { x: 7, y: 5 });
 
-    // Reveal the mountain rows adjacent to the corridor (y=4, y=6) for
+    // Reveal the rows of ice adjacent to the corridor (y=4, y=6) for
     // all x values so the pathfinder knows only the corridor at y=5 is
     // passable. Reveal corridor tiles only up to x=4 so the enemy at
     // (7,5) remains undiscovered and can trigger an enemy-spotted interrupt.
     {
         let mut world = engine.world.borrow_mut();
-        // Reveal mountain rows y=4 and y=6 across full width
+        // Reveal the rows of ice y=4 and y=6 across full width
         for x in 0..10u32 {
             world
                 .tiles
@@ -378,7 +379,7 @@ fn test_enemy_spotted_interrupt_stops_movement() {
 
 #[test]
 fn test_zoc_stops_unit_moving_through_enemy_zone() {
-    // 1-row corridor at y=3, mountains everywhere else.
+    // 1-row corridor at y=3, ice everywhere else.
     // Enemy at (4,2) — NOT on the corridor, but adjacent to it.
     // ZoC of enemy at (4,2) covers: (3,1),(4,1),(5,1),(3,2),(5,2),(3,3),(4,3),(5,3)
     // So corridor tiles (3,3),(4,3),(5,3) are all in enemy ZoC.
@@ -387,9 +388,9 @@ fn test_zoc_stops_unit_moving_through_enemy_zone() {
     {
         let mut world = engine.world.borrow_mut();
         for i in 0..world.tiles.terrain.len() {
-            world.tiles.terrain[i] = crate::tile::Terrain::Mountain;
+            world.tiles.terrain[i] = crate::tile::Terrain::Ice;
         }
-        // 1-row corridor at y=3; enemy on mountain at (4,2) — impassable,
+        // 1-row corridor at y=3; enemy on ice at (4,2) — impassable,
         // so the pathfinder can't route through it to escape ZoC.
         for x in 0..10 {
             let idx = world.tiles.idx(x, 3);
@@ -398,7 +399,7 @@ fn test_zoc_stops_unit_moving_through_enemy_zone() {
     }
 
     let p0_unit = spawn_warrior(&engine, PlayerId(0), TileCoord { x: 0, y: 3 });
-    // Enemy on mountain tile — units can exist on any terrain
+    // Enemy on a tile of ice — units can exist on any terrain
     let _enemy = spawn_warrior(&engine, PlayerId(1), TileCoord { x: 4, y: 2 });
 
     // Reveal all tiles so pathfinder sees real terrain costs
@@ -455,7 +456,7 @@ fn test_zoc_allows_entering_zoc_from_non_zoc() {
     {
         let mut world = engine.world.borrow_mut();
         for i in 0..world.tiles.terrain.len() {
-            world.tiles.terrain[i] = crate::tile::Terrain::Mountain;
+            world.tiles.terrain[i] = crate::tile::Terrain::Ice;
         }
         for x in 0..10 {
             let idx = world.tiles.idx(x, 3);
@@ -510,7 +511,7 @@ fn test_zoc_allows_leaving_zoc_to_non_zoc() {
     {
         let mut world = engine.world.borrow_mut();
         for i in 0..world.tiles.terrain.len() {
-            world.tiles.terrain[i] = crate::tile::Terrain::Mountain;
+            world.tiles.terrain[i] = crate::tile::Terrain::Ice;
         }
         for x in 0..10 {
             let idx = world.tiles.idx(x, 3);
@@ -564,7 +565,7 @@ fn test_zoc_civilians_dont_project() {
     {
         let mut world = engine.world.borrow_mut();
         for i in 0..world.tiles.terrain.len() {
-            world.tiles.terrain[i] = crate::tile::Terrain::Mountain;
+            world.tiles.terrain[i] = crate::tile::Terrain::Ice;
         }
         for x in 0..10 {
             let idx = world.tiles.idx(x, 3);
@@ -625,7 +626,7 @@ fn test_zoc_multiple_enemies_overlapping() {
     {
         let mut world = engine.world.borrow_mut();
         for i in 0..world.tiles.terrain.len() {
-            world.tiles.terrain[i] = crate::tile::Terrain::Mountain;
+            world.tiles.terrain[i] = crate::tile::Terrain::Ice;
         }
         for y in 2..=4 {
             for x in 0..10 {
@@ -673,7 +674,7 @@ fn test_zoc_multiple_enemies_overlapping() {
 
 #[test]
 fn test_pathfinder_avoids_zoc_when_alternate_route_exists() {
-    // 5-row corridor (y=1..=5), enemy at (5,2) on mountain (off-corridor at y=0 row).
+    // 5-row corridor (y=1..=5), enemy at (5,2) on ice (off-corridor at y=0 row).
     // ZoC tiles on corridor: (4,1),(5,1),(6,1),(4,2),(6,2),(4,3),(5,3),(6,3)
     // With no ZoC awareness, shortest path (0,3)→(9,3) goes straight through ZoC.
     // With ZoC-aware pathfinder, it should route around via y=4 or y=5.
@@ -681,7 +682,7 @@ fn test_pathfinder_avoids_zoc_when_alternate_route_exists() {
     {
         let mut world = engine.world.borrow_mut();
         for i in 0..world.tiles.terrain.len() {
-            world.tiles.terrain[i] = crate::tile::Terrain::Mountain;
+            world.tiles.terrain[i] = crate::tile::Terrain::Ice;
         }
         // Wide corridor: y=1 to y=5
         for y in 1..=5 {
@@ -693,7 +694,7 @@ fn test_pathfinder_avoids_zoc_when_alternate_route_exists() {
     }
 
     let p0_unit = spawn_warrior(&engine, PlayerId(0), TileCoord { x: 0, y: 3 });
-    // Enemy warrior on mountain at (5,0) — adjacent to corridor tile (5,1)
+    // Enemy warrior on ice at (5,0) — adjacent to corridor tile (5,1)
     // ZoC: (4,0),(6,0),(4,1),(5,1),(6,1) — only row y=1 on corridor is affected
     let _enemy = spawn_warrior(&engine, PlayerId(1), TileCoord { x: 5, y: 0 });
 
@@ -978,65 +979,293 @@ fn test_naval_unit_moves_on_coast() {
     );
 }
 
-// ── Task 7.10: ignore_terrain_cost trait tests ──────────────────
+// ── What the land costs to cross ────────────────────────────────
 
-#[test]
-fn test_scout_ignore_terrain_cost_forest() {
-    // Scout with ignore_terrain_cost treats forest as cost 3 (1 movement point)
-    // instead of the normal 6 (2 movement points).
-    // 1-row corridor (mountains elsewhere) forces path through forests.
-    let mut engine = Engine::new_game(&test_config_no_wrap()).unwrap();
+/// What the step from (5, 5) to (6, 5) costs a unit of the named type, on open
+/// grassland that `prepare` has changed.
+fn step_cost(unit_type: &str, prepare: impl FnOnce(&mut crate::world::World)) -> i32 {
+    let engine = Engine::new_game(&test_config()).unwrap();
+    let (from, to) = (TileCoord { x: 5, y: 5 }, TileCoord { x: 6, y: 5 });
     {
         let mut world = engine.world.borrow_mut();
-        for i in 0..world.tiles.terrain.len() {
-            world.tiles.terrain[i] = crate::tile::Terrain::Mountain;
-        }
-        for x in 0..10 {
-            let idx = world.tiles.idx(x, 3);
-            world.tiles.terrain[idx] = crate::tile::Terrain::Grassland;
-            world.tiles.vegetation[idx] = crate::tile::Vegetation::Forest;
-        }
-        // Start tile is grassland (no vegetation) so we can spawn
-        let idx = world.tiles.idx(0, 3);
-        world.tiles.terrain[idx] = crate::tile::Terrain::Grassland;
-        world.tiles.vegetation[idx] = crate::tile::Vegetation::None;
+        world.tiles.terrain.fill(crate::tile::Terrain::Grassland);
+        world.tiles.vegetation.fill(crate::tile::Vegetation::None);
+        prepare(&mut world);
     }
+    let unit = spawn_unit_by_name(&engine, unit_type, PlayerId(0), from);
+    let unit_type = {
+        let world = engine.world.borrow();
+        world.units.unit_type[world.units.get(unit).unwrap()]
+    };
+    engine.tile_cost(unit, unit_type, from, to)
+}
 
-    let scout = spawn_unit_by_name(&engine, "scout", PlayerId(0), TileCoord { x: 0, y: 3 });
-    reveal_all(&engine, PlayerId(0));
-
-    // Scout has movement=2, so after ×3 scale = 6 internal movement points.
-    // With ignore_terrain_cost, forests cost 3 each (not 6).
-    // Path: (0,3)→(1,3)→(2,3) costs 3+3=6, movement exhausted at (2,3).
-    let result = engine.submit_command(
-        PlayerId(0),
-        Command::MoveUnit {
-            unit_id: scout,
-            destination: TileCoord { x: 5, y: 3 },
-        },
-    );
-    assert!(result.is_ok());
-
-    let world = engine.world.borrow();
-    let idx = world.units.get(scout).unwrap();
-    let pos = world.units.position[idx];
-    // Scout moved 2 tiles through forest at cost 3 each = 6 total movement used.
-    assert_eq!(
-        pos,
-        TileCoord { x: 2, y: 3 },
-        "scout should move 2 tiles through forest (ignore_terrain_cost: 3 each)"
-    );
+/// The place in the map of the tile that `step_cost` has its unit enter, and of
+/// the one it leaves.
+fn step_ends(world: &crate::world::World) -> (usize, usize) {
+    (world.tiles.idx(6, 5), world.tiles.idx(5, 5))
 }
 
 #[test]
-fn test_warrior_slowed_by_forest_compared_to_scout() {
-    // Warrior (no trait) treats forest as cost 6.
-    // 1-row corridor of forest, mountains elsewhere.
+fn test_land_costs_a_unit_the_movement_points_of_its_terrain() {
+    use crate::tile::{Terrain, Vegetation};
+
+    // In thirds of a movement point
+    for (terrain, vegetation, cost) in [
+        (Terrain::Grassland, Vegetation::None, 3),
+        (Terrain::Hill, Vegetation::None, 6),
+        (Terrain::Mountain, Vegetation::None, 9),
+        (Terrain::Grassland, Vegetation::Forest, 6),
+        (Terrain::Grassland, Vegetation::Jungle, 9),
+        // Of the terrain and what grows on it, the slower counts
+        (Terrain::Hill, Vegetation::Forest, 6),
+        (Terrain::Hill, Vegetation::Jungle, 9),
+        (Terrain::Ice, Vegetation::None, IMPASSABLE),
+        (Terrain::Coast, Vegetation::None, IMPASSABLE),
+    ] {
+        let asked = step_cost("warrior", |world| {
+            let (to, _) = step_ends(world);
+            world.tiles.terrain[to] = terrain;
+            world.tiles.vegetation[to] = vegetation;
+        });
+        assert_eq!(asked, cost, "{terrain:?} with {vegetation:?}");
+    }
+}
+
+#[test]
+fn test_scout_pays_for_the_land_as_any_unit_does() {
+    let mountain = step_cost("scout", |world| {
+        let (to, _) = step_ends(world);
+        world.tiles.terrain[to] = crate::tile::Terrain::Mountain;
+    });
+    assert_eq!(mountain, 9);
+}
+
+#[test]
+fn test_warrior_climbs_a_mountain_and_ends_its_turn_there() {
+    let mut engine = Engine::new_game(&test_config()).unwrap();
+    {
+        let mut world = engine.world.borrow_mut();
+        let idx = world.tiles.idx(5, 6);
+        world.tiles.terrain[idx] = crate::tile::Terrain::Mountain;
+    }
+    let uid = spawn_warrior(&engine, PlayerId(0), TileCoord { x: 5, y: 5 });
+
+    let climb = Command::MoveUnit {
+        unit_id: uid,
+        destination: TileCoord { x: 5, y: 6 },
+    };
+    let result = engine.submit_command(PlayerId(0), climb);
+
+    // It has a third of what the step costs, and makes it all the same
+    match &result.events[0] {
+        Event::UnitMoved {
+            to, movement_left, ..
+        } => {
+            assert_eq!(*to, TileCoord { x: 5, y: 6 });
+            assert_eq!(*movement_left, 0);
+        }
+        other => panic!("expected UnitMoved, got {other:?}"),
+    }
+}
+
+/// Where a warrior with movement to spare walks from (4, 5) to (7, 5) when
+/// mountains stand on the tiles named.
+fn way_past_mountains(mountains: &[(u32, u32)]) -> Vec<TileCoord> {
+    let mut engine = Engine::new_game(&test_config_no_wrap()).unwrap();
+    {
+        let mut world = engine.world.borrow_mut();
+        world.tiles.terrain.fill(crate::tile::Terrain::Grassland);
+        world.tiles.vegetation.fill(crate::tile::Vegetation::None);
+        for &(x, y) in mountains {
+            let idx = world.tiles.idx(x, y);
+            world.tiles.terrain[idx] = crate::tile::Terrain::Mountain;
+        }
+    }
+    let uid = spawn_warrior(&engine, PlayerId(0), TileCoord { x: 4, y: 5 });
+    {
+        let mut world = engine.world.borrow_mut();
+        let idx = world.units.get(uid).unwrap();
+        world.units.movement[idx] = 60;
+        world.units.max_movement[idx] = 60;
+    }
+    reveal_all(&engine, PlayerId(0));
+
+    let walk = Command::MoveUnit {
+        unit_id: uid,
+        destination: TileCoord { x: 7, y: 5 },
+    };
+    let result = engine.submit_command(PlayerId(0), walk);
+    let steps = result.events.iter().filter_map(|event| match event {
+        Event::UnitMoved { to, .. } => Some(*to),
+        _ => None,
+    });
+    steps.collect()
+}
+
+#[test]
+fn test_path_goes_around_a_mountain_that_is_quicker_to_pass_by() {
+    let way = way_past_mountains(&[(5, 5), (6, 5)]);
+    assert_eq!(way.last(), Some(&TileCoord { x: 7, y: 5 }));
+    assert_eq!(way.len(), 3, "{way:?}");
+    assert!(way.iter().all(|tile| tile.y != 5 || tile.x == 7), "{way:?}");
+}
+
+#[test]
+fn test_path_crosses_a_range_that_is_longer_to_walk_around() {
+    // A range from the top of the map to the bottom, one tile deep
+    let range: Vec<(u32, u32)> = (0..10).map(|y| (5, y)).collect();
+    let way = way_past_mountains(&range);
+    assert_eq!(way.last(), Some(&TileCoord { x: 7, y: 5 }));
+    assert_eq!(way.len(), 3, "{way:?}");
+    assert_eq!(way[0].x, 5, "{way:?}");
+}
+
+#[test]
+fn test_road_is_of_use_only_between_two_tiles_that_have_one() {
+    let mountain_with_roads = |on_the_mountain: u8, before_it: u8| {
+        step_cost("warrior", |world| {
+            let (to, from) = step_ends(world);
+            world.tiles.terrain[to] = crate::tile::Terrain::Mountain;
+            world.tiles.road_level[to] = on_the_mountain;
+            world.tiles.road_level[from] = before_it;
+        })
+    };
+    assert_eq!(mountain_with_roads(1, 1), 1, "along the road");
+    assert_eq!(mountain_with_roads(1, 0), 9, "onto the road");
+    assert_eq!(mountain_with_roads(0, 1), 9, "off the road");
+}
+
+#[test]
+fn test_city_is_as_good_as_a_road_at_either_end_of_a_step() {
+    let mut engine = Engine::new_game(&test_config()).unwrap();
+    let (city, road, open) = (
+        TileCoord { x: 5, y: 5 },
+        TileCoord { x: 6, y: 5 },
+        TileCoord { x: 4, y: 5 },
+    );
+    {
+        let mut world = engine.world.borrow_mut();
+        world.tiles.terrain.fill(crate::tile::Terrain::Grassland);
+        world.tiles.vegetation.fill(crate::tile::Vegetation::None);
+        let idx = world.tiles.idx(road.x, road.y);
+        world.tiles.road_level[idx] = 1;
+    }
+    let warrior = spawn_warrior(&engine, PlayerId(0), city);
+    let warrior_type = {
+        let world = engine.world.borrow();
+        world.units.unit_type[world.units.get(warrior).unwrap()]
+    };
+    let cost = |engine: &Engine, from, to| engine.tile_cost(warrior, warrior_type, from, to);
+
+    // The costs are asked before the city stands, so that it is the founding
+    // that has them asked again
+    assert_eq!(cost(&engine, city, road), 3);
+    assert_eq!(cost(&engine, road, city), 3);
+    found_city(&mut engine, PlayerId(0), city, "");
+
+    assert_eq!(
+        cost(&engine, city, road),
+        1,
+        "out of the city along the road"
+    );
+    assert_eq!(cost(&engine, road, city), 1, "into the city along the road");
+    assert_eq!(
+        cost(&engine, city, open),
+        3,
+        "out of the city over open land"
+    );
+    assert_eq!(cost(&engine, open, city), 3, "into the city over open land");
+}
+
+#[test]
+fn test_city_founded_on_land_already_owned_is_a_road_from_that_moment() {
+    // A city whose border reaches far past the settler, so that the new city
+    // changes the owner of no tile
+    let mut engine = Engine::load_json(
+        r#"{
+            "map": {"width": 24, "height": 24},
+            "players": [{}, {}],
+            "cities": [{"name": "Ur", "owner": 0, "at": [12, 12], "culture": 20000}],
+            "units": [{"type": "settler", "owner": 0, "at": [15, 12]}]
+        }"#,
+    )
+    .unwrap();
+    let (site, road) = (TileCoord { x: 15, y: 12 }, TileCoord { x: 16, y: 12 });
+    let (settler, settler_type, owned_before) = {
+        let mut world = engine.world.borrow_mut();
+        let idx = world.tiles.idx(road.x, road.y);
+        world.tiles.road_level[idx] = 1;
+        let (settler, unit) = world.units.iter_alive().next().unwrap();
+        (
+            settler,
+            world.units.unit_type[unit],
+            world.tiles.owner.clone(),
+        )
+    };
+    assert_eq!(engine.tile_cost(settler, settler_type, site, road), 3);
+
+    let found = Command::PerformAction {
+        unit_id: settler,
+        action_id: "build_city".to_string(),
+    };
+    assert!(engine.submit_command(PlayerId(0), found).is_ok());
+
+    assert_eq!(engine.world.borrow().tiles.owner, owned_before);
+    assert_eq!(engine.tile_cost(settler, settler_type, site, road), 1);
+}
+
+#[test]
+fn test_unit_on_wheels_stops_at_mountain_and_jungle_without_a_road() {
+    use crate::tile::{Terrain, Vegetation};
+
+    let cart_cost = |terrain: Terrain, vegetation: Vegetation, road: u8| {
+        let engine = Engine::new_game(&test_config()).unwrap();
+        let wheeled = r#"UnitType.define({ name = "cart", movement = 1, traits = {"wheeled"} })"#;
+        engine.scripts.lua.load(wheeled).exec().unwrap();
+        let (from, to) = (TileCoord { x: 5, y: 5 }, TileCoord { x: 6, y: 5 });
+        {
+            let mut world = engine.world.borrow_mut();
+            world.tiles.terrain.fill(Terrain::Grassland);
+            world.tiles.vegetation.fill(Vegetation::None);
+            let idx = world.tiles.idx(to.x, to.y);
+            world.tiles.terrain[idx] = terrain;
+            world.tiles.vegetation[idx] = vegetation;
+            world.tiles.road_level[idx] = road;
+        }
+        let cart = spawn_unit_by_name(&engine, "cart", PlayerId(0), from);
+        let cart_type = {
+            let world = engine.world.borrow();
+            world.units.unit_type[world.units.get(cart).unwrap()]
+        };
+        engine.tile_cost(cart, cart_type, from, to)
+    };
+
+    assert_eq!(
+        cart_cost(Terrain::Mountain, Vegetation::None, 0),
+        IMPASSABLE
+    );
+    assert_eq!(
+        cart_cost(Terrain::Grassland, Vegetation::Jungle, 0),
+        IMPASSABLE
+    );
+    // Hills and forests slow it as they slow anyone
+    assert_eq!(cart_cost(Terrain::Hill, Vegetation::None, 0), 6);
+    assert_eq!(cart_cost(Terrain::Grassland, Vegetation::Forest, 0), 6);
+    // And a road takes it up the mountain, for what the mountain costs when it
+    // comes from open land
+    assert_eq!(cart_cost(Terrain::Mountain, Vegetation::None, 1), 9);
+}
+
+#[test]
+fn test_warrior_slowed_by_forest() {
+    // A forest costs two movement points.
+    // 1-row corridor of forest, ice elsewhere.
     let mut engine = Engine::new_game(&test_config_no_wrap()).unwrap();
     {
         let mut world = engine.world.borrow_mut();
         for i in 0..world.tiles.terrain.len() {
-            world.tiles.terrain[i] = crate::tile::Terrain::Mountain;
+            world.tiles.terrain[i] = crate::tile::Terrain::Ice;
         }
         for x in 0..10 {
             let idx = world.tiles.idx(x, 3);
@@ -1080,16 +1309,12 @@ fn test_available_moves_are_the_tiles_the_movement_rules_allow() {
         world.tiles.terrain.fill(Terrain::Grassland);
         for (x, y, terrain) in [
             (4, 5, Terrain::Mountain),
-            (6, 5, Terrain::Mountain),
             (5, 4, Terrain::Ice),
             (5, 6, Terrain::Coast),
         ] {
             let idx = world.tiles.idx(x, y);
             world.tiles.terrain[idx] = terrain;
         }
-        // The base rules let land units use a road over a mountain
-        let road = world.tiles.idx(6, 5);
-        world.tiles.road_level[road] = 1;
     }
     let uid = spawn_warrior(&engine, PlayerId(0), TileCoord { x: 5, y: 5 });
 
@@ -1105,12 +1330,13 @@ fn test_available_moves_are_the_tiles_the_movement_rules_allow() {
         })
         .expect("the warrior can move");
 
-    assert!(destinations.contains(&TileCoord { x: 6, y: 5 }), "road");
+    // A mountain is slow going, and no more than that
+    assert!(destinations.contains(&TileCoord { x: 4, y: 5 }), "mountain");
     assert!(
         destinations.contains(&TileCoord { x: 4, y: 4 }),
         "grassland"
     );
-    for blocked in [(4, 5), (5, 4), (5, 6)] {
+    for blocked in [(5, 4), (5, 6)] {
         let tile = TileCoord {
             x: blocked.0,
             y: blocked.1,

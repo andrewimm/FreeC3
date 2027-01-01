@@ -260,12 +260,12 @@ fn test_move_onto_hill_after_partial_move_succeeds_with_any_movement() {
 }
 
 #[test]
-fn test_move_onto_mountain_blocked() {
+fn test_move_onto_ice_blocked() {
     let mut engine = Engine::new_game(&test_config()).unwrap();
     {
         let mut world = engine.world.borrow_mut();
         let idx = world.tiles.idx(5, 6);
-        world.tiles.terrain[idx] = crate::tile::Terrain::Mountain;
+        world.tiles.terrain[idx] = crate::tile::Terrain::Ice;
     }
     let uid = spawn_warrior(&engine, PlayerId(0), TileCoord { x: 5, y: 5 });
 
@@ -330,13 +330,15 @@ fn test_move_with_zero_movement_sets_destination() {
 }
 
 #[test]
-fn test_move_onto_road_reduces_cost() {
+fn test_move_along_road_reduces_cost() {
     let mut engine = Engine::new_game(&test_config()).unwrap();
-    // Set road on destination
+    // A road under the unit and on its destination
     {
         let mut world = engine.world.borrow_mut();
-        let idx = world.tiles.idx(5, 6);
-        world.tiles.road_level[idx] = 1;
+        for y in 5..=6 {
+            let idx = world.tiles.idx(5, y);
+            world.tiles.road_level[idx] = 1;
+        }
     }
     let uid = spawn_warrior(&engine, PlayerId(0), TileCoord { x: 5, y: 5 });
 
@@ -414,9 +416,9 @@ fn test_move_updates_fog_of_war() {
 fn test_move_to_unreachable_tile_blocked() {
     // [REVISED] Was test_move_non_adjacent_rejected. Now that MoveUnit supports
     // pathfinding to any reachable tile, we test that moving to an unreachable
-    // tile (surrounded by mountains) returns MoveBlocked.
+    // tile (surrounded by ice) returns MoveBlocked.
     let mut engine = Engine::new_game(&test_config()).unwrap();
-    // Create a pocket surrounded by mountains
+    // Create a pocket surrounded by ice
     {
         let mut world = engine.world.borrow_mut();
         for &(x, y) in &[
@@ -430,13 +432,13 @@ fn test_move_to_unreachable_tile_blocked() {
             (8, 8),
         ] {
             let idx = world.tiles.idx(x, y);
-            world.tiles.terrain[idx] = crate::tile::Terrain::Mountain;
+            world.tiles.terrain[idx] = crate::tile::Terrain::Ice;
         }
     }
     let uid = spawn_warrior(&engine, PlayerId(0), TileCoord { x: 5, y: 5 });
     reveal_all(&engine, PlayerId(0));
 
-    // Try to move to the tile inside the mountain pocket
+    // Try to move to the tile inside the pocket
     let result = engine.submit_command(
         PlayerId(0),
         Command::MoveUnit {
@@ -514,15 +516,15 @@ fn test_move_non_adjacent_with_pathfinding() {
 }
 
 #[test]
-fn test_move_pathfinding_routes_around_mountains() {
+fn test_move_pathfinding_routes_around_ice() {
     let mut engine = Engine::new_game(&test_config()).unwrap();
-    // Create a wall of mountains between start and destination
+    // Create a wall of ice between start and destination
     {
         let mut world = engine.world.borrow_mut();
-        // Mountain wall at x=6, y=3..7
+        // Wall of ice at x=6, y=3..7
         for y in 3..=7 {
             let idx = world.tiles.idx(6, y);
-            world.tiles.terrain[idx] = crate::tile::Terrain::Mountain;
+            world.tiles.terrain[idx] = crate::tile::Terrain::Ice;
         }
     }
     let uid = spawn_warrior(&engine, PlayerId(0), TileCoord { x: 5, y: 5 });
@@ -542,7 +544,7 @@ fn test_move_pathfinding_routes_around_mountains() {
             destination: TileCoord { x: 7, y: 5 },
         },
     );
-    assert!(result.is_ok(), "should find path around mountain wall");
+    assert!(result.is_ok(), "should find path around the wall of ice");
 
     // Verify unit arrived
     let world = engine.world.borrow();

@@ -158,6 +158,9 @@ pub fn register(lua: &Lua) -> LuaResult<()> {
 
             // What land the new city has, and takes from others, the rules say
             world.borders_stale = true;
+            // And a tile with a city on it is not the tile it was, to the rules
+            // that say what a tile yields or what it costs to cross
+            world.changed_tiles.push(pos);
 
             // Push pending event and city_id
             world
