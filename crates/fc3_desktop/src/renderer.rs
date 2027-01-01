@@ -360,8 +360,21 @@ impl Renderer {
             .map_or([0.0; 2], |atlas| [atlas.width as f32, atlas.height as f32]);
         // Science advisor portrait
         let advisor_atlas = load_single("SmallHeads/popupSCIENCE.pcx");
-        // Normal, hover and pressed buttons at known offsets of one sheet
-        let menu_button_atlas = load_single("interface/menuButtons.pcx");
+        // Normal, hover and pressed buttons in bands of one sheet, 60 rows apart,
+        // and one mask with the shapes of the three buttons for all the bands
+        let menu_button_atlas = art_dir.as_ref().and_then(|dir| {
+            let dir = dir.join("interface");
+            UIAtlas::from_color_and_band_alpha_pcx(
+                &device,
+                &queue,
+                &atlas_layout,
+                (
+                    &dir.join("menuButtons.pcx"),
+                    &dir.join("menuButtonsAlpha.pcx"),
+                ),
+                (60, 3),
+            )
+        });
         let city_screen_sheets: Option<Vec<UIAtlas>> = Sheet::ALL
             .iter()
             .map(|sheet| load_single(sheet.path()))
