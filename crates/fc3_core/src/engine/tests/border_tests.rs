@@ -377,6 +377,37 @@ fn test_a_captured_city_takes_its_land_to_the_new_owner_and_loses_its_culture() 
     assert_eq!(world.cities.culture[idx], 0);
 }
 
+#[test]
+fn test_a_city_is_told_the_culture_at_which_its_border_next_grows() {
+    let goal_at = |culture: i32| {
+        let engine = game_with_cities(&city("Ur", 0, (12, 12), culture));
+        let city_id = first_city(&engine);
+        // Its owner is told, and nobody else
+        assert_eq!(engine.query_city_border_goal(PlayerId(1), city_id), None);
+        engine.query_city_border_goal(PlayerId(0), city_id)
+    };
+    assert_eq!(goal_at(0), Some(10));
+    assert_eq!(goal_at(10), Some(100));
+    assert_eq!(goal_at(999), Some(1000));
+    assert_eq!(goal_at(10_000), Some(20_000));
+    // Past the last threshold there is nothing to wait for
+    assert_eq!(goal_at(20_000), None);
+}
+
+#[test]
+fn test_a_mod_can_say_when_a_border_next_grows() {
+    let engine = game_with_cities(&city("Ur", 0, (12, 12), 0));
+    lua::<()>(
+        &engine,
+        r#"register_hook("on_calculate_border_growth", function(ctx)
+            ctx.goal = 7
+            return ctx
+        end, 900)"#,
+    );
+    let city_id = first_city(&engine);
+    assert_eq!(engine.query_city_border_goal(PlayerId(0), city_id), Some(7));
+}
+
 // ── What the borders mean to a city's citizens ──────────────────────────────
 
 /// The tiles that the citizens of the first city work, without its center.

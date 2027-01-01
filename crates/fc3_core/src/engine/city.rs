@@ -1243,6 +1243,38 @@ impl Engine {
         Some(result)
     }
 
+    /// The date of the turn a player's city was founded in, as the rules write
+    /// it. None for a city that is not the player's, and for one that a
+    /// scenario says has stood since before the game began.
+    pub fn query_city_founded(&self, player: PlayerId, city_id: CityId) -> Option<String> {
+        let founded = {
+            let world = self.world.borrow();
+            let idx = world.cities.get(city_id)?;
+            (world.cities.owner[idx] == player).then_some(world.cities.founded[idx])?
+        };
+        (founded > 0).then(|| self.date_of_turn(founded).1)
+    }
+
+    /// The culture at which the border of a player's city next grows, which the
+    /// rules name in the `on_calculate_border_growth` hook. None for a city
+    /// that is not the player's, and for one whose border grows no more.
+    pub fn query_city_border_goal(&self, player: PlayerId, city_id: CityId) -> Option<i32> {
+        let culture = {
+            let world = self.world.borrow();
+            let idx = world.cities.get(city_id)?;
+            (world.cities.owner[idx] == player).then_some(world.cities.culture[idx])?
+        };
+        let ask = || -> mlua::Result<Option<i32>> {
+            let ctx = self.scripts.lua.create_table()?;
+            ctx.set("city_id", city_id_to_lua(city_id))?;
+            ctx.set("player_id", player.0)?;
+            ctx.set("culture", culture)?;
+            let ctx = self.scripts.fire_hook("on_calculate_border_growth", ctx)?;
+            ctx.get("goal")
+        };
+        ask().ok().flatten()
+    }
+
     /// Returns all tiles in a city's workable radius.
     /// Returns None if the city doesn't exist.
     pub fn query_city_radius(&self, city_id: CityId) -> Option<Vec<TileCoord>> {

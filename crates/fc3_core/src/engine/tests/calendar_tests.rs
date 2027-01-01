@@ -36,6 +36,29 @@ fn test_the_first_turn_is_the_year_the_calendar_starts_in() {
 }
 
 #[test]
+fn test_a_city_knows_the_date_it_was_founded_on() {
+    let scenario = r#"{
+        "map": {"width": 8, "height": 6},
+        "players": [{}, {}],
+        "turn": 30,
+        "cities": [
+            {"name": "Ur", "owner": 0, "at": [2, 2], "founded": 3},
+            {"name": "Uruk", "owner": 0, "at": [6, 4]}
+        ]
+    }"#;
+    let engine = Engine::load_json(scenario).unwrap();
+    let cities: Vec<_> = engine.world.borrow().cities.iter_alive().collect();
+    let (ur, uruk) = (cities[0].0, cities[1].0);
+
+    // The third turn, fifty years a turn from 4000 BC
+    let founded = engine.query_city_founded(PlayerId(0), ur);
+    assert_eq!(founded.as_deref(), Some("3900 BC"));
+    // Another player is not told, and a city from before the game has no date
+    assert_eq!(engine.query_city_founded(PlayerId(1), ur), None);
+    assert_eq!(engine.query_city_founded(PlayerId(0), uruk), None);
+}
+
+#[test]
 fn test_early_turns_take_decades_and_late_ones_a_year() {
     let engine = game_at_turn(1);
     // The first turn of each span, and the turn after it

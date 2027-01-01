@@ -136,6 +136,19 @@ register_hook("on_claim_territory", function(ctx)
     return ctx
 end, 50)
 
+-- on_calculate_border_growth: the culture at which a city's border next grows,
+-- for whoever wants to tell the player how far off that is.
+-- Context: city_id, player_id, culture, goal (nil as long as no rule names one:
+--          the border grows no more)
+register_hook("on_calculate_border_growth", function(ctx)
+    for _, threshold in ipairs(BORDER_THRESHOLDS) do
+        if ctx.culture < threshold and (ctx.goal == nil or threshold < ctx.goal) then
+            ctx.goal = threshold
+        end
+    end
+    return ctx
+end, 100)
+
 -- A city that has gathered the culture for another ring has a wider border
 register_hook("on_city_process_culture", function(ctx)
     ctx.border_expanded = border_reach(ctx.culture) > border_reach(ctx.culture_before)
