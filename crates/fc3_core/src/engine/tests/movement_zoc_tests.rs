@@ -577,10 +577,9 @@ fn test_zoc_civilians_dont_project() {
     {
         let mut world = engine.world.borrow_mut();
         let settler_id = world.unit_types.get_by_name("settler").unwrap().id;
-        let template = world.unit_types.get(settler_id).unwrap().clone();
         world
-            .units
-            .spawn(settler_id, PlayerId(1), TileCoord { x: 3, y: 3 }, &template);
+            .spawn_unit(settler_id, PlayerId(1), TileCoord { x: 3, y: 3 })
+            .unwrap();
     }
 
     engine.update_visibility(PlayerId(0));

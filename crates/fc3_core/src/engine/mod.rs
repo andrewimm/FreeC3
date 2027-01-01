@@ -236,8 +236,9 @@ impl Engine {
                 );
                 for (player_id, pos) in player_order.iter().zip(starting_positions) {
                     for unit_name in &config.units_per_player {
-                        if let Some(ut) = w.unit_types.get_by_name(unit_name) {
-                            w.units.spawn(ut.id, *player_id, pos, ut);
+                        let unit_type = w.unit_types.get_by_name(unit_name);
+                        if let Some(unit_type) = unit_type.map(|unit_type| unit_type.id) {
+                            w.spawn_unit(unit_type, *player_id, pos);
                         }
                     }
                 }

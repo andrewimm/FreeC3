@@ -973,11 +973,8 @@ impl Engine {
                         return;
                     };
                     let at = world.cities.position[city_idx];
-                    let template = world.unit_types.get(unit_type_id);
-                    template.map(|template| {
-                        let unit_id = world.units.spawn(unit_type_id, player, at, template);
-                        (unit_id, at)
-                    })
+                    let unit_id = world.spawn_unit(unit_type_id, player, at);
+                    unit_id.map(|unit_id| (unit_id, at))
                 };
                 if let Some((unit_id, at)) = produced {
                     // What the unit costs the city besides shields is the rules' to say

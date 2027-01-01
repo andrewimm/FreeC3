@@ -201,7 +201,7 @@ mod tests {
                 attack: 1,
                 defense: 1,
                 movement: 1,
-                max_hp: 3,
+                hp_bonus: 3,
                 cost: 10,
                 class: "land".to_string(),
                 traits: vec![],

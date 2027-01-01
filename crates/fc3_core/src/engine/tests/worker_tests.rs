@@ -6,8 +6,7 @@ use crate::types::{ImprovementId, TileCoord};
 fn spawn_worker(engine: &Engine, owner: PlayerId, pos: TileCoord) -> GenId {
     let mut world = engine.world.borrow_mut();
     let wid = world.unit_types.get_by_name("worker").unwrap().id;
-    let template = world.unit_types.get(wid).unwrap().clone();
-    world.units.spawn(wid, owner, pos, &template)
+    world.spawn_unit(wid, owner, pos).unwrap()
 }
 
 /// Helper: end turns for both players to advance one full round.

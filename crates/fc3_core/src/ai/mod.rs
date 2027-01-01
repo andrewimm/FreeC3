@@ -578,8 +578,7 @@ mod tests {
     fn spawn_unit(engine: &Engine, name: &str, owner: PlayerId, pos: TileCoord) -> UnitId {
         let mut world = engine.world().borrow_mut();
         let id = world.unit_types.get_by_name(name).unwrap().id;
-        let template = world.unit_types.get(id).unwrap().clone();
-        world.units.spawn(id, owner, pos, &template)
+        world.spawn_unit(id, owner, pos).unwrap()
     }
 
     fn spawn_warrior(engine: &Engine, owner: PlayerId, pos: TileCoord) -> UnitId {

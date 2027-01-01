@@ -31,8 +31,7 @@ fn game_config() -> GameConfig {
 fn spawn_warrior(engine: &Engine, owner: PlayerId, pos: TileCoord) -> GenId {
     let mut world = engine.world().borrow_mut();
     let wid = world.unit_types.get_by_name("warrior").unwrap().id;
-    let template = world.unit_types.get(wid).unwrap().clone();
-    world.units.spawn(wid, owner, pos, &template)
+    world.spawn_unit(wid, owner, pos).unwrap()
 }
 
 #[test]

@@ -4,6 +4,7 @@ pub mod api_city;
 pub mod api_civilization;
 pub mod api_difficulty;
 pub mod api_engine;
+pub mod api_experience;
 pub mod api_government;
 pub mod api_player;
 pub mod api_tech;
@@ -31,6 +32,7 @@ pub fn register_apis(lua: &Lua) -> LuaResult<()> {
     api_civilization::register(lua)?;
     api_government::register(lua)?;
     api_difficulty::register(lua)?;
+    api_experience::register(lua)?;
     api_player::register(lua)?;
     Ok(())
 }

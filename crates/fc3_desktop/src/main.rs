@@ -676,7 +676,7 @@ fn render_overworld(game: &mut GameState, rs: &mut RenderState) {
                 .unwrap_or_default();
             Some(vec![
                 u.unit_type.name.clone(),
-                "Regular".to_string(),
+                u.experience.name.clone(),
                 format!(
                     "{}.{}.{}/{}",
                     u.unit_type.attack,

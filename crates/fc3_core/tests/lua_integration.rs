@@ -56,10 +56,9 @@ fn test_full_lua_roundtrip() {
     {
         let mut w = world.borrow_mut();
         let wid = w.unit_types.get_by_name("warrior").unwrap().id;
-        let template = w.unit_types.get(wid).unwrap().clone();
         let uid = w
-            .units
-            .spawn(wid, PlayerId(0), TileCoord { x: 3, y: 4 }, &template);
+            .spawn_unit(wid, PlayerId(0), TileCoord { x: 3, y: 4 })
+            .unwrap();
         warrior_uid_lua = api_unit::unit_id_to_lua(uid);
     }
 

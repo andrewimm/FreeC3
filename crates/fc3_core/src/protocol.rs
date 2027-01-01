@@ -2,6 +2,7 @@ use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
+use crate::experience::ExperienceLevel;
 use crate::id::{CityId, UnitId};
 use crate::tile::{Terrain, Vegetation, Visibility};
 use crate::types::{Direction, ImprovementId, PlayerId, TileCoord};
@@ -422,6 +423,9 @@ pub struct UnitSnapshot {
     pub position: TileCoord,
     pub hp: i32,
     pub max_hp: i32,
+    /// The unit's level of experience. Shared with the other units at the
+    /// level; one without a name where the mod defines no levels.
+    pub experience: Arc<ExperienceLevel>,
     pub movement: i32,
     pub max_movement: i32,
     pub fortified: bool,

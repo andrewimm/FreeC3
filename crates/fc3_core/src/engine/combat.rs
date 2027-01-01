@@ -461,6 +461,15 @@ impl Engine {
             ctx.set("attacker_y", from.y)?;
             ctx.set("defender_x", at.x)?;
             ctx.set("defender_y", at.y)?;
+            // The ids of their levels of experience
+            let level = |idx: usize| {
+                let level = world
+                    .experience_levels
+                    .get(world.units.experience[idx].into());
+                level.map(|level| level.id.as_str())
+            };
+            ctx.set("attacker_experience", level(a))?;
+            ctx.set("defender_experience", level(d))?;
             ctx.set("attacker_strength", attacker_type.map_or(0, |t| t.attack))?;
             ctx.set("defender_strength", defender_type.map_or(0, |t| t.defense))?;
             ctx.set("attacker_hp", world.units.hp[a])?;

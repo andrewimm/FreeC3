@@ -226,12 +226,17 @@ pub struct SavedUnit {
     /// The unit's handle. Default: the next free one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub id: Option<UnitId>,
-    /// Default: the hit points and the movement of the unit type, the movement
-    /// in thirds of a point
+    /// Default: the hit points of the unit's level of experience and the
+    /// movement of its type, the movement in thirds of a point
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hp: Option<i32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_hp: Option<i32>,
+    /// The id of the unit's level of experience. Default: the level of a new
+    /// unit. With the level come its hit points, unless `hp` and `max_hp` say
+    /// otherwise.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub experience: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub movement: Option<i32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

@@ -5,6 +5,7 @@ mod combat_tests;
 mod core_tests;
 mod destination_tests;
 mod difficulty_tests;
+mod experience_tests;
 mod movement_zoc_tests;
 mod save_tests;
 mod tech_tests;
@@ -56,8 +57,7 @@ fn spawn_warrior(engine: &Engine, owner: PlayerId, pos: TileCoord) -> GenId {
     let id = {
         let mut world = engine.world.borrow_mut();
         let wid = world.unit_types.get_by_name("warrior").unwrap().id;
-        let template = world.unit_types.get(wid).unwrap().clone();
-        world.units.spawn(wid, owner, pos, &template)
+        world.spawn_unit(wid, owner, pos).unwrap()
     };
     engine.update_visibility(owner);
     id
@@ -77,8 +77,7 @@ fn spawn_settler(engine: &Engine, owner: PlayerId, pos: TileCoord) -> GenId {
     let id = {
         let mut world = engine.world.borrow_mut();
         let sid = world.unit_types.get_by_name("settler").unwrap().id;
-        let template = world.unit_types.get(sid).unwrap().clone();
-        world.units.spawn(sid, owner, pos, &template)
+        world.spawn_unit(sid, owner, pos).unwrap()
     };
     engine.update_visibility(owner);
     id
@@ -215,6 +214,5 @@ fn spawn_unit_by_name(engine: &Engine, name: &str, owner: PlayerId, pos: TileCoo
         .get_by_name(name)
         .unwrap_or_else(|| panic!("unit type '{}' not found", name))
         .id;
-    let template = world.unit_types.get(ut_id).unwrap().clone();
-    world.units.spawn(ut_id, owner, pos, &template)
+    world.spawn_unit(ut_id, owner, pos).unwrap()
 }

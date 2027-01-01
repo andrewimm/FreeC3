@@ -4,6 +4,7 @@ use mlua::LuaSerdeExt;
 
 use crate::city::{CityStore, ProductionItem};
 use crate::dynamic::AttrValue;
+use crate::experience::ExperienceRegistry;
 use crate::id::CityId;
 use crate::save::{
     grid, At, LoadError, SavedAction, SavedAttr, SavedCity, SavedGame, SavedMap, SavedPlayer,
@@ -70,6 +71,7 @@ impl Engine {
             players,
             rng_seed,
             unit_types,
+            experience_levels,
             difficulty,
             // Saved as how far it has gone from the seed
             rng: _,
@@ -104,7 +106,7 @@ impl Engine {
             rng_position: world.rng_position(),
             map: saved_map(tiles, players.len()),
             players: saved_players(players, tiles),
-            units: saved_units(units, unit_types),
+            units: saved_units(units, unit_types, experience_levels),
             cities: saved_cities(cities, unit_types),
             free_unit_slots: units.free_slots(),
             free_city_slots: cities.free_slots(),
@@ -333,7 +335,11 @@ fn saved_players(players: &[Player], tiles: &TileStore) -> Vec<SavedPlayer> {
     players.iter().map(saved).collect()
 }
 
-fn saved_units(units: &UnitStore, unit_types: &UnitTypeRegistry) -> Vec<SavedUnit> {
+fn saved_units(
+    units: &UnitStore,
+    unit_types: &UnitTypeRegistry,
+    levels: &ExperienceRegistry,
+) -> Vec<SavedUnit> {
     let UnitStore {
         unit_type,
         owner,
@@ -342,6 +348,7 @@ fn saved_units(units: &UnitStore, unit_types: &UnitTypeRegistry) -> Vec<SavedUni
         max_movement,
         hp,
         max_hp,
+        experience,
         fortified,
         has_moved,
         skipped,
@@ -378,6 +385,9 @@ fn saved_units(units: &UnitStore, unit_types: &UnitTypeRegistry) -> Vec<SavedUni
             id: Some(id),
             hp: Some(hp[idx]),
             max_hp: Some(max_hp[idx]),
+            experience: levels
+                .get(experience[idx].into())
+                .map(|level| level.id.clone()),
             movement: Some(movement[idx]),
             max_movement: Some(max_movement[idx]),
             fortified: fortified[idx],
@@ -617,6 +627,7 @@ fn restore_unit(world: &mut World, unit: &SavedUnit) -> Result<(), LoadError> {
         id,
         hp,
         max_hp,
+        experience,
         movement,
         max_movement,
         fortified,
@@ -640,14 +651,20 @@ fn restore_unit(world: &mut World, unit: &SavedUnit) -> Result<(), LoadError> {
         }
     }
 
-    let World {
-        units, unit_types, ..
-    } = world;
-    let unit_type = unit_types
+    let level = match experience {
+        Some(id) => {
+            let place = world.experience_levels.place(id);
+            place.ok_or_else(|| unknown("level of experience", id))?
+        }
+        None => world.experience_levels.initial(),
+    };
+    let unit_type = world
+        .unit_types
         .get_by_name(type_name)
         .ok_or_else(|| unknown("unit type", type_name))?;
     let idx = match *id {
         Some(id) => {
+            let units = &mut world.units;
             if !units.spawn_at(id, unit_type.id, owner, at, unit_type) {
                 return Err(invalid(format!(
                     "two units have the handle {}/{}",
@@ -656,9 +673,17 @@ fn restore_unit(world: &mut World, unit: &SavedUnit) -> Result<(), LoadError> {
             }
             id.index as usize
         }
-        None => units.spawn(unit_type.id, owner, at, unit_type).index as usize,
+        None => {
+            let units = &mut world.units;
+            units.spawn(unit_type.id, owner, at, unit_type).index as usize
+        }
     };
+    // The level and the hit points that come with it, where the mod has levels
+    if world.set_unit_experience(idx, level) {
+        world.units.hp[idx] = world.units.max_hp[idx];
+    }
 
+    let units = &mut world.units;
     units.hp[idx] = hp.unwrap_or(units.hp[idx]);
     units.max_hp[idx] = max_hp.unwrap_or(units.max_hp[idx]);
     units.movement[idx] = movement.unwrap_or(units.movement[idx]);

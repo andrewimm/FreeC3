@@ -6,6 +6,7 @@ pub mod civilization;
 pub mod difficulty;
 pub mod dynamic;
 pub mod engine;
+pub mod experience;
 pub mod government;
 pub mod id;
 pub mod mapgen;

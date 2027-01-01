@@ -161,6 +161,7 @@ fn state_of(engine: &Engine) -> String {
         civilization_registry: _,
         government_registry: _,
         difficulty_registry: _,
+        experience_levels: _,
     } = &*world;
     // A slot that is free holds whatever its last unit or city left in it, and
     // in a loaded game nothing. Which slots are free is what matters, so they

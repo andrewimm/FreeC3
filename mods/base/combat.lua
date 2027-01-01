@@ -164,9 +164,13 @@ register_hook("on_pre_combat", function(ctx)
 end)
 
 -- A fast unit, one whose type moves two tiles a turn or more, may break off a
--- fight with a slower one that it is losing. It has one chance in a fight, of
--- this many in a hundred, when it is down to its last hit point.
-RETREAT_CHANCE = 50
+-- fight with a slower one that it is losing. It has one chance in a fight, when
+-- it is down to its last hit point, and how good a chance is a matter of its
+-- experience (experience.lua).
+local function retreat_chance(experience)
+    local level = Experience.get(experience)
+    return level and level.retreat_chance or 0
+end
 
 local function is_fast(type_name)
     return type_name ~= nil and (UnitType.get(type_name, "movement") or 1) >= 2
@@ -200,7 +204,7 @@ register_hook("on_resolve_combat", function(ctx)
 
         if hp[hurt] == 1 and may_retreat[hurt] then
             may_retreat[hurt] = false
-            if Engine.random(1, 100) <= RETREAT_CHANCE then
+            if Engine.random(1, 100) <= retreat_chance(ctx[hurt .. "_experience"]) then
                 ctx.retreated = hurt
                 break
             end

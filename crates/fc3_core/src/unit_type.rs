@@ -13,7 +13,9 @@ pub struct UnitType {
     pub attack: i32,
     pub defense: i32,
     pub movement: i32,
-    pub max_hp: i32,
+    /// The hit points a unit of the type has on top of those that its level of
+    /// experience gives it
+    pub hp_bonus: i32,
     pub cost: i32,
     /// Where a unit of the type lives: "land", "sea" or "air" in the base rules.
     /// The engine hands it to the rules and reads nothing into it.
@@ -93,7 +95,7 @@ mod tests {
             attack: 1,
             defense: 1,
             movement: 1,
-            max_hp: 3,
+            hp_bonus: 3,
             cost: 10,
             class: "land".to_string(),
             traits: vec![],
@@ -111,7 +113,7 @@ mod tests {
             attack: 0,
             defense: 0,
             movement: 1,
-            max_hp: 1,
+            hp_bonus: 1,
             cost: 30,
             class: "land".to_string(),
             traits: vec!["found_city".to_string()],
@@ -130,7 +132,7 @@ mod tests {
         assert_eq!(ut.attack, 1);
         assert_eq!(ut.defense, 1);
         assert_eq!(ut.movement, 1);
-        assert_eq!(ut.max_hp, 3);
+        assert_eq!(ut.hp_bonus, 3);
     }
 
     #[test]

@@ -48,6 +48,14 @@ pub fn register(lua: &Lua) -> LuaResult<()> {
                 "max_movement" => Value::Integer(world.units.max_movement[idx] as i64),
                 "hp" => Value::Integer(world.units.hp[idx] as i64),
                 "max_hp" => Value::Integer(world.units.max_hp[idx] as i64),
+                // The id of the unit's level of experience
+                "experience" => {
+                    let place = world.units.experience[idx].into();
+                    match world.experience_levels.get(place) {
+                        Some(level) => Value::String(lua.create_string(&level.id)?),
+                        None => Value::Nil,
+                    }
+                }
                 "fortified" => Value::Boolean(world.units.fortified[idx]),
                 "has_moved" => Value::Boolean(world.units.has_moved[idx]),
                 "skipped" => Value::Boolean(world.units.skipped[idx]),
@@ -80,6 +88,15 @@ pub fn register(lua: &Lua) -> LuaResult<()> {
                 Some(i) => i,
                 None => return Ok(false),
             };
+
+            // The level of experience, by its id. The hit points the unit can
+            // have go with the level; what becomes of those it has is up to the
+            // rules, but for those it can no longer have.
+            if attr == "experience" {
+                let level = value.as_string().and_then(|id| id.to_str().ok());
+                let place = level.and_then(|id| world.experience_levels.place(&id));
+                return Ok(place.is_some_and(|place| world.set_unit_experience(idx, place)));
+            }
 
             let units = &mut world.units;
             let int = value.as_integer().map(|v| v as i32);
@@ -189,7 +206,9 @@ pub fn register(lua: &Lua) -> LuaResult<()> {
                 return Ok(None);
             };
             let position = crate::types::TileCoord { x, y };
-            let unit_id = world.units.spawn(unit_type.id, owner, position, unit_type);
+            let Some(unit_id) = world.spawn_unit(unit_type.id, owner, position) else {
+                return Ok(None);
+            };
             // The unit sees from where it stands
             world.sight_stale = true;
             Ok(Some(unit_id_to_lua(unit_id)))
@@ -234,7 +253,7 @@ mod tests {
             attack: 1,
             defense: 1,
             movement: 1,
-            max_hp: 3,
+            hp_bonus: 3,
             cost: 10,
             class: "land".to_string(),
             traits: vec![],

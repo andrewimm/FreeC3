@@ -7,6 +7,7 @@ use crate::building::BuildingRegistry;
 use crate::city::{CityStore, ProductionItem};
 use crate::civilization::CivRegistry;
 use crate::difficulty::DifficultyRegistry;
+use crate::experience::ExperienceRegistry;
 use crate::government::GovernmentRegistry;
 use crate::id::{CityId, UnitId};
 use crate::protocol::{
@@ -14,7 +15,7 @@ use crate::protocol::{
 };
 use crate::tech::TechRegistry;
 use crate::tile::{Terrain, TileStore, Visibility};
-use crate::types::{PlayerId, TileCoord};
+use crate::types::{PlayerId, TileCoord, UnitTypeId};
 use crate::unit::UnitStore;
 use crate::unit_type::UnitTypeRegistry;
 
@@ -75,6 +76,7 @@ pub struct World {
     pub civilization_registry: CivRegistry,
     pub government_registry: GovernmentRegistry,
     pub difficulty_registry: DifficultyRegistry,
+    pub experience_levels: ExperienceRegistry,
     /// The id of the level of difficulty the game is played at
     pub difficulty: Option<String>,
     pub players: Vec<Player>,
@@ -114,6 +116,41 @@ impl World {
         self.rng.set_word_pos(position.into());
     }
 
+    /// Puts a new unit of a type on the map, at the level of experience that new
+    /// units have and with all the hit points of the level. None for a type that
+    /// is not defined.
+    pub fn spawn_unit(
+        &mut self,
+        unit_type: UnitTypeId,
+        owner: PlayerId,
+        at: TileCoord,
+    ) -> Option<UnitId> {
+        let template = self.unit_types.get(unit_type)?;
+        let id = self.units.spawn(unit_type, owner, at, template);
+        let idx = id.index as usize;
+        if self.set_unit_experience(idx, self.experience_levels.initial()) {
+            self.units.hp[idx] = self.units.max_hp[idx];
+        }
+        Some(id)
+    }
+
+    /// Puts the unit in a slot at the level of experience at a place among the
+    /// levels. It can have the hit points of the level and those of its type, and
+    /// keeps those it has as far as that goes. False, and nothing changes, for a
+    /// level that is not defined.
+    pub fn set_unit_experience(&mut self, idx: usize, place: usize) -> bool {
+        let (Some(level), Ok(stored)) = (self.experience_levels.get(place), u8::try_from(place))
+        else {
+            return false;
+        };
+        let unit_type = self.unit_types.get(self.units.unit_type[idx]);
+        let max_hp = level.hit_points + unit_type.map_or(0, |unit_type| unit_type.hp_bonus);
+        self.units.experience[idx] = stored;
+        self.units.max_hp[idx] = max_hp;
+        self.units.hp[idx] = self.units.hp[idx].min(max_hp);
+        true
+    }
+
     fn tile_snapshot(&self, idx: usize, visibility: Visibility) -> TileSnapshot {
         TileSnapshot {
             coord: self.tiles.coords(idx),
@@ -130,6 +167,9 @@ impl World {
     fn unit_snapshot(&self, id: UnitId, idx: usize) -> UnitSnapshot {
         // Every unit has a type that is defined: an empty one stands in otherwise
         let unit_type = self.unit_types.shared(self.units.unit_type[idx]);
+        let experience = self
+            .experience_levels
+            .get(self.units.experience[idx].into());
         let current_action = self.units.current_action[idx].clone();
         let current_action_animation = current_action
             .as_ref()
@@ -142,6 +182,7 @@ impl World {
             position: self.units.position[idx],
             hp: self.units.hp[idx],
             max_hp: self.units.max_hp[idx],
+            experience: experience.cloned().unwrap_or_default(),
             movement: self.units.movement[idx],
             max_movement: self.units.max_movement[idx],
             fortified: self.units.fortified[idx],
@@ -451,6 +492,7 @@ impl World {
             civilization_registry: CivRegistry::new(),
             government_registry: GovernmentRegistry::new(),
             difficulty_registry: DifficultyRegistry::new(),
+            experience_levels: ExperienceRegistry::new(),
             difficulty: None,
             players,
             turn: 1,
@@ -529,7 +571,7 @@ mod tests {
             attack: 1,
             defense: 1,
             movement: 1,
-            max_hp: 3,
+            hp_bonus: 3,
             cost: 10,
             class: "land".to_string(),
             traits: vec![],
@@ -588,7 +630,7 @@ mod tests {
             attack: 1,
             defense: 1,
             movement: 1,
-            max_hp: 3,
+            hp_bonus: 3,
             cost: 10,
             class: "land".to_string(),
             traits: vec![],
@@ -627,7 +669,7 @@ mod tests {
             attack: 1,
             defense: 1,
             movement: 1,
-            max_hp: 3,
+            hp_bonus: 3,
             cost: 10,
             class: "land".to_string(),
             traits: vec![],

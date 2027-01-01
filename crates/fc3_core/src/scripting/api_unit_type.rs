@@ -37,7 +37,7 @@ pub fn register(lua: &Lua) -> LuaResult<()> {
             let attack: i32 = table.get("attack").unwrap_or(0);
             let defense: i32 = table.get("defense").unwrap_or(0);
             let movement: i32 = table.get("movement").unwrap_or(1);
-            let max_hp: i32 = table.get("max_hp").unwrap_or(1);
+            let hp_bonus: i32 = table.get("hp_bonus").unwrap_or(0);
             let cost: i32 = table.get("cost").unwrap_or(0);
             let class: String = table
                 .get::<Option<String>>("class")?
@@ -79,7 +79,7 @@ pub fn register(lua: &Lua) -> LuaResult<()> {
                     attack,
                     defense,
                     movement,
-                    max_hp,
+                    hp_bonus,
                     cost,
                     class,
                     traits,
@@ -134,7 +134,7 @@ pub fn register(lua: &Lua) -> LuaResult<()> {
                 "attack" => Value::Integer(ut.attack as i64),
                 "defense" => Value::Integer(ut.defense as i64),
                 "movement" => Value::Integer(ut.movement as i64),
-                "max_hp" => Value::Integer(ut.max_hp as i64),
+                "hp_bonus" => Value::Integer(ut.hp_bonus as i64),
                 "cost" => Value::Integer(ut.cost as i64),
                 "class" => Value::String(lua.create_string(&ut.class)?),
                 "art_ini" => match &ut.art_ini {
@@ -188,7 +188,7 @@ mod tests {
                     attack = 1,
                     defense = 1,
                     movement = 1,
-                    max_hp = 3,
+                    hp_bonus = 3,
                     cost = 10,
                     class = "land",
                 })
@@ -207,7 +207,7 @@ mod tests {
         assert_eq!(ut.attack, 1);
         assert_eq!(ut.defense, 1);
         assert_eq!(ut.movement, 1);
-        assert_eq!(ut.max_hp, 3);
+        assert_eq!(ut.hp_bonus, 3);
         assert_eq!(ut.cost, 10);
         assert_eq!(ut.class, "land");
     }
@@ -236,8 +236,8 @@ mod tests {
             .lua
             .load(
                 r#"
-                UnitType.define({ name = "warrior", attack = 1, defense = 1, movement = 1, max_hp = 3, cost = 10, class = "land" })
-                UnitType.define({ name = "settler", attack = 0, defense = 0, movement = 1, max_hp = 1, cost = 30, class = "land" })
+                UnitType.define({ name = "warrior", attack = 1, defense = 1, movement = 1, hp_bonus = 3, cost = 10, class = "land" })
+                UnitType.define({ name = "settler", attack = 0, defense = 0, movement = 1, hp_bonus = 1, cost = 30, class = "land" })
                 "#,
             )
             .exec()
@@ -265,7 +265,7 @@ mod tests {
                     attack = 0,
                     defense = 0,
                     movement = 1,
-                    max_hp = 1,
+                    hp_bonus = 1,
                     cost = 30,
                     class = "land",
                     traits = {"found_city", "no_combat"},
@@ -315,13 +315,13 @@ mod tests {
                 .clone();
             let mut world = world.borrow_mut();
             let wid = world.unit_types.get_by_name("warrior").unwrap().id;
-            let template = world.unit_types.get(wid).unwrap().clone();
-            let uid = world.units.spawn(
-                wid,
-                crate::types::PlayerId(0),
-                crate::types::TileCoord { x: 0, y: 0 },
-                &template,
-            );
+            let uid = world
+                .spawn_unit(
+                    wid,
+                    crate::types::PlayerId(0),
+                    crate::types::TileCoord { x: 0, y: 0 },
+                )
+                .unwrap();
             api_unit::unit_id_to_lua(uid)
         };
 
@@ -407,7 +407,7 @@ mod tests {
         let warrior = world.unit_types.get_by_name("warrior").unwrap();
         assert_eq!(warrior.attack, 1);
         assert_eq!(warrior.defense, 1);
-        assert_eq!(warrior.max_hp, 3);
+        assert_eq!(warrior.hp_bonus, 0);
 
         let settler = world.unit_types.get_by_name("settler").unwrap();
         assert_eq!(settler.attack, 0);

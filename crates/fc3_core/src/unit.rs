@@ -43,6 +43,9 @@ pub struct UnitStore {
     // Combat
     pub hp: Vec<i32>,
     pub max_hp: Vec<i32>,
+    /// The unit's level of experience: its place among the levels that the mod
+    /// has defined, the lowest at 0
+    pub experience: Vec<u8>,
 
     // Status
     pub fortified: Vec<bool>,
@@ -79,6 +82,7 @@ impl UnitStore {
             max_movement: Vec::new(),
             hp: Vec::new(),
             max_hp: Vec::new(),
+            experience: Vec::new(),
             fortified: Vec::new(),
             has_moved: Vec::new(),
             skipped: Vec::new(),
@@ -112,6 +116,7 @@ impl UnitStore {
         self.max_movement.push(0);
         self.hp.push(0);
         self.max_hp.push(0);
+        self.experience.push(0);
         self.fortified.push(false);
         self.has_moved.push(false);
         self.skipped.push(false);
@@ -125,6 +130,8 @@ impl UnitStore {
 
     /// Puts a new unit into a slot that holds none, with the stats of the
     /// `template` unit type and nothing left of the unit that was there before.
+    /// It has no experience yet, and so only the hit points that are the type's
+    /// own: `World::spawn_unit` gives it a level and what comes with it.
     fn occupy(
         &mut self,
         i: usize,
@@ -140,8 +147,9 @@ impl UnitStore {
         self.position[i] = position;
         self.movement[i] = scaled_movement;
         self.max_movement[i] = scaled_movement;
-        self.hp[i] = template.max_hp;
-        self.max_hp[i] = template.max_hp;
+        self.hp[i] = template.hp_bonus;
+        self.max_hp[i] = template.hp_bonus;
+        self.experience[i] = 0;
         self.fortified[i] = false;
         self.has_moved[i] = false;
         self.skipped[i] = false;
@@ -159,8 +167,10 @@ impl UnitStore {
     }
 
     /// Spawns a new unit, reusing a free-list slot if available.
-    /// Copies stats from the `template` unit type.
-    pub fn spawn(
+    /// Copies stats from the `template` unit type. A unit of the game is put on
+    /// the map with `World::spawn_unit`, which has this done and then gives the
+    /// unit its level of experience.
+    pub(crate) fn spawn(
         &mut self,
         unit_type_id: UnitTypeId,
         owner: PlayerId,
@@ -303,7 +313,7 @@ mod tests {
             attack: 1,
             defense: 1,
             movement: 1,
-            max_hp: 3,
+            hp_bonus: 3,
             cost: 10,
             class: "land".to_string(),
             traits: vec![],

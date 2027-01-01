@@ -198,7 +198,6 @@ fn test_combat_unequal_units_swordsman_vs_warrior() {
                         attack = 3,
                         defense = 2,
                         movement = 1,
-                        max_hp = 3,
                         cost = 20,
                         class = "land",
                     })"#,
@@ -210,10 +209,9 @@ fn test_combat_unequal_units_swordsman_vs_warrior() {
         let attacker = {
             let mut world = engine.world().borrow_mut();
             let sid = world.unit_types.get_by_name("swordsman").unwrap().id;
-            let template = world.unit_types.get(sid).unwrap().clone();
             world
-                .units
-                .spawn(sid, PlayerId(0), TileCoord { x: 5, y: 5 }, &template)
+                .spawn_unit(sid, PlayerId(0), TileCoord { x: 5, y: 5 })
+                .unwrap()
         };
         let defender = spawn_warrior(&engine, PlayerId(1), TileCoord { x: 5, y: 6 });
 
@@ -1457,7 +1455,7 @@ fn spawn_rider(engine: &Engine, owner: PlayerId, pos: TileCoord) -> GenId {
         .load(
             r#"if not UnitType.get("rider", "name") then
                 UnitType.define({
-                    name = "rider", attack = 1, defense = 1, movement = 2, max_hp = 2,
+                    name = "rider", attack = 1, defense = 1, movement = 2,
                 })
             end"#,
         )
@@ -1541,7 +1539,7 @@ fn test_a_unit_with_blitz_attacks_for_as_long_as_it_can_move() {
         .lua
         .load(
             r#"UnitType.define({
-                name = "raider", attack = 2, defense = 1, movement = 2, max_hp = 3,
+                name = "raider", attack = 2, defense = 1, movement = 2,
                 traits = { "blitz" },
             })"#,
         )
@@ -1575,6 +1573,17 @@ const WINNING: (i64, i64) = (1_000_000, 1);
 /// points. Returns how often the attacker died, the defender died, the attacker
 /// broke it off and the defender did.
 fn fights(attacker: &str, defender: &str, strengths: (i64, i64), hp: (i32, i32)) -> [u32; 4] {
+    fights_at(attacker, defender, strengths, hp, ("regular", "regular"))
+}
+
+/// The same, between units at the given levels of experience.
+fn fights_at(
+    attacker: &str,
+    defender: &str,
+    strengths: (i64, i64),
+    hp: (i32, i32),
+    experience: (&str, &str),
+) -> [u32; 4] {
     let engine = Engine::new_game(&test_config()).unwrap();
     let fight = format!(
         r#"local counts = {{ 0, 0, 0, 0 }}
@@ -1583,6 +1592,7 @@ fn fights(attacker: &str, defender: &str, strengths: (i64, i64), hp: (i32, i32))
                 attacker_type = "{attacker}", defender_type = "{defender}",
                 attacker_strength = {}, defender_strength = {},
                 attacker_hp = {}, defender_hp = {},
+                attacker_experience = "{}", defender_experience = "{}",
             }})
             local outcome
             if ctx.retreated == "attacker" then
@@ -1602,7 +1612,7 @@ fn fights(attacker: &str, defender: &str, strengths: (i64, i64), hp: (i32, i32))
             counts[outcome] = counts[outcome] + 1
         end
         return counts"#,
-        strengths.0, strengths.1, hp.0, hp.1
+        strengths.0, strengths.1, hp.0, hp.1, experience.0, experience.1
     );
     let counts: Vec<u32> = engine.scripts.lua.load(fight).eval().unwrap();
     [counts[0], counts[1], counts[2], counts[3]]
@@ -1626,6 +1636,27 @@ fn test_a_fast_defender_breaks_off_half_the_fights_it_is_losing_to_a_slower_unit
         (150..=250).contains(&defender_broke_off),
         "{defender_broke_off} of 400"
     );
+}
+
+#[test]
+fn test_the_more_experienced_a_unit_the_likelier_it_is_to_break_off_a_fight() {
+    let broken_off = |level| {
+        let levels = (level, "regular");
+        let [_, _, broke_off, _] = fights_at("scout", "warrior", LOSING, (3, 3), levels);
+        broke_off
+    };
+    // 34, 58 and 66 of a hundred
+    let conscript = broken_off("conscript");
+    let veteran = broken_off("veteran");
+    let elite = broken_off("elite");
+    assert!((96..=176).contains(&conscript), "{conscript} of 400");
+    assert!((192..=272).contains(&veteran), "{veteran} of 400");
+    assert!((224..=304).contains(&elite), "{elite} of 400");
+
+    // It is the experience of the one that gets away that counts
+    let levels = ("regular", "elite");
+    let [_, _, broke_off, _] = fights_at("scout", "warrior", LOSING, (3, 3), levels);
+    assert!((150..=250).contains(&broke_off), "{broke_off} of 400");
 }
 
 #[test]
@@ -2188,7 +2219,7 @@ fn test_whether_a_unit_is_captured_is_a_trait_of_its_type_whatever_its_strength(
         .lua
         .load(
             r#"UnitType.define({
-                name = "wagon", attack = 0, defense = 3, movement = 1, max_hp = 3,
+                name = "wagon", attack = 0, defense = 3, movement = 1,
                 traits = { "capturable" },
             })"#,
         )
