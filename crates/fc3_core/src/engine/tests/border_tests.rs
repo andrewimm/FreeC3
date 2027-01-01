@@ -1,5 +1,6 @@
 use super::*;
 use crate::save::SavedGame;
+use crate::tile::Visibility;
 
 /// A game of two players on a map of grassland, 24 by 24, with the cities that
 /// `cities` lists and the units that `units` does.
@@ -411,6 +412,90 @@ fn test_a_citizen_leaves_a_tile_that_has_become_another_players() {
 
     assert_eq!(owner_at(&engine, 10, 12), Some(1));
     assert!(!works(&engine));
+}
+
+// ── What a player sees of and from their land ───────────────────────────────
+
+/// What the first player sees along a row from `x` on: `#` for a tile in view,
+/// `+` for one seen before, a dot for one never seen.
+fn sight_row(engine: &Engine, y: u32, x: std::ops::RangeInclusive<u32>) -> String {
+    let world = engine.world.borrow();
+    x.map(|x| match world.tiles.get_visibility(PlayerId(0), x, y) {
+        Visibility::Visible => '#',
+        Visibility::Revealed => '+',
+        Visibility::Unseen => '.',
+    })
+    .collect()
+}
+
+#[test]
+fn test_a_player_sees_their_land_and_one_tile_past_its_border() {
+    let engine = game_with_cities(&city("Ur", 0, (12, 12), 0));
+    // The three tiles across the city, and one more on each side
+    assert_eq!(row(&engine, 12, 8..=16), "...aaa...");
+    assert_eq!(sight_row(&engine, 12, 8..=16), "..#####..");
+    assert_eq!(sight_row(&engine, 10, 8..=16), "..#####..");
+    assert_eq!(sight_row(&engine, 9, 8..=16), ".........");
+    // The other player has no land and sees none of it
+    let world = engine.world.borrow();
+    let theirs = world.tiles.player_visibility(PlayerId(1));
+    assert!(theirs.iter().all(|vis| *vis == Visibility::Unseen));
+}
+
+#[test]
+fn test_a_city_with_more_culture_sees_further() {
+    let engine = game_with_cities(&city("Ur", 0, (12, 12), 100));
+    assert_eq!(row(&engine, 12, 7..=17), "..aaaaaaa..");
+    assert_eq!(sight_row(&engine, 12, 6..=18), "..#########..");
+    // The third ring has one tile in the row three above, and the sight of it
+    // is the three tiles of the row beyond
+    assert_eq!(row(&engine, 9, 9..=15), "..aaa..");
+    assert_eq!(sight_row(&engine, 8, 9..=15), ".#####.");
+    assert_eq!(sight_row(&engine, 7, 9..=15), ".......");
+}
+
+#[test]
+fn test_a_border_that_grows_lifts_the_fog_past_it() {
+    let ur = r#"{"name": "Ur", "owner": 0, "at": [12, 12], "culture": 9,
+        "buildings": ["palace"], "producing": "wealth"}"#;
+    let mut engine = game_with_cities(ur);
+    assert_eq!(sight_row(&engine, 12, 8..=16), "..#####..");
+    pass_round(&mut engine);
+    assert_eq!(sight_row(&engine, 12, 8..=16), ".#######.");
+}
+
+#[test]
+fn test_land_that_is_lost_falls_into_the_fog() {
+    let engine = game_with_cities(&city("Ur", 0, (12, 12), 100));
+    assert_eq!(sight_row(&engine, 12, 6..=18), "..#########..");
+    lua::<()>(&engine, r#"City.set(City.all()[1], "culture", 0)"#);
+    engine.settle_changes();
+    assert_eq!(sight_row(&engine, 12, 6..=18), "..++#####++..");
+}
+
+#[test]
+fn test_a_mod_says_how_far_past_the_border_land_shows() {
+    let engine = game_with_cities(&city("Ur", 0, (12, 12), 0));
+    let rule = |range: i32| {
+        format!(
+            r#"register_hook("on_calculate_territory_sight", function(ctx)
+                ctx.range = {range}
+                return ctx
+            end, 900)"#
+        )
+    };
+    lua::<()>(&engine, &rule(3));
+    engine.update_visibility(PlayerId(0));
+    assert_eq!(sight_row(&engine, 12, 6..=18), "..#########..");
+
+    // The land alone, and then not even that
+    let engine = game_with_cities(&city("Ur", 0, (12, 12), 0));
+    lua::<()>(&engine, &rule(0));
+    engine.update_visibility(PlayerId(0));
+    assert_eq!(sight_row(&engine, 12, 8..=16), "..+###+..");
+    lua::<()>(&engine, &rule(-1));
+    engine.update_visibility(PlayerId(0));
+    assert_eq!(sight_row(&engine, 12, 8..=16), "..+++++..");
 }
 
 // ── Saved games, and rules of one's own ─────────────────────────────────────

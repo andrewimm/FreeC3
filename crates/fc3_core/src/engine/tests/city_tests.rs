@@ -1178,10 +1178,14 @@ fn test_city_visibility_persists_without_units() {
         visible_coords.contains(&(6, 5)),
         "adjacent tile should be visible from city"
     );
-    // Border tiles are at distance 2; sight range 2 from border means distance 4 is visible
+    // The city's land is the tiles that touch it, and it shows one tile more
     assert!(
-        visible_coords.contains(&(5, 1)),
-        "tile 4 away from center (2 from border) should be visible"
+        visible_coords.contains(&(5, 3)),
+        "the tile past the city's border should be visible"
+    );
+    assert!(
+        !visible_coords.contains(&(5, 2)),
+        "a tile two past the border should not be visible"
     );
 }
 
@@ -1189,7 +1193,7 @@ fn test_city_visibility_persists_without_units() {
 fn test_city_visibility_combines_with_unit_visibility() {
     let mut engine = Engine::new_game(&test_config()).unwrap();
 
-    // Found city at (5,5) — provides sight range 2 from border tiles
+    // Found city at (5,5): its land shows the tiles around it
     let _city_id = found_city(&mut engine, PlayerId(0), TileCoord { x: 5, y: 5 }, "Rome");
 
     // Spawn warrior at (1,1) — provides sight range 1 (or 2 on hill)
@@ -1220,70 +1224,6 @@ fn test_city_visibility_combines_with_unit_visibility() {
     assert!(
         visible_coords.contains(&(3, 5)),
         "tile at range 2 from city should be visible"
-    );
-}
-
-#[test]
-fn test_city_visibility_extends_from_border() {
-    let mut engine = Engine::new_game(&test_config()).unwrap();
-
-    // Found city at (5,5). Border tiles are at distance 2 (e.g., (5,3)).
-    // Sight range 2 from border means tiles up to distance 4 from center are visible.
-    let _city_id = found_city(&mut engine, PlayerId(0), TileCoord { x: 5, y: 5 }, "Rome");
-
-    // Destroy all units so only city provides vision
-    {
-        let mut world = engine.world.borrow_mut();
-        let ids: Vec<crate::id::UnitId> = world
-            .units
-            .iter_alive()
-            .filter(|&(_, idx)| world.units.owner[idx] == PlayerId(0))
-            .map(|(uid, _)| uid)
-            .collect();
-        for uid in ids {
-            world.units.destroy(uid);
-        }
-    }
-    engine.update_visibility(PlayerId(0));
-
-    let view = engine.player_view(PlayerId(0));
-    let visible_coords: Vec<(u32, u32)> = view
-        .visible_tiles
-        .iter()
-        .filter(|t| t.visibility == crate::tile::Visibility::Visible)
-        .map(|t| (t.coord.x, t.coord.y))
-        .collect();
-
-    // Center should be visible
-    assert!(
-        visible_coords.contains(&(5, 5)),
-        "city center should be visible"
-    );
-
-    // Distance 2 from center (border tile) should be visible
-    assert!(
-        visible_coords.contains(&(5, 3)),
-        "border tile at distance 2 should be visible"
-    );
-
-    // Distance 4 from center (2 from border at (5,3)) should be visible
-    assert!(
-        visible_coords.contains(&(5, 1)),
-        "tile at distance 4 from center should be visible (2 from border)"
-    );
-
-    // Distance 4 along x-axis: border at (7,5), sight +2 = (9,5)
-    assert!(
-        visible_coords.contains(&(9, 5)),
-        "tile at distance 4 along x from center should be visible"
-    );
-
-    // Distance 5 from center should NOT be visible (map is 10x10, (5,0) is distance 5)
-    // Border at (5,3) + sight 2 only reaches (5,1), not (5,0) which is distance 5
-    // Actually (5,0) is at distance 5 from center. No border tile is close enough.
-    assert!(
-        !visible_coords.contains(&(5, 0)),
-        "tile at distance 5 from center should NOT be visible"
     );
 }
 

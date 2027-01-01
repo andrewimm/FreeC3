@@ -1095,36 +1095,6 @@ fn test_unit_sight_range_follows_the_sight_hook() {
 }
 
 #[test]
-fn test_city_sight_range_follows_the_sight_hook() {
-    let mut engine = Engine::new_game(&test_config()).unwrap();
-    engine
-        .world
-        .borrow_mut()
-        .tiles
-        .terrain
-        .fill(crate::tile::Terrain::Grassland);
-    engine
-        .scripts
-        .lua
-        .load(
-            r#"register_hook("on_calculate_city_sight", function(ctx)
-                ctx.range = 0
-                return ctx
-            end, 900)"#,
-        )
-        .exec()
-        .unwrap();
-
-    found_city(&mut engine, PlayerId(0), TileCoord { x: 5, y: 5 }, "Near");
-
-    // Only the city's own radius is seen: its border tiles, and nothing past them
-    let world = engine.world.borrow();
-    let seen = |x, y| world.tiles.get_visibility(PlayerId(0), x, y);
-    assert_eq!(seen(7, 5), crate::tile::Visibility::Visible);
-    assert_eq!(seen(8, 5), crate::tile::Visibility::Unseen);
-}
-
-#[test]
 fn test_sight_rule_that_changes_during_a_turn_counts_at_once() {
     let mut engine = Engine::new_game(&test_config()).unwrap();
     let grassland = crate::tile::Terrain::Grassland;

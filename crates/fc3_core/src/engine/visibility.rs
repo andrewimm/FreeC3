@@ -1,35 +1,21 @@
-use crate::id::CityId;
-use crate::scripting::api_city::city_id_to_lua;
 use crate::tile::{Terrain, Visibility};
 use crate::types::{PlayerId, TileCoord, UnitTypeId};
 
 use super::{terrain_to_str, Engine};
 
-/// The outermost tiles of a city's radius: those at Chebyshev distance 2, without
-/// the four corners.
-const CITY_BORDER: [(i32, i32); 12] = [
-    (-1, -2),
-    (0, -2),
-    (1, -2),
-    (-2, -1),
-    (2, -1),
-    (-2, 0),
-    (2, 0),
-    (-2, 1),
-    (2, 1),
-    (-1, 2),
-    (0, 2),
-    (1, 2),
-];
-
-/// How far a unit or city sees when no rule says otherwise.
+/// How far a unit sees when no rule says otherwise.
 const DEFAULT_SIGHT: i32 = 1;
 
+/// How far past their land a player sees when no rule says otherwise: the land
+/// itself and no further.
+const DEFAULT_TERRITORY_SIGHT: i32 = 0;
+
 impl Engine {
-    /// Updates fog of war visibility for a player based on their units and cities.
+    /// Works out what a player sees: what their units see from where they stand,
+    /// and their land with what the rules let them see past its border.
     pub fn update_visibility(&self, player: PlayerId) {
         // What looks out, from where
-        let (units, cities) = {
+        let units = {
             let world = self.world.borrow();
             let tiles = &world.tiles;
             let units: Vec<(TileCoord, UnitTypeId, Terrain)> = world
@@ -42,13 +28,7 @@ impl Engine {
                     (pos, world.units.unit_type[idx], terrain)
                 })
                 .collect();
-            let cities: Vec<(TileCoord, CityId)> = world
-                .cities
-                .iter_alive()
-                .filter(|&(_, idx)| world.cities.owner[idx] == player)
-                .map(|(city_id, idx)| (world.cities.position[idx], city_id))
-                .collect();
-            (units, cities)
+            units
         };
 
         // The rules are asked while the world is not borrowed, and asked every time:
@@ -69,10 +49,7 @@ impl Engine {
                 (pos, range)
             })
             .collect();
-        let cities: Vec<(TileCoord, i32)> = cities
-            .into_iter()
-            .map(|(pos, city_id)| (pos, self.city_sight(city_id)))
-            .collect();
+        let territory_sight = self.territory_sight(player);
 
         let mut world = self.world.borrow_mut();
         let tiles = &mut world.tiles;
@@ -82,17 +59,18 @@ impl Engine {
             }
         }
 
-        // Tiles that something looks out from: a city does from those on its border
-        let mut sources = units;
-        for (pos, range) in cities {
-            let border = CITY_BORDER
-                .iter()
-                .filter_map(|&(dx, dy)| tiles.offset(pos.x, pos.y, dx, dy));
-            sources.extend(border.map(|tile| (tile, range)));
-        }
-
-        for (pos, range) in sources {
+        for (pos, range) in units {
             tiles.set_visibility_around(player, (pos.x, pos.y), range, Visibility::Visible);
+        }
+        // The player's land looks out from each of its tiles
+        if let Some(range) = territory_sight {
+            let width = tiles.width as usize;
+            for idx in 0..tiles.owner.len() {
+                if tiles.owner[idx] == Some(player) {
+                    let at = ((idx % width) as u32, (idx / width) as u32);
+                    tiles.set_visibility_around(player, at, range, Visibility::Visible);
+                }
+            }
         }
     }
 
@@ -117,25 +95,19 @@ impl Engine {
         ask().unwrap_or(DEFAULT_SIGHT).max(0)
     }
 
-    /// How many tiles past its border a city sees, from the
-    /// `on_calculate_city_sight` hook.
-    fn city_sight(&self, city_id: CityId) -> i32 {
-        let population = {
-            let world = self.world.borrow();
-            world
-                .cities
-                .get(city_id)
-                .map_or(0, |idx| world.cities.population[idx])
-        };
+    /// How many tiles past the border of their land a player sees, from the
+    /// `on_calculate_territory_sight` hook: 0 for the land alone, and `None` if the
+    /// rules leave a negative range, for land that shows its owner nothing.
+    fn territory_sight(&self, player: PlayerId) -> Option<i32> {
         let ask = || -> mlua::Result<i32> {
             let ctx = self.scripts.lua.create_table()?;
-            ctx.set("city_id", city_id_to_lua(city_id))?;
-            ctx.set("population", population)?;
-            ctx.set("range", DEFAULT_SIGHT)?;
+            ctx.set("player_id", player.0)?;
+            ctx.set("range", DEFAULT_TERRITORY_SIGHT)?;
             self.scripts
-                .fire_hook("on_calculate_city_sight", ctx)?
+                .fire_hook("on_calculate_territory_sight", ctx)?
                 .get("range")
         };
-        ask().unwrap_or(DEFAULT_SIGHT).max(0)
+        let range = ask().unwrap_or(DEFAULT_TERRITORY_SIGHT);
+        (range >= 0).then_some(range)
     }
 }
