@@ -1,15 +1,40 @@
--- experience.lua — What fighting has taught a unit: the levels of experience,
--- and what a unit has from the one it is at.
+-- experience.lua — What fighting teaches a unit: the levels of experience, what
+-- a unit has from the one it is at, and how it comes to the next.
 
 -- The levels, from the lowest to the highest. A unit of a level has so many
 -- `hit_points`, besides those that are its type's own. `retreat_chance` is how
 -- likely, of a hundred, a fast unit of the level is to get away from a fight it
--- is losing (combat.lua). A city builds its units at the level that is
--- `initial`.
-Experience.define({ id = "conscript", name = "Conscript", hit_points = 2, retreat_chance = 34 })
-Experience.define({ id = "regular", name = "Regular", hit_points = 3, retreat_chance = 50, initial = true })
-Experience.define({ id = "veteran", name = "Veteran", hit_points = 4, retreat_chance = 58 })
-Experience.define({ id = "elite", name = "Elite", hit_points = 5, retreat_chance = 66 })
+-- is losing (combat.lua). `promotion_odds` says that one won fight in so many
+-- raises a unit of the level to the one above. A city builds its units at the
+-- level that is `initial`.
+Experience.define({
+    id = "conscript",
+    name = "Conscript",
+    hit_points = 2,
+    retreat_chance = 34,
+    promotion_odds = 2,
+})
+Experience.define({
+    id = "regular",
+    name = "Regular",
+    hit_points = 3,
+    retreat_chance = 50,
+    promotion_odds = 4,
+    initial = true,
+})
+Experience.define({
+    id = "veteran",
+    name = "Veteran",
+    hit_points = 4,
+    retreat_chance = 58,
+    promotion_odds = 8,
+})
+Experience.define({
+    id = "elite",
+    name = "Elite",
+    hit_points = 5,
+    retreat_chance = 66,
+})
 
 -- What a unit's level was defined with, nil for a unit that is gone
 function experience_of(unit_id)
@@ -39,3 +64,46 @@ function set_unit_experience(unit_id, level)
     Unit.set(unit_id, "hp", math.max(1, hp + gained))
     return true
 end
+
+-- Raises a unit to the level above its own, which gives it a hit point more
+-- than it had. False for a unit at the highest level.
+function promote_unit(unit_id)
+    local above = next_experience(Unit.get(unit_id, "experience"))
+    return above ~= nil and set_unit_experience(unit_id, above)
+end
+
+-- The turn in which a unit won a fight and was not promoted for it
+Engine.register_attribute("unit", "unrewarded_win", "int", -1)
+
+-- What a unit learns from a fight it comes out of alive. One that has won it,
+-- by destroying the other, has the chance of its level to be promoted: one in
+-- `ctx.promotion_odds`. A mod that makes a promotion likelier or less likely
+-- changes that number in a handler of its own, before the one with this
+-- priority decides.
+PROMOTION_DECIDED = 900
+
+register_hook("on_combat_experience", function(ctx)
+    local level = experience_of(ctx.unit_id)
+    if ctx.won and level then
+        ctx.promotion_odds = level.promotion_odds
+    end
+    return ctx
+end)
+
+-- A unit that won a fight without being promoted for it is promoted by the next
+-- fight it comes through in the same turn, however that one goes.
+register_hook("on_combat_experience", function(ctx)
+    local unit = ctx.unit_id
+    if not next_experience(Unit.get(unit, "experience")) then
+        return ctx
+    end
+    local odds = ctx.promotion_odds
+    local owed = Unit.get(unit, "unrewarded_win") == ctx.turn
+    if owed or (odds and (odds <= 1 or Engine.random(1, math.floor(odds)) == 1)) then
+        promote_unit(unit)
+        Unit.set(unit, "unrewarded_win", -1)
+    elseif ctx.won then
+        Unit.set(unit, "unrewarded_win", ctx.turn)
+    end
+    return ctx
+end, PROMOTION_DECIDED)

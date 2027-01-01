@@ -285,6 +285,12 @@ pub fn format_event(event: &Event) -> String {
         Event::UnitRetreated { unit_id: _, hp } => {
             format!("  A unit breaks off the fight with {hp} HP remaining")
         }
+        Event::UnitPromoted {
+            unit_id: _,
+            experience,
+        } => {
+            format!("  A unit is promoted to {experience}")
+        }
         Event::CityGrew {
             city_id: _,
             new_population,
@@ -820,6 +826,10 @@ mod tests {
             Event::UnitRetreated {
                 unit_id: id0,
                 hp: 1,
+            },
+            Event::UnitPromoted {
+                unit_id: id0,
+                experience: "veteran".to_string(),
             },
             Event::UnitCaptured {
                 unit_id: id1,

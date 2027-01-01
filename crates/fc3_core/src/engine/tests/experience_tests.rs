@@ -261,3 +261,381 @@ fn test_the_level_of_a_unit_survives_saving_and_loading() {
     let loaded = Engine::load_game(&SavedGame::from_json(&saved.to_json()).unwrap()).unwrap();
     standing_is(&loaded, warrior, "veteran", 1, 4);
 }
+
+// ── Promotion ───────────────────────────────────────────────────────────────
+
+/// Two warriors side by side, the first player's to the west, and the fight
+/// fixed: the `winner`, "attacker" or "defender", wins every round of it.
+fn duel(winner: &str, attacker: &str, defender: &str) -> (Engine, UnitId, UnitId) {
+    let scenario = format!(
+        r#"{{
+            "map": {{"width": 8, "height": 6}},
+            "players": [{{}}, {{}}],
+            "units": [
+                {{"type": "warrior", "owner": 0, "at": [2, 2]{attacker}}},
+                {{"type": "warrior", "owner": 1, "at": [3, 2]{defender}}}
+            ]
+        }}"#
+    );
+    let engine = Engine::load_json(&scenario).unwrap();
+    fix_fights(&engine, winner);
+    let units: Vec<UnitId> = {
+        let world = engine.world.borrow();
+        world.units.iter_alive().map(|(id, _)| id).collect()
+    };
+    (engine, units[0], units[1])
+}
+
+/// Has one side win every round of every fight from here on.
+fn fix_fights(engine: &Engine, winner: &str) {
+    let loser = if winner == "attacker" {
+        "defender"
+    } else {
+        "attacker"
+    };
+    let rule = format!(
+        r#"register_hook("on_calculate_combat_strength", function(ctx)
+            ctx.{winner}_strength = 1
+            ctx.{loser}_strength = 0
+            return ctx
+        end, COMBAT_BONUSES_APPLIED + 1)"#
+    );
+    engine.scripts.lua.load(rule).exec().unwrap();
+}
+
+/// Says how many won fights it takes a unit of a level to be promoted: one, so
+/// that it always is, or so many that it never is.
+fn set_odds(engine: &Engine, level: &str, odds: i64) {
+    let chunk = format!(r#"Experience.get("{level}").promotion_odds = {odds}"#);
+    engine.scripts.lua.load(chunk).exec().unwrap();
+}
+
+const NEVER: i64 = 1_000_000_000;
+
+fn attack(engine: &mut Engine, attacker: UnitId, target: (u32, u32)) -> Vec<Event> {
+    let target = TileCoord {
+        x: target.0,
+        y: target.1,
+    };
+    let order = Command::Attack {
+        unit_id: attacker,
+        target,
+    };
+    let result = engine.submit_command(PlayerId(0), order);
+    assert!(result.is_ok(), "{:?}", result.errors);
+    result.events
+}
+
+/// The promotions among some events: who was raised to what.
+fn promotions(events: &[Event]) -> Vec<(UnitId, &str)> {
+    let mut promotions = Vec::new();
+    for event in events {
+        if let Event::UnitPromoted {
+            unit_id,
+            experience,
+        } = event
+        {
+            promotions.push((*unit_id, experience.as_str()));
+        }
+    }
+    promotions
+}
+
+#[test]
+fn test_a_unit_that_wins_a_fight_may_be_promoted() {
+    let (mut engine, attacker, _) = duel("attacker", "", "");
+    set_odds(&engine, "regular", 1);
+
+    let events = attack(&mut engine, attacker, (3, 2));
+
+    // With the hit point of the new level on top of those it had
+    standing_is(&engine, attacker, "veteran", 4, 4);
+    assert_eq!(promotions(&events), [(attacker, "veteran")]);
+    // It is told after the fight is over, and before the unit takes the tile
+    let place = |wanted: fn(&Event) -> bool| events.iter().position(wanted).unwrap();
+    let destroyed = place(|event| matches!(event, Event::UnitDestroyed { .. }));
+    let promoted = place(|event| matches!(event, Event::UnitPromoted { .. }));
+    let moved = place(|event| matches!(event, Event::UnitMoved { .. }));
+    assert!(destroyed < promoted && promoted < moved, "{events:?}");
+}
+
+#[test]
+fn test_a_wounded_unit_that_is_promoted_gains_the_hit_point_at_once() {
+    let (mut engine, attacker, _) = duel("attacker", r#", "hp": 1"#, "");
+    set_odds(&engine, "regular", 1);
+
+    attack(&mut engine, attacker, (3, 2));
+
+    standing_is(&engine, attacker, "veteran", 2, 4);
+}
+
+#[test]
+fn test_a_defender_that_wins_is_promoted_like_an_attacker() {
+    let (mut engine, attacker, defender) = duel("defender", "", r#", "hp": 2"#);
+    set_odds(&engine, "regular", 1);
+
+    let events = attack(&mut engine, attacker, (3, 2));
+
+    standing_is(&engine, defender, "veteran", 3, 4);
+    assert_eq!(promotions(&events), [(defender, "veteran")]);
+}
+
+#[test]
+fn test_a_win_does_not_always_bring_a_promotion() {
+    let (mut engine, attacker, _) = duel("attacker", "", "");
+    set_odds(&engine, "regular", NEVER);
+
+    let events = attack(&mut engine, attacker, (3, 2));
+
+    standing_is(&engine, attacker, "regular", 3, 3);
+    assert_eq!(promotions(&events), []);
+}
+
+#[test]
+fn test_every_level_is_promoted_from_at_its_own_odds() {
+    let (engine, warrior) = game_with_a_warrior("");
+    // Each win in a turn of its own, by a unit put back to where it was
+    let promoted_of_400 = |level: &str| -> u32 {
+        let chunk = format!(
+            r#"local promoted = 0
+            for turn = 1, 400 do
+                Unit.set(unit, "experience", "{level}")
+                Unit.set(unit, "unrewarded_win", -1)
+                fire_hook("on_combat_experience", {{ unit_id = unit, won = true, turn = turn }})
+                if Unit.get(unit, "experience") ~= "{level}" then
+                    promoted = promoted + 1
+                end
+            end
+            return promoted"#
+        );
+        with_unit(&engine, warrior, &chunk)
+    };
+    // One in two, one in four, one in eight, and nothing above the highest
+    let conscript = promoted_of_400("conscript");
+    let regular = promoted_of_400("regular");
+    let veteran = promoted_of_400("veteran");
+    assert!((160..=240).contains(&conscript), "{conscript} of 400");
+    assert!((65..=135).contains(&regular), "{regular} of 400");
+    assert!((25..=75).contains(&veteran), "{veteran} of 400");
+    assert_eq!(promoted_of_400("elite"), 0);
+}
+
+#[test]
+fn test_a_unit_at_the_highest_level_is_not_promoted() {
+    let (mut engine, attacker, _) = duel("attacker", r#", "experience": "elite""#, "");
+
+    let events = attack(&mut engine, attacker, (3, 2));
+
+    standing_is(&engine, attacker, "elite", 5, 5);
+    assert_eq!(promotions(&events), []);
+}
+
+#[test]
+fn test_a_unit_rises_one_level_at_a_time() {
+    let (mut engine, attacker, _) = duel("attacker", r#", "experience": "conscript""#, "");
+    for level in ["conscript", "regular", "veteran"] {
+        set_odds(&engine, level, 1);
+    }
+
+    let events = attack(&mut engine, attacker, (3, 2));
+
+    standing_is(&engine, attacker, "regular", 3, 3);
+    assert_eq!(promotions(&events), [(attacker, "regular")]);
+}
+
+#[test]
+fn test_a_fight_that_is_not_won_brings_no_promotion() {
+    let (engine, warrior) = game_with_a_warrior("");
+    set_odds(&engine, "regular", 1);
+    let level: String = with_unit(
+        &engine,
+        warrior,
+        r#"fire_hook("on_combat_experience", { unit_id = unit, won = false, turn = 1 })
+        return Unit.get(unit, "experience")"#,
+    );
+    assert_eq!(level, "regular");
+}
+
+/// A unit wins a fight in turn 1 without being promoted for it, and then comes
+/// through another in the given turn without winning it. Returns its level.
+fn level_after_an_unrewarded_win(next_fight_in_turn: u32) -> String {
+    let (engine, warrior) = game_with_a_warrior("");
+    set_odds(&engine, "regular", NEVER);
+    let chunk = format!(
+        r#"fire_hook("on_combat_experience", {{ unit_id = unit, won = true, turn = 1 }})
+        assert(Unit.get(unit, "experience") == "regular")
+        fire_hook("on_combat_experience", {{ unit_id = unit, won = false, turn = {next_fight_in_turn} }})
+        return Unit.get(unit, "experience")"#
+    );
+    with_unit(&engine, warrior, &chunk)
+}
+
+#[test]
+fn test_a_win_without_a_promotion_is_made_good_by_the_next_fight_of_the_turn() {
+    assert_eq!(level_after_an_unrewarded_win(1), "veteran");
+}
+
+#[test]
+fn test_a_win_without_a_promotion_is_forgotten_with_the_turn() {
+    assert_eq!(level_after_an_unrewarded_win(2), "regular");
+}
+
+#[test]
+fn test_a_promotion_that_was_owed_is_owed_no_longer() {
+    let (engine, warrior) = game_with_a_warrior("");
+    for level in ["regular", "veteran"] {
+        set_odds(&engine, level, NEVER);
+    }
+    // Won, won and so promoted, and then a third fight that is not won
+    let level: String = with_unit(
+        &engine,
+        warrior,
+        r#"fire_hook("on_combat_experience", { unit_id = unit, won = true, turn = 1 })
+        fire_hook("on_combat_experience", { unit_id = unit, won = true, turn = 1 })
+        assert(Unit.get(unit, "experience") == "veteran")
+        fire_hook("on_combat_experience", { unit_id = unit, won = false, turn = 1 })
+        return Unit.get(unit, "experience")"#,
+    );
+    assert_eq!(level, "veteran");
+}
+
+#[test]
+fn test_a_defender_that_beats_two_attackers_in_a_turn_is_promoted() {
+    let scenario = r#"{
+        "map": {"width": 8, "height": 6},
+        "players": [{}, {}],
+        "units": [
+            {"type": "warrior", "owner": 0, "at": [2, 2]},
+            {"type": "warrior", "owner": 0, "at": [2, 3]},
+            {"type": "warrior", "owner": 1, "at": [3, 2]}
+        ]
+    }"#;
+    let mut engine = Engine::load_json(scenario).unwrap();
+    fix_fights(&engine, "defender");
+    set_odds(&engine, "regular", NEVER);
+    let units: Vec<UnitId> = {
+        let world = engine.world.borrow();
+        world.units.iter_alive().map(|(id, _)| id).collect()
+    };
+    let defender = units[2];
+
+    let first = attack(&mut engine, units[0], (3, 2));
+    assert_eq!(promotions(&first), []);
+    let second = attack(&mut engine, units[1], (3, 2));
+    assert_eq!(promotions(&second), [(defender, "veteran")]);
+    standing_is(&engine, defender, "veteran", 4, 4);
+}
+
+#[test]
+fn test_the_rules_are_told_who_came_out_of_a_fight_and_how() {
+    let (mut engine, attacker, _) = duel("attacker", "", "");
+    engine
+        .scripts
+        .lua
+        .load(
+            r#"told = {}
+            register_hook("on_combat_experience", function(ctx)
+                told[#told + 1] = string.format("%d %s %s %s %s %d %d", ctx.unit_id, ctx.unit_type,
+                    ctx.role, tostring(ctx.won), ctx.opponent_type, ctx.opponent_owner, ctx.turn)
+                return ctx
+            end)"#,
+        )
+        .exec()
+        .unwrap();
+
+    attack(&mut engine, attacker, (3, 2));
+
+    let told: Vec<String> = engine.scripts.lua.load("return told").eval().unwrap();
+    let turn = engine.current_turn();
+    let expected = format!(
+        "{} warrior attacker true warrior 1 {turn}",
+        lua_id(attacker)
+    );
+    assert_eq!(told, [expected]);
+}
+
+#[test]
+fn test_both_units_of_a_fight_that_is_broken_off_come_out_of_it_without_a_win() {
+    let scenario = r#"{
+        "map": {"width": 8, "height": 6},
+        "players": [{}, {}],
+        "units": [
+            {"type": "warrior", "owner": 0, "at": [2, 2]},
+            {"type": "scout", "owner": 1, "at": [3, 2]}
+        ]
+    }"#;
+    let mut engine = Engine::load_json(scenario).unwrap();
+    // The scout holds its own just well enough to get away, which it always does
+    engine
+        .scripts
+        .lua
+        .load(
+            r#"Experience.get("regular").retreat_chance = 100
+            register_hook("on_calculate_combat_strength", function(ctx)
+                ctx.attacker_strength = 1000000
+                ctx.defender_strength = 1
+                return ctx
+            end, COMBAT_BONUSES_APPLIED + 1)
+            told = {}
+            register_hook("on_combat_experience", function(ctx)
+                told[#told + 1] = ctx.role .. " " .. tostring(ctx.won) .. " " .. ctx.opponent_type
+                return ctx
+            end)"#,
+        )
+        .exec()
+        .unwrap();
+    set_odds(&engine, "regular", 1);
+    let attacker = engine.world.borrow().units.iter_alive().next().unwrap().0;
+
+    let events = attack(&mut engine, attacker, (3, 2));
+
+    let retreated = |event: &Event| matches!(event, Event::UnitRetreated { .. });
+    assert!(events.iter().any(retreated), "{events:?}");
+    let told: Vec<String> = engine.scripts.lua.load("return told").eval().unwrap();
+    assert_eq!(told, ["attacker false scout", "defender false warrior"]);
+    assert_eq!(promotions(&events), []);
+}
+
+#[test]
+fn test_a_mod_can_change_the_odds_of_a_promotion() {
+    let (mut engine, attacker, _) = duel("attacker", "", "");
+    set_odds(&engine, "regular", NEVER);
+    // Say, for a people that learns faster from its fights
+    engine
+        .scripts
+        .lua
+        .load(
+            r#"register_hook("on_combat_experience", function(ctx)
+                if ctx.promotion_odds and ctx.player_id == 0 then
+                    ctx.promotion_odds = ctx.promotion_odds // 1000000000
+                end
+                return ctx
+            end, PROMOTION_DECIDED - 1)"#,
+        )
+        .exec()
+        .unwrap();
+
+    let events = attack(&mut engine, attacker, (3, 2));
+
+    assert_eq!(promotions(&events), [(attacker, "veteran")]);
+}
+
+#[test]
+fn test_a_win_that_is_owed_a_promotion_survives_saving_and_loading() {
+    let (mut engine, attacker, _) = duel("attacker", "", "");
+    set_odds(&engine, "regular", NEVER);
+    attack(&mut engine, attacker, (3, 2));
+
+    let saved = engine.save_game().unwrap();
+    let loaded = Engine::load_game(&SavedGame::from_json(&saved.to_json()).unwrap()).unwrap();
+
+    let (owed, turn): (i64, i64) = (
+        with_unit(
+            &loaded,
+            attacker,
+            r#"return Unit.get(unit, "unrewarded_win")"#,
+        ),
+        loaded.current_turn().into(),
+    );
+    assert_eq!(owed, turn);
+}

@@ -85,6 +85,9 @@ impl Engine {
             };
             (world.units.owner[idx], world.units.hp[idx])
         };
+        // Who fights, for the one that is left to be told whom it fought
+        let attacker_side = self.side_of(attacker_id);
+        let defender_side = self.side_of(defender_id);
 
         let (final_attacker_hp, final_defender_hp, rounds, movement_cost, defender_retreated) =
             match self.fight(attacker_id, defender_id) {
@@ -156,6 +159,9 @@ impl Engine {
                 (attacker_id, final_attacker_hp)
             };
             events.push(Event::UnitRetreated { unit_id, hp });
+            // Both have come through it, and neither has won
+            self.learn_from_fight(attacker_id, "attacker", false, &defender_side, &mut events);
+            self.learn_from_fight(defender_id, "defender", false, &attacker_side, &mut events);
             return CommandResult::with_events(events);
         };
         events.push(Event::CombatResolved {
@@ -168,6 +174,12 @@ impl Engine {
             unit_id: loser_id,
             at: loser_pos,
         });
+        let (role, beaten) = if attacker_won {
+            ("attacker", &defender_side)
+        } else {
+            ("defender", &attacker_side)
+        };
+        self.learn_from_fight(winner_id, role, true, beaten, &mut events);
 
         // The attacker takes the tile once nobody is left to hold it, and with it
         // the units there that cannot defend themselves and a city that stands
@@ -191,6 +203,65 @@ impl Engine {
         }
 
         CommandResult::with_events(events)
+    }
+
+    /// The name of a unit's type and its owner, for a unit that is there.
+    fn side_of(&self, unit_id: UnitId) -> Option<(String, PlayerId)> {
+        let world = self.world.borrow();
+        let idx = world.units.get(unit_id)?;
+        let unit_type = world.unit_types.get(world.units.unit_type[idx])?;
+        Some((unit_type.name.clone(), world.units.owner[idx]))
+    }
+
+    /// Tells the rules that a unit has come out of a fight alive
+    /// (`on_combat_experience`): as the attacker or the defender, having `won`
+    /// it by destroying the `opponent` or not. What it has learned from the
+    /// fight is theirs to say. Where they have raised its level of experience,
+    /// the players are told.
+    fn learn_from_fight(
+        &self,
+        unit_id: UnitId,
+        role: &str,
+        won: bool,
+        opponent: &Option<(String, PlayerId)>,
+        events: &mut Vec<Event>,
+    ) {
+        let level = || {
+            let world = self.world.borrow();
+            let idx = world.units.get(unit_id)?;
+            Some(world.units.experience[idx])
+        };
+        let (Some(before), Some((unit_type, owner))) = (level(), self.side_of(unit_id)) else {
+            return;
+        };
+        let context = || -> mlua::Result<Table> {
+            let ctx = self.scripts.lua.create_table()?;
+            ctx.set("unit_id", unit_id_to_lua(unit_id))?;
+            ctx.set("unit_type", unit_type.as_str())?;
+            ctx.set("player_id", owner.0)?;
+            ctx.set("role", role)?;
+            ctx.set("won", won)?;
+            if let Some((opponent_type, opponent_owner)) = opponent {
+                ctx.set("opponent_type", opponent_type.as_str())?;
+                ctx.set("opponent_owner", opponent_owner.0)?;
+            }
+            ctx.set("turn", self.turn_state.turn_number)?;
+            Ok(ctx)
+        };
+        // Errors in the rules are ignored, as for other hooks
+        if let Ok(ctx) = context() {
+            let _ = self.scripts.fire_hook("on_combat_experience", ctx);
+        }
+
+        let world = self.world.borrow();
+        let promoted = level().filter(|&after| after > before);
+        let promoted = promoted.and_then(|after| world.experience_levels.get(after.into()));
+        if let Some(level) = promoted {
+            events.push(Event::UnitPromoted {
+                unit_id,
+                experience: level.id.clone(),
+            });
+        }
     }
 
     /// A unit walks onto a tile beside it that no enemy holds against it any

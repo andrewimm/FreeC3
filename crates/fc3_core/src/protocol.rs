@@ -152,6 +152,12 @@ pub enum Event {
         unit_id: UnitId,
         hp: i32,
     },
+    /// A fight has raised a unit to a higher level of experience, the one with
+    /// this id.
+    UnitPromoted {
+        unit_id: UnitId,
+        experience: String,
+    },
     CityGrew {
         city_id: CityId,
         new_population: i32,
@@ -684,6 +690,10 @@ mod tests {
             Event::UnitRetreated {
                 unit_id: id0,
                 hp: 1,
+            },
+            Event::UnitPromoted {
+                unit_id: id0,
+                experience: "veteran".to_string(),
             },
             Event::UnitCaptured {
                 unit_id: id1,
