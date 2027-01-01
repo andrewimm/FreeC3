@@ -40,6 +40,19 @@ If a task seems to require breaking one of these, stop and raise it.
 
 A game is played at one level (`mods/base/difficulty.lua`), and a level holds two sets of the same constants: `human` for the players that people play, `ai` for those the computer plays. A rule that a level changes reads its number with `difficulty_constants(player)`, never from a global, and a new such number gets a standard value there and its value at each level. Levels are defined with `define_difficulty_level`, which fills in the standard value of whatever a level does not mention; a mod can add a level or define one again with it. The engine only knows which level the game has and which players are human (`GameConfig.difficulty`, `GameConfig.human_players`).
 
+## Combat
+
+A unit attacks a tile beside it (`Command::Attack`), and the rules in `mods/base/combat.lua` decide the rest in hooks, fired in this order:
+
+- `on_can_attack`: whether the unit may attack that tile. Also asked when the available commands are listed.
+- `on_calculate_combat_strength`: what each side fights with. It is fired for every unit that might answer the attack, so a handler changes the context and nothing else.
+- `on_choose_defender`: which of the enemy units on the tile answers.
+- `on_pre_combat` (may cancel the fight, and says what the attack costs in movement), `on_resolve_combat` (the rounds) and `on_post_combat`.
+
+Bonuses are percentages of a unit's strength and add up. A handler gives one with `add_defense_bonus(ctx, percent)` or `add_attack_bonus`, and never multiplies a strength itself. A fight can end with both units standing (`ctx.retreated`, `Event::UnitRetreated`).
+
+A unit type's `class` says where it lives: "land", "sea" or "air". Whether a unit can fight is read from its strengths, not from its class.
+
 ## Saved games
 
 `Engine::save_game()` and `Engine::load_game()` turn a game into a `SavedGame` (`save.rs`) and back; the binaries read and write it as JSON. The one format serves whole games and scenarios written by hand. Nearly every field has a default, so a test states only what it is about:
