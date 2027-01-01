@@ -306,6 +306,12 @@ pub struct SavedCity {
     pub idle_citizens: Option<i32>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub buildings: Vec<String>,
+    /// The culture the city has gathered
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub culture: i32,
+    /// The turn it was founded in. Default: before the game began.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub founded: u32,
 }
 
 /// What a city builds: `{"unit": "warrior"}`, `{"building": "granary"}` or

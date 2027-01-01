@@ -17,7 +17,7 @@ fn handlers_table(lua: &Lua) -> LuaResult<Table> {
 pub fn register(lua: &Lua) -> LuaResult<()> {
     let building_table = lua.create_table()?;
 
-    // Building.define({ id, name, cost, maintenance, requires, can_produce, on_complete })
+    // Building.define({ id, name, cost, maintenance, requires, culture, can_produce, on_complete })
     building_table.set(
         "define",
         lua.create_function(|lua, table: Table| {
@@ -28,6 +28,7 @@ pub fn register(lua: &Lua) -> LuaResult<()> {
             let cost: i32 = table.get("cost").unwrap_or(60);
             let maintenance: i32 = table.get("maintenance").unwrap_or(0);
             let requires: Vec<String> = table.get("requires").unwrap_or_default();
+            let culture: i32 = table.get("culture").unwrap_or(0);
 
             // Store callbacks in __building_handlers[id]
             let handlers = handlers_table(lua)?;
@@ -49,6 +50,7 @@ pub fn register(lua: &Lua) -> LuaResult<()> {
                 cost,
                 maintenance,
                 requires,
+                culture,
             });
 
             Ok(())
@@ -68,6 +70,7 @@ pub fn register(lua: &Lua) -> LuaResult<()> {
                     result.set("name", def.name.as_str())?;
                     result.set("cost", def.cost)?;
                     result.set("maintenance", def.maintenance)?;
+                    result.set("culture", def.culture)?;
                     let requires =
                         lua.create_sequence_from(def.requires.iter().map(String::as_str))?;
                     result.set("requires", requires)?;

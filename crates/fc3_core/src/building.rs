@@ -10,6 +10,9 @@ pub struct BuildingDef {
     pub cost: i32,
     pub maintenance: i32,
     pub requires: Vec<String>,
+    /// The culture it adds each turn to the city it stands in
+    #[serde(default)]
+    pub culture: i32,
 }
 
 /// Registry of all defined buildings.
@@ -62,6 +65,7 @@ mod tests {
             cost: 60,
             maintenance: 1,
             requires: vec!["pottery".to_string()],
+            culture: 0,
         };
         assert!(reg.register(building));
         let b = reg.get("granary").unwrap();
@@ -86,6 +90,7 @@ mod tests {
             cost: 10,
             maintenance: 0,
             requires: vec![],
+            culture: 0,
         });
         let replaced = reg.register(BuildingDef {
             id: "test".to_string(),
@@ -93,6 +98,7 @@ mod tests {
             cost: 20,
             maintenance: 1,
             requires: vec![],
+            culture: 0,
         });
         assert!(!replaced);
         assert_eq!(reg.get("test").unwrap().name, "Test V2");
@@ -108,6 +114,7 @@ mod tests {
             cost: 200,
             maintenance: 0,
             requires: vec![],
+            culture: 0,
         });
         reg.register(BuildingDef {
             id: "granary".to_string(),
@@ -115,6 +122,7 @@ mod tests {
             cost: 60,
             maintenance: 1,
             requires: vec!["pottery".to_string()],
+            culture: 0,
         });
         assert_eq!(reg.all().len(), 2);
     }
@@ -128,6 +136,7 @@ mod tests {
             cost: 80,
             maintenance: 1,
             requires: vec!["alphabet".to_string()],
+            culture: 0,
         });
         let lib = reg.get("library").unwrap();
         assert_eq!(lib.requires, vec!["alphabet".to_string()]);

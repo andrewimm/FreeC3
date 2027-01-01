@@ -185,6 +185,8 @@ mod tests {
             production_cost: None,
             food_growth_threshold: None,
             buildings: None,
+            culture: None,
+            culture_per_turn: None,
         };
         let city_id = city.id;
         assert!(matches!(

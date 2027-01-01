@@ -47,6 +47,9 @@ pub fn register(lua: &Lua) -> LuaResult<()> {
                 "shields_per_turn" => Value::Integer(world.cities.shields_per_turn[idx] as i64),
                 "commerce_per_turn" => Value::Integer(world.cities.commerce_per_turn[idx] as i64),
                 "production_cost" => Value::Integer(world.cities.production_cost[idx] as i64),
+                "culture" => Value::Integer(world.cities.culture[idx] as i64),
+                "culture_per_turn" => Value::Integer(world.cities.culture_per_turn[idx] as i64),
+                "founded" => Value::Integer(world.cities.founded[idx] as i64),
                 "producing" => match &world.cities.producing[idx] {
                     Some(crate::city::ProductionItem::Unit { unit_type_id }) => {
                         match world.unit_types.get(*unit_type_id) {
@@ -89,6 +92,7 @@ pub fn register(lua: &Lua) -> LuaResult<()> {
                 "population" => &mut cities.population[idx],
                 "food_stockpile" => &mut cities.food_stockpile[idx],
                 "shield_stockpile" => &mut cities.shield_stockpile[idx],
+                "culture" => &mut cities.culture[idx],
                 _ => return Ok(false),
             };
             let stored = assign(slot, value.as_integer().map(|v| v as i32));
@@ -149,6 +153,7 @@ pub fn register(lua: &Lua) -> LuaResult<()> {
             };
 
             let city_id = world.cities.spawn(name.clone(), player, pos);
+            world.cities.founded[city_id.index as usize] = world.turn;
 
             // The new city owns the tiles in its radius
             for tile in Engine::city_radius_static(&world.tiles, pos) {

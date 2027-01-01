@@ -582,6 +582,8 @@ mod tests {
             production_cost: None,
             food_growth_threshold: None,
             buildings: None,
+            culture: None,
+            culture_per_turn: None,
         });
         let rendered = render_ascii(&view, 5, 3);
         assert!(rendered.contains('^'), "Should show city as ^");
@@ -615,6 +617,8 @@ mod tests {
             production_cost: None,
             food_growth_threshold: None,
             buildings: None,
+            culture: None,
+            culture_per_turn: None,
         });
         let rendered = render_ascii(&view, 5, 3);
         // Should contain ANSI background escape codes for owned tiles

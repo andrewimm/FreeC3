@@ -6,6 +6,7 @@ Building.define({
     cost = 200,
     maintenance = 0,
     requires = {},
+    culture = 1,
     can_produce = function(ctx)
         ctx.blocked = true
         ctx.reason = "cannot build Palace"
@@ -37,6 +38,26 @@ Building.define({
     cost = 40,
     maintenance = 1,
     requires = {},
+})
+
+-- Temples and libraries are what a young city has to gather culture with: see
+-- culture.lua for what culture is, and borders.lua for what it gives a city
+Building.define({
+    id = "temple",
+    name = "Temple",
+    cost = 60,
+    maintenance = 1,
+    requires = {"ceremonial_burial"},
+    culture = 2,
+})
+
+Building.define({
+    id = "library",
+    name = "Library",
+    cost = 80,
+    maintenance = 1,
+    requires = {"literature"},
+    culture = 3,
 })
 
 -- Auto-add Palace when founding the player's first city

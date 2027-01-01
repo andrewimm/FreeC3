@@ -418,6 +418,8 @@ fn saved_cities(cities: &CityStore, unit_types: &UnitTypeRegistry) -> Vec<SavedC
         worked_tiles,
         idle_citizens,
         buildings,
+        culture,
+        founded,
         // The handles, as for the units
         generation: _,
         alive: _,
@@ -428,6 +430,7 @@ fn saved_cities(cities: &CityStore, unit_types: &UnitTypeRegistry) -> Vec<SavedC
         growth_threshold: _,
         shields_per_turn: _,
         commerce_per_turn: _,
+        culture_per_turn: _,
         // Empty: mods have no way yet to give cities attributes. Once they
         // have, the attributes are saved as those of the units are.
         dynamic: _,
@@ -460,6 +463,8 @@ fn saved_cities(cities: &CityStore, unit_types: &UnitTypeRegistry) -> Vec<SavedC
             worked_tiles: Some(worked.map(|&tile| tile.into()).collect()),
             idle_citizens: Some(idle_citizens[idx]),
             buildings: buildings[idx].clone(),
+            culture: culture[idx],
+            founded: founded[idx],
         }
     };
     cities.iter_alive().map(saved).collect()
@@ -780,6 +785,8 @@ fn restore_city(world: &mut World, city: &SavedCity) -> Result<CityId, LoadError
         worked_tiles,
         idle_citizens,
         buildings,
+        culture,
+        founded,
     } = city;
     let what = format!("the city {name}");
     let owner = player(world, *owner, &what)?;
@@ -848,6 +855,8 @@ fn restore_city(world: &mut World, city: &SavedCity) -> Result<CityId, LoadError
     cities.producing[idx] = producing;
     cities.production_cost[idx] = production_cost.unwrap_or(cost);
     cities.buildings[idx] = buildings.clone();
+    cities.culture[idx] = *culture;
+    cities.founded[idx] = *founded;
 
     // Citizens that the save gives no place are put to work by the rules, when
     // the engine brings the city up to date

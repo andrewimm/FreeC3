@@ -491,6 +491,8 @@ mod tests {
             production_cost: Some(10),
             food_growth_threshold: Some(20),
             buildings: Some(vec!["palace".to_string()]),
+            culture: None,
+            culture_per_turn: None,
         }
     }
 

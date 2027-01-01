@@ -424,6 +424,17 @@ impl Engine {
         };
         let growth_threshold = ask().unwrap_or(0);
 
+        // And what a turn adds to its culture, which changes with its buildings
+        let ask = || -> mlua::Result<i32> {
+            let ctx = self.scripts.lua.create_table()?;
+            ctx.set("city_id", city_id_to_lua(city_id))?;
+            ctx.set("culture", 0)?;
+            self.scripts
+                .fire_hook("on_calculate_city_culture", ctx)?
+                .get("culture")
+        };
+        let culture_per_turn = ask().unwrap_or(0);
+
         // Update cached yields
         {
             // The yield hooks ran in between and may have removed the city
@@ -435,6 +446,7 @@ impl Engine {
                 world.cities.food_per_turn[city_idx] = total_food;
                 world.cities.shields_per_turn[city_idx] = total_shields;
                 world.cities.commerce_per_turn[city_idx] = total_commerce;
+                world.cities.culture_per_turn[city_idx] = culture_per_turn;
             }
         }
     }
@@ -879,6 +891,45 @@ impl Engine {
         }
 
         events
+    }
+
+    /// Adds a turn's culture to each of a player's cities, as the rules say in the
+    /// `on_city_process_culture` hook, and what the cities gained to the culture of
+    /// the player. Called at the start of a player's turn.
+    pub(super) fn process_city_culture(&self, player: PlayerId) {
+        for city_id in self.cities_of(player) {
+            let state = {
+                let world = self.world.borrow();
+                world.cities.get(city_id).map(|idx| {
+                    let cities = &world.cities;
+                    (cities.culture[idx], cities.culture_per_turn[idx])
+                })
+            };
+            let Some((culture, culture_per_turn)) = state else {
+                continue;
+            };
+            let fire = || -> mlua::Result<i32> {
+                let ctx = self.scripts.lua.create_table()?;
+                ctx.set("city_id", city_id_to_lua(city_id))?;
+                ctx.set("player_id", player.0)?;
+                ctx.set("culture", culture)?;
+                ctx.set("culture_per_turn", culture_per_turn)?;
+                self.scripts
+                    .fire_hook("on_city_process_culture", ctx)?
+                    .get("culture")
+            };
+            let new_culture = fire().unwrap_or(culture);
+            let mut world = self.world.borrow_mut();
+            // The hook ran in between and may have removed the city
+            let Some(idx) = world.cities.get(city_id) else {
+                continue;
+            };
+            world.cities.culture[idx] = new_culture;
+            // What a city gathers, its owner keeps whatever becomes of the city
+            if let Some(owner) = world.players.get_mut(player.0 as usize) {
+                owner.culture += (new_culture - culture).max(0);
+            }
+        }
     }
 
     /// Processes city production for all cities belonging to the given player.

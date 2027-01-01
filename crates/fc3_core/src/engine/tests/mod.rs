@@ -3,6 +3,7 @@ mod city_tests;
 mod civ_tests;
 mod combat_tests;
 mod core_tests;
+mod culture_tests;
 mod destination_tests;
 mod difficulty_tests;
 mod experience_tests;

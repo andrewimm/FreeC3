@@ -58,6 +58,13 @@ pub struct CityStore {
     // Buildings constructed in each city
     pub buildings: Vec<Vec<String>>,
 
+    /// The culture the city has gathered, and what a turn adds to it as the rules
+    /// last gave it
+    pub culture: Vec<i32>,
+    pub culture_per_turn: Vec<i32>,
+    /// The turn the city was founded in: of two cities, the older has the lower
+    pub founded: Vec<u32>,
+
     // Mod-defined attributes
     pub dynamic: DynamicColumns,
 }
@@ -85,6 +92,9 @@ impl CityStore {
             worked_tiles: Vec::new(),
             idle_citizens: Vec::new(),
             buildings: Vec::new(),
+            culture: Vec::new(),
+            culture_per_turn: Vec::new(),
+            founded: Vec::new(),
             dynamic: DynamicColumns::new(),
         }
     }
@@ -114,6 +124,9 @@ impl CityStore {
         self.worked_tiles.push(Vec::new());
         self.idle_citizens.push(0);
         self.buildings.push(Vec::new());
+        self.culture.push(0);
+        self.culture_per_turn.push(0);
+        self.founded.push(0);
         self.dynamic.grow(i + 1);
         i
     }
@@ -137,6 +150,9 @@ impl CityStore {
         self.worked_tiles[i] = Vec::new();
         self.idle_citizens[i] = 0;
         self.buildings[i] = Vec::new();
+        self.culture[i] = 0;
+        self.culture_per_turn[i] = 0;
+        self.founded[i] = 0;
         self.dynamic.reset(i);
         self.count += 1;
         GenId {

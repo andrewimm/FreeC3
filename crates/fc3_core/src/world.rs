@@ -226,6 +226,8 @@ impl World {
             production_cost: producing.map(|_| self.cities.production_cost[idx]),
             food_growth_threshold: Some(self.cities.growth_threshold[idx]),
             buildings: Some(self.cities.buildings[idx].clone()),
+            culture: Some(self.cities.culture[idx]),
+            culture_per_turn: Some(self.cities.culture_per_turn[idx]),
             ..self.foreign_city_snapshot(id, idx)
         }
     }
@@ -249,6 +251,8 @@ impl World {
             production_cost: None,
             food_growth_threshold: None,
             buildings: None,
+            culture: None,
+            culture_per_turn: None,
         }
     }
 

@@ -464,6 +464,9 @@ pub struct CitySnapshot {
     pub production_cost: Option<i32>,
     pub food_growth_threshold: Option<i32>,
     pub buildings: Option<Vec<String>>,
+    /// The culture the city has gathered, and what a turn adds to it
+    pub culture: Option<i32>,
+    pub culture_per_turn: Option<i32>,
 }
 
 /// The portion of the game state visible to a single player.
