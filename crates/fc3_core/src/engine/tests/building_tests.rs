@@ -174,6 +174,11 @@ fn test_building_production_completes_and_adds_to_city() {
         world.cities.buildings[idx].contains(&"granary".to_string()),
         "City should have granary after production completes"
     );
+    assert_eq!(
+        world.cities.building_turns[idx].get("granary"),
+        Some(&2),
+        "the city knows the turn its granary was finished in"
+    );
 
     // Production should be auto-set to next cheapest option
     assert!(

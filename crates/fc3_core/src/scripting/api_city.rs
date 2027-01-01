@@ -240,12 +240,24 @@ pub fn register(lua: &Lua) -> LuaResult<()> {
                 Some(i) => i,
                 None => return Ok(false),
             };
-            if world.cities.buildings[idx].contains(&building_id) {
+            let turn = world.turn;
+            if !world.cities.add_building(idx, &building_id, turn) {
                 return Ok(false);
             }
-            world.cities.buildings[idx].push(building_id);
             world.changed_cities.push(cid);
             Ok(true)
+        })?,
+    )?;
+
+    // City.buildingTurn(city_id_int, building_id) -> the turn in which the city's
+    // building was built, or nil if it has none like it or nobody knows
+    city_table.set(
+        "buildingTurn",
+        lua.create_function(|lua, (cid_int, building_id): (i64, String)| {
+            let world = shared_world(lua)?;
+            let world = world.borrow();
+            let idx = world.cities.get(lua_to_city_id(cid_int));
+            Ok(idx.and_then(|idx| world.cities.building_turns[idx].get(&building_id).copied()))
         })?,
     )?;
 
@@ -261,11 +273,9 @@ pub fn register(lua: &Lua) -> LuaResult<()> {
                 let Some(idx) = world.cities.get(cid) else {
                     return Ok(false);
                 };
-                let buildings = &mut world.cities.buildings[idx];
-                let Some(at) = buildings.iter().position(|b| *b == building_id) else {
+                if !world.cities.remove_building(idx, &building_id) {
                     return Ok(false);
-                };
-                buildings.remove(at);
+                }
                 world.changed_cities.push(cid);
                 world
                     .pending_events

@@ -69,7 +69,7 @@ In `on_combat_experience` the rules promote a unit that has won its fight, by ch
 
 ## Culture and borders
 
-A building has the `culture` its definition gives it. Each turn a city gathers what its buildings add (`on_calculate_city_culture`, then `on_city_process_culture`), and its gain is added to its owner's count, which therefore never falls. The engine keeps a city's culture, what a turn adds and the turn it was founded; `mods/base/culture.lua` and `borders.lua` decide the rest.
+A building has the `culture` its definition gives it, and adds twice that once it has stood a thousand years by the calendar: a city keeps the turn each of its buildings was built in (`City.buildingTurn`, `"built"` in a save). Each turn a city gathers what its buildings add (`on_calculate_city_culture`, then `on_city_process_culture`), and its gain is added to its owner's count, which therefore never falls. The engine keeps a city's culture, what a turn adds and the turn it was founded; `mods/base/culture.lua` and `borders.lua` decide the rest.
 
 A city claims the tiles around it ring by ring (`border_ring`): one ring at first, and one more for each of the `BORDER_THRESHOLDS` that its culture has reached (`border_reach`). Of two players' cities that claim a tile, the one with the tile in the nearer ring has it; culture decides only between rings that are as near, and age after that. `BORDER_TERRAIN_REACH` names the terrains that a border does not cross freely: it reaches two rings into the ocean and no further.
 

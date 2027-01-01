@@ -1,3 +1,5 @@
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Serialize};
 
 use crate::dynamic::DynamicColumns;
@@ -57,6 +59,9 @@ pub struct CityStore {
 
     // Buildings constructed in each city
     pub buildings: Vec<Vec<String>>,
+    /// The turn in which each of a city's buildings was built, under the
+    /// building's id. The rules tell a building's age by it.
+    pub building_turns: Vec<BTreeMap<String, u32>>,
 
     /// The culture the city has gathered, and what a turn adds to it as the rules
     /// last gave it
@@ -92,11 +97,34 @@ impl CityStore {
             worked_tiles: Vec::new(),
             idle_citizens: Vec::new(),
             buildings: Vec::new(),
+            building_turns: Vec::new(),
             culture: Vec::new(),
             culture_per_turn: Vec::new(),
             founded: Vec::new(),
             dynamic: DynamicColumns::new(),
         }
+    }
+
+    /// Puts a building in the city at an index, built in the turn given. False
+    /// if one like it stands there already.
+    pub fn add_building(&mut self, idx: usize, building: &str, turn: u32) -> bool {
+        if self.buildings[idx].iter().any(|b| b == building) {
+            return false;
+        }
+        self.buildings[idx].push(building.to_string());
+        self.building_turns[idx].insert(building.to_string(), turn);
+        true
+    }
+
+    /// Takes a building from the city at an index. False if none like it
+    /// stands there.
+    pub fn remove_building(&mut self, idx: usize, building: &str) -> bool {
+        let Some(at) = self.buildings[idx].iter().position(|b| b == building) else {
+            return false;
+        };
+        self.buildings[idx].remove(at);
+        self.building_turns[idx].remove(building);
+        true
     }
 
     /// Returns the number of living cities.
@@ -124,6 +152,7 @@ impl CityStore {
         self.worked_tiles.push(Vec::new());
         self.idle_citizens.push(0);
         self.buildings.push(Vec::new());
+        self.building_turns.push(BTreeMap::new());
         self.culture.push(0);
         self.culture_per_turn.push(0);
         self.founded.push(0);
@@ -150,6 +179,7 @@ impl CityStore {
         self.worked_tiles[i] = Vec::new();
         self.idle_citizens[i] = 0;
         self.buildings[i] = Vec::new();
+        self.building_turns[i] = BTreeMap::new();
         self.culture[i] = 0;
         self.culture_per_turn[i] = 0;
         self.founded[i] = 0;

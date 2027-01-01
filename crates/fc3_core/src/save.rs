@@ -306,6 +306,11 @@ pub struct SavedCity {
     pub idle_citizens: Option<i32>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub buildings: Vec<String>,
+    /// The turn in which each of the buildings was built, under its name:
+    /// `{"temple": 12}`. Default for a building: the turn the game is at, as if
+    /// it had just been built.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub built: BTreeMap<String, u32>,
     /// The culture the city has gathered
     #[serde(default, skip_serializing_if = "is_zero")]
     pub culture: i32,

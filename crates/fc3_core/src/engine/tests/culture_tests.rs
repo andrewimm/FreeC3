@@ -201,6 +201,152 @@ fn test_only_its_owner_is_shown_the_culture_of_a_city() {
     assert_eq!((foreign.culture, foreign.culture_per_turn), (None, None));
 }
 
+// ── Buildings that have stood a thousand years ──────────────────────────────
+
+/// A game that has reached a turn, with one city of player 0 that has whatever
+/// `fields` says, and the city. Turn 141 is the year 250 AD, and the turns
+/// before it take 20 years each: turn 91 is 750 BC.
+fn game_in_turn(turn: u32, fields: &str) -> (Engine, CityId) {
+    let scenario = format!(
+        r#"{{
+            "map": {{"width": 12, "height": 12}},
+            "players": [{{"gold": 500}}, {{}}],
+            "turn": {turn},
+            "cities": [{{"name": "Ur", "owner": 0, "at": [5, 5]{fields}}}]
+        }}"#
+    );
+    let engine = Engine::load_json(&scenario).unwrap();
+    let city = engine.world.borrow().cities.iter_alive().next().unwrap().0;
+    (engine, city)
+}
+
+fn building_turn(engine: &Engine, city: CityId, building: &str) -> Option<u32> {
+    let lua_id = crate::scripting::api_city::city_id_to_lua(city);
+    let chunk = format!("return City.buildingTurn({lua_id}, '{building}')");
+    engine.scripts.lua.load(&chunk).eval().unwrap()
+}
+
+#[test]
+fn test_a_building_that_has_stood_a_thousand_years_adds_twice_its_culture() {
+    let temple =
+        |built: u32| format!(r#", "buildings": ["temple"], "built": {{"temple": {built}}}"#);
+    // Built in 750 BC, and it is 250 AD
+    let (engine, city) = game_in_turn(141, &temple(91));
+    assert_eq!(culture_of(&engine, city), (0, 4));
+    // Built a turn later, in 730 BC
+    let (engine, city) = game_in_turn(141, &temple(92));
+    assert_eq!(culture_of(&engine, city), (0, 2));
+}
+
+#[test]
+fn test_a_building_doubles_in_the_turn_it_is_a_thousand_years_old() {
+    let fields = r#", "buildings": ["temple"], "built": {"temple": 92}"#;
+    let (mut engine, city) = game_in_turn(141, fields);
+    // 260 AD: 990 years
+    pass_rounds(&mut engine, 1);
+    assert_eq!(culture_of(&engine, city), (2, 2));
+    // 270 AD: the city gathers twice as much from this turn on
+    pass_rounds(&mut engine, 1);
+    assert_eq!(culture_of(&engine, city), (6, 4));
+    pass_rounds(&mut engine, 1);
+    assert_eq!(culture_of(&engine, city), (10, 4));
+}
+
+#[test]
+fn test_each_building_doubles_by_its_own_age() {
+    let fields = r#", "buildings": ["palace", "temple", "library", "granary"],
+        "built": {"palace": 1, "temple": 140, "library": 91, "granary": 1}"#;
+    let (engine, city) = game_in_turn(141, fields);
+    // The palace and the library twice over, the temple once, the granary never
+    assert_eq!(culture_of(&engine, city), (0, 2 + 2 + 6));
+}
+
+#[test]
+fn test_a_building_is_as_old_as_the_turn_it_was_built_in() {
+    let (mut engine, city) = game_in_turn(141, r#", "buildings": ["palace"]"#);
+    // A building that a scenario gives no turn is as good as new
+    assert_eq!(building_turn(&engine, city, "palace"), Some(141));
+    assert_eq!(building_turn(&engine, city, "temple"), None);
+
+    pass_rounds(&mut engine, 2);
+    let lua_id = crate::scripting::api_city::city_id_to_lua(city);
+    run_lua(&engine, &format!("City.add_building({lua_id}, 'temple')"));
+    assert_eq!(building_turn(&engine, city, "temple"), Some(143));
+    assert_eq!(building_turn(&engine, city, "palace"), Some(141));
+
+    // A building that is gone has no age, and one built again is new
+    pass_rounds(&mut engine, 1);
+    run_lua(&engine, &format!("City.removeBuilding({lua_id}, 'temple')"));
+    assert_eq!(building_turn(&engine, city, "temple"), None);
+    run_lua(&engine, &format!("City.add_building({lua_id}, 'temple')"));
+    assert_eq!(building_turn(&engine, city, "temple"), Some(144));
+}
+
+#[test]
+fn test_the_rules_read_how_long_a_building_has_stood() {
+    let fields = r#", "buildings": ["temple"], "built": {"temple": 91}"#;
+    let (engine, city) = game_in_turn(141, fields);
+    let lua_id = crate::scripting::api_city::city_id_to_lua(city);
+    let ages: (Option<i64>, Option<i64>, i64) = engine
+        .scripts
+        .lua
+        .load(&format!(
+            "return building_age({lua_id}, 'temple'), building_age({lua_id}, 'library'),
+                building_culture({lua_id}, 'temple')"
+        ))
+        .eval()
+        .unwrap();
+    assert_eq!(ages, (Some(1000), None, 4));
+}
+
+#[test]
+fn test_a_mod_says_after_how_many_years_culture_doubles() {
+    let fields = r#", "buildings": ["temple"], "built": {"temple": 136}"#;
+    let (mut engine, city) = game_in_turn(141, fields);
+    assert_eq!(culture_of(&engine, city), (0, 2));
+    run_lua(&engine, "CULTURE_DOUBLES_AFTER_YEARS = 100");
+    // 250 AD is 100 years after the temple was built; the city is asked again
+    // when its turn comes
+    pass_rounds(&mut engine, 1);
+    assert_eq!(culture_of(&engine, city), (4, 4));
+}
+
+#[test]
+fn test_the_age_of_a_building_is_saved_with_it() {
+    let fields = r#", "buildings": ["palace", "temple"], "built": {"temple": 92}"#;
+    let (mut engine, city) = game_in_turn(141, fields);
+    pass_rounds(&mut engine, 1);
+
+    let saved = engine.save_game().unwrap();
+    let built: Vec<(&str, u32)> = saved.cities[0]
+        .built
+        .iter()
+        .map(|(building, turn)| (building.as_str(), *turn))
+        .collect();
+    assert_eq!(built, [("palace", 141), ("temple", 92)]);
+
+    let mut loaded = Engine::load_game(&saved).unwrap();
+    assert_eq!(building_turn(&loaded, city, "temple"), Some(92));
+    assert_eq!(culture_of(&loaded, city), (3, 3));
+    pass_rounds(&mut loaded, 1);
+    assert_eq!(culture_of(&loaded, city), (8, 5));
+}
+
+#[test]
+fn test_a_scenario_cannot_date_a_building_that_the_city_lacks() {
+    let scenario = r#"{
+        "map": {"width": 12, "height": 12},
+        "players": [{}, {}],
+        "cities": [{"name": "Ur", "owner": 0, "at": [5, 5],
+            "buildings": ["palace"], "built": {"temple": 3}}]
+    }"#;
+    let error = Engine::load_json(scenario)
+        .err()
+        .map(|error| error.to_string());
+    let error = error.expect("the scenario does not load");
+    assert!(error.contains("temple"), "{error}");
+}
+
 #[test]
 fn test_the_culture_of_a_city_is_saved_with_it() {
     let (mut engine, city) =

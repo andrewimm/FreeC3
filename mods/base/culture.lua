@@ -1,14 +1,36 @@
 -- Culture: what a city's buildings add to it each turn.
 --
--- A building has the culture its definition gives it (buildings.lua). A city
--- gathers what its buildings add, and a player has what their cities have
--- gathered: the engine keeps both numbers and adds a city's gain to its owner's.
+-- A building has the culture its definition gives it (buildings.lua), and twice
+-- that once it has stood a thousand years. A city gathers what its buildings
+-- add, and a player has what their cities have gathered: the engine keeps both
+-- numbers and adds a city's gain to its owner's.
+
+-- A building that has stood this many years adds twice its culture
+CULTURE_DOUBLES_AFTER_YEARS = 1000
+
+-- How many years a city's building has stood, by the calendar (calendar.lua),
+-- or nil if the city has none like it
+function building_age(city_id, building)
+    local built = City.buildingTurn(city_id, building)
+    return built and Engine.year() - year_of_turn(built)
+end
+
+-- What a building of a city adds to the city's culture each turn
+function building_culture(city_id, building)
+    local culture = Building.get(building).culture
+    local age = building_age(city_id, building)
+    if age and age >= CULTURE_DOUBLES_AFTER_YEARS then
+        culture = culture * 2
+    end
+    return culture
+end
 
 -- on_calculate_city_culture: what a turn adds to a city's culture.
--- Context: city_id, culture (starts at 0). Asked whenever the city changes.
+-- Context: city_id, culture (starts at 0). Asked whenever the city changes, and
+-- at the start of each turn of its owner, since buildings age.
 register_hook("on_calculate_city_culture", function(ctx)
     for _, building in ipairs(City.get(ctx.city_id, "buildings")) do
-        ctx.culture = ctx.culture + Building.get(building).culture
+        ctx.culture = ctx.culture + building_culture(ctx.city_id, building)
     end
     return ctx
 end, 50)

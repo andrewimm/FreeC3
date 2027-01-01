@@ -424,6 +424,7 @@ fn saved_cities(cities: &CityStore, unit_types: &UnitTypeRegistry) -> Vec<SavedC
         worked_tiles,
         idle_citizens,
         buildings,
+        building_turns,
         culture,
         founded,
         // The handles, as for the units
@@ -469,6 +470,7 @@ fn saved_cities(cities: &CityStore, unit_types: &UnitTypeRegistry) -> Vec<SavedC
             worked_tiles: Some(worked.map(|&tile| tile.into()).collect()),
             idle_citizens: Some(idle_citizens[idx]),
             buildings: buildings[idx].clone(),
+            built: building_turns[idx].clone(),
             culture: culture[idx],
             founded: founded[idx],
         }
@@ -785,6 +787,7 @@ fn restore_city(world: &mut World, city: &SavedCity) -> Result<CityId, LoadError
         worked_tiles,
         idle_citizens,
         buildings,
+        built,
         culture,
         founded,
     } = city;
@@ -806,6 +809,11 @@ fn restore_city(world: &mut World, city: &SavedCity) -> Result<CityId, LoadError
         .find(|b| world.building_registry.get(b).is_none())
     {
         return Err(unknown("building", building));
+    }
+    if let Some(building) = built.keys().find(|b| !buildings.contains(b)) {
+        return Err(invalid(format!(
+            "{what} has no {building} to have been built in a turn"
+        )));
     }
     let (producing, cost) = match producing {
         Some(SavedProduction::Unit(name)) => {
@@ -848,6 +856,7 @@ fn restore_city(world: &mut World, city: &SavedCity) -> Result<CityId, LoadError
         None => world.cities.spawn(name.clone(), owner, at),
     };
     let idx = city_id.index as usize;
+    let turn = world.turn;
     let cities = &mut world.cities;
     cities.population[idx] = *population;
     cities.food_stockpile[idx] = *food;
@@ -855,6 +864,12 @@ fn restore_city(world: &mut World, city: &SavedCity) -> Result<CityId, LoadError
     cities.producing[idx] = producing;
     cities.production_cost[idx] = production_cost.unwrap_or(cost);
     cities.buildings[idx] = buildings.clone();
+    // A building that the save gives no turn is as good as built just now
+    let built_in = |building: &String| built.get(building).copied().unwrap_or(turn);
+    cities.building_turns[idx] = buildings
+        .iter()
+        .map(|building| (building.clone(), built_in(building)))
+        .collect();
     cities.culture[idx] = *culture;
     cities.founded[idx] = *founded;
 

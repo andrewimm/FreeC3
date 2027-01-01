@@ -425,15 +425,7 @@ impl Engine {
         let growth_threshold = ask().unwrap_or(0);
 
         // And what a turn adds to its culture, which changes with its buildings
-        let ask = || -> mlua::Result<i32> {
-            let ctx = self.scripts.lua.create_table()?;
-            ctx.set("city_id", city_id_to_lua(city_id))?;
-            ctx.set("culture", 0)?;
-            self.scripts
-                .fire_hook("on_calculate_city_culture", ctx)?
-                .get("culture")
-        };
-        let culture_per_turn = ask().unwrap_or(0);
+        let culture_per_turn = self.city_culture_per_turn(city_id);
 
         // Update cached yields
         {
@@ -940,6 +932,20 @@ impl Engine {
         events
     }
 
+    /// What a turn adds to a city's culture, from the `on_calculate_city_culture`
+    /// hook.
+    fn city_culture_per_turn(&self, city_id: CityId) -> i32 {
+        let ask = || -> mlua::Result<i32> {
+            let ctx = self.scripts.lua.create_table()?;
+            ctx.set("city_id", city_id_to_lua(city_id))?;
+            ctx.set("culture", 0)?;
+            self.scripts
+                .fire_hook("on_calculate_city_culture", ctx)?
+                .get("culture")
+        };
+        ask().unwrap_or(0)
+    }
+
     /// Adds a turn's culture to each of a player's cities, as the rules say in the
     /// `on_city_process_culture` hook, and what the cities gained to the culture of
     /// the player. The rules also say whether the city's border has grown with it.
@@ -947,14 +953,17 @@ impl Engine {
     pub(super) fn process_city_culture(&self, player: PlayerId) -> Vec<Event> {
         let mut events = Vec::new();
         for city_id in self.cities_of(player) {
+            // Asked again: what a building adds may have changed with its age,
+            // though nothing in the city has
+            let culture_per_turn = self.city_culture_per_turn(city_id);
             let state = {
-                let world = self.world.borrow();
+                let mut world = self.world.borrow_mut();
                 world.cities.get(city_id).map(|idx| {
-                    let cities = &world.cities;
-                    (cities.culture[idx], cities.culture_per_turn[idx])
+                    world.cities.culture_per_turn[idx] = culture_per_turn;
+                    world.cities.culture[idx]
                 })
             };
-            let Some((culture, culture_per_turn)) = state else {
+            let Some(culture) = state else {
                 continue;
             };
             let fire = || -> mlua::Result<(i32, bool)> {
@@ -1099,10 +1108,8 @@ impl Engine {
                     let Some(idx) = world.cities.get(city_id) else {
                         return;
                     };
-                    let buildings = &mut world.cities.buildings[idx];
-                    if !buildings.contains(&building_id) {
-                        buildings.push(building_id.clone());
-                    }
+                    let turn = world.turn;
+                    world.cities.add_building(idx, &building_id, turn);
                     // What the city yields may depend on what stands in it
                     world.changed_cities.push(city_id);
                 }
