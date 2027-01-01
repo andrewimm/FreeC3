@@ -70,14 +70,16 @@ fn pass_round(engine: &mut Engine) -> Vec<Event> {
 // ── How far a border reaches ────────────────────────────────────────────────
 
 #[test]
-fn test_each_ten_times_the_culture_is_a_ring_more() {
+fn test_a_border_has_a_ring_more_for_each_threshold_of_culture_reached() {
     let engine = Engine::new_game(&test_config()).unwrap();
     let reach = |culture: i32| -> i64 { lua(&engine, &format!("return border_reach({culture})")) };
-    let reaches: Vec<i64> = [0, 9, 10, 99, 100, 999, 1000, 9999, 10000, 100000]
+    let reaches: Vec<i64> = [0, 9, 10, 99, 100, 999, 1000, 9999, 10000, 19999, 20000]
         .into_iter()
         .map(reach)
         .collect();
-    assert_eq!(reaches, [1, 1, 2, 2, 3, 3, 4, 4, 5, 6]);
+    assert_eq!(reaches, [1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6]);
+    // The last threshold is the last ring
+    assert_eq!(reach(1_000_000), 6);
 }
 
 #[test]
@@ -85,10 +87,11 @@ fn test_a_mod_can_make_borders_grow_sooner() {
     let engine = Engine::new_game(&test_config()).unwrap();
     let reaches: Vec<i64> = lua(
         &engine,
-        r#"BORDER_FACTOR = 5
-        return { border_reach(4), border_reach(5), border_reach(25), border_reach(124), border_reach(125) }"#,
+        r#"BORDER_THRESHOLDS = { 5, 25, 40 }
+        return { border_reach(4), border_reach(5), border_reach(25), border_reach(39), border_reach(40),
+            border_reach(100000) }"#,
     );
-    assert_eq!(reaches, [1, 2, 3, 3, 4]);
+    assert_eq!(reaches, [1, 2, 3, 3, 4, 4]);
 }
 
 #[test]
@@ -122,6 +125,7 @@ fn test_a_city_has_as_many_tiles_as_its_culture_gives_it_rings() {
     assert_eq!(tiles(100), 37);
     assert_eq!(tiles(1000), 61);
     assert_eq!(tiles(10000), 89);
+    assert_eq!(tiles(20000), 121);
 }
 
 #[test]

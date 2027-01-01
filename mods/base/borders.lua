@@ -7,17 +7,19 @@
 -- on_claim_territory whenever a city is founded, changes hands or has gathered
 -- the culture for another ring.
 
--- A city's border first grows at this much culture, and each further ring costs
--- this many times the last: 10, 100, 1000, ...
-BORDER_FACTOR = 10
+-- The culture at which a city's border grows by a ring, for each ring it can
+-- gain. A mod that wants wider or slower borders changes the list.
+BORDER_THRESHOLDS = { 10, 100, 1000, 10000, 20000 }
 
--- How many rings around it a city with this much culture claims. A city without
--- culture has the one ring of tiles that touch it.
+-- How many rings around it a city with this much culture claims: one more than
+-- the thresholds it has reached. A city without culture has the one ring of
+-- tiles that touch it.
 function border_reach(culture)
-    local reach, threshold = 1, BORDER_FACTOR
-    while BORDER_FACTOR > 1 and culture >= threshold do
-        reach = reach + 1
-        threshold = threshold * BORDER_FACTOR
+    local reach = 1
+    for _, threshold in ipairs(BORDER_THRESHOLDS) do
+        if culture >= threshold then
+            reach = reach + 1
+        end
     end
     return reach
 end
