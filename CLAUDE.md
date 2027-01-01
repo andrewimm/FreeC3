@@ -67,6 +67,14 @@ In `on_combat_experience` the rules promote a unit that has won its fight, by ch
 
 `TRAINING_BUILDING` names the building that trains each class of unit: a city that has it builds veterans of the class, and heals them in one turn of rest.
 
+## Culture and borders
+
+A building has the `culture` its definition gives it. Each turn a city gathers what its buildings add (`on_calculate_city_culture`, then `on_city_process_culture`), and its gain is added to its owner's count, which therefore never falls. The engine keeps a city's culture, what a turn adds and the turn it was founded; `mods/base/culture.lua` and `borders.lua` decide the rest.
+
+A city claims the tiles around it ring by ring (`border_ring`): one ring at first, and one more each time its culture passes a power of `BORDER_FACTOR` (`border_reach`). Of two players' cities that claim a tile, the one with the tile in the nearer ring has it; culture decides only between rings that are as near, and age after that.
+
+The engine does not know any of that. When a city is founded or taken, when its culture is set, or when a handler of `on_city_process_culture` sets `ctx.border_expanded`, it marks the borders stale (`World.borders_stale`) and, before the players next see the world, asks the rules whose every tile is: `on_claim_territory` fills `ctx.owners` with a player under each tile's place in the map, and a tile left out is nobody's. So a rule that changes who owns land changes that table in a later handler, never a tile's owner directly. `Tile.around` lists the tiles within reach of a tile with their offsets and places.
+
 ## Saved games
 
 `Engine::save_game()` and `Engine::load_game()` turn a game into a `SavedGame` (`save.rs`) and back; the binaries read and write it as JSON. The one format serves whole games and scenarios written by hand. Nearly every field has a default, so a test states only what it is about:
@@ -80,7 +88,7 @@ let engine = Engine::load_json(r#"{
 }"#)?;
 ```
 
-Things are named, not numbered: unit types, buildings, techs. What the engine derives from the world (yields, sight, unit support) is not saved but worked out on loading.
+Things are named, not numbered: unit types, buildings, techs. What the engine derives from the world (yields, sight, unit support) is not saved but worked out on loading. Whose the land is is saved as the rules last drew it; a scenario that names no owner of any tile has its borders drawn on loading, and one that does keeps them until the borders next move.
 
 New game state cannot be left out by accident. `engine/save.rs` names every field of `World`, `Player` and the stores where it writes them, and every field of the save where it restores them, so a new field does not compile until it is saved and restored, or ignored there with the reason. Give a new field of the save a default, so that older saves and short scenarios still load. The tests in `engine/tests/save_tests.rs` hold the result to it: a loaded game has the world of the game it was saved from, and plays on like it. They can only tell for state that their games reach, so a new mechanic needs a game or a scenario there that uses it.
 
