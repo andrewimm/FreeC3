@@ -5,7 +5,8 @@ use crate::city::ProductionItem;
 use crate::id::{CityId, UnitId};
 use crate::pathfinding::chebyshev_heuristic;
 use crate::protocol::{
-    AvailableCommand, Command, PlayerView, ProductionOption, TileSnapshot, UnitSnapshot,
+    AvailableCommand, CitySnapshot, Command, PlayerView, ProductionOption, TileSnapshot,
+    UnitSnapshot,
 };
 use crate::tile::{Terrain, Vegetation, Visibility};
 use crate::types::TileCoord;
@@ -285,12 +286,14 @@ impl SimpleAgent {
 
     /// What a city should build, of what it may build: the first of these that it
     /// can. Warriors up to 3 military units, a worker if there is none, a settler
-    /// if there are under 3 cities and none waiting, more warriors, the cheapest
+    /// if there are under 3 cities and none waiting, the cheapest building that
+    /// adds to its culture if the city gathers none, more warriors, the cheapest
     /// building, wealth. A settler pays for itself with the city it founds; any
     /// other unit has to be one that the cities keep for nothing or that the
     /// income covers, and so does a building.
     fn choose_production<'a>(
         view: &PlayerView,
+        city: &CitySnapshot,
         options: &'a [ProductionOption],
     ) -> Option<&'a ProductionOption> {
         let unit = |name: &str| options.iter().find(|o| o.name == name);
@@ -311,6 +314,14 @@ impl SimpleAgent {
                 .filter(|_| view.gold_per_turn > 0)
                 .min_by_key(|o| o.cost)
         };
+        // Without culture a city keeps the border it was founded with
+        let culture = || {
+            let gathers_none = city.culture_per_turn.unwrap_or(0) <= 0;
+            let cultured = options.iter().filter(|o| o.culture > 0);
+            cultured
+                .filter(|_| gathers_none && view.gold_per_turn > 0)
+                .min_by_key(|o| o.cost)
+        };
         let wealth = || {
             options
                 .iter()
@@ -320,6 +331,7 @@ impl SimpleAgent {
         first_warriors
             .or_else(worker)
             .or_else(settler)
+            .or_else(culture)
             .or(warrior)
             .or_else(building)
             .or_else(wealth)
@@ -358,7 +370,7 @@ impl SimpleAgent {
             }
 
             let options = production_options(*city_id);
-            let Some(chosen) = Self::choose_production(view, &options) else {
+            let Some(chosen) = Self::choose_production(view, city, &options) else {
                 continue;
             };
             if current == Some(chosen.name.as_str()) {
@@ -1016,6 +1028,38 @@ mod tests {
             Some(unit_item(&engine, "settler")),
             "with a settler waiting, the city builds something else"
         );
+    }
+
+    #[test]
+    fn test_ai_builds_a_temple_in_a_city_that_gathers_no_culture() {
+        let (engine, city_id) = game_with_city();
+        // Guarded, with a worker, too small for a settler, and with the advance
+        // for temples
+        for x in 3..6 {
+            spawn_warrior(&engine, PlayerId(0), TileCoord { x, y: 3 });
+        }
+        spawn_unit(&engine, "worker", PlayerId(0), TileCoord { x: 5, y: 5 });
+        {
+            let mut world = engine.world().borrow_mut();
+            let burial = "ceremonial_burial".to_string();
+            world.players[0].researched_techs.push(burial);
+            world.players[0].gold = 100;
+        }
+        let temple = ProductionItem::Building {
+            building_id: "temple".to_string(),
+        };
+
+        // The palace gives the city culture already
+        set_producing(&engine, city_id, None);
+        assert_ne!(production_choice(&engine, city_id), Some(temple.clone()));
+
+        {
+            let mut world = engine.world().borrow_mut();
+            let idx = world.cities.get(city_id).unwrap();
+            world.cities.buildings[idx].clear();
+        }
+        engine.update_city(city_id);
+        assert_eq!(production_choice(&engine, city_id), Some(temple));
     }
 
     #[test]

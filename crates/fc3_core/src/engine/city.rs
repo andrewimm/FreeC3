@@ -722,13 +722,13 @@ impl Engine {
                 .map(|ut| (ut.name.clone(), ut.id))
                 .collect()
         };
-        let buildings: Vec<(String, String)> = {
+        let buildings: Vec<(String, String, i32)> = {
             let world = self.world.borrow();
             world
                 .building_registry
                 .all()
                 .iter()
-                .map(|b| (b.id.clone(), b.name.clone()))
+                .map(|b| (b.id.clone(), b.name.clone(), b.culture))
                 .collect()
         };
 
@@ -737,23 +737,34 @@ impl Engine {
             if self.check_can_produce(city_id, &name).is_none() {
                 let item = ProductionItem::Unit { unit_type_id };
                 let cost = self.production_cost(city_id, &item);
-                options.push(ProductionOption { name, item, cost });
+                options.push(ProductionOption {
+                    name,
+                    item,
+                    cost,
+                    culture: 0,
+                });
             }
         }
-        for (building_id, name) in buildings {
+        for (building_id, name, culture) in buildings {
             if self
                 .check_can_produce_building(city_id, &building_id)
                 .is_none()
             {
                 let item = ProductionItem::Building { building_id };
                 let cost = self.production_cost(city_id, &item);
-                options.push(ProductionOption { name, item, cost });
+                options.push(ProductionOption {
+                    name,
+                    item,
+                    cost,
+                    culture,
+                });
             }
         }
         options.push(ProductionOption {
             name: "wealth".to_string(),
             item: ProductionItem::Wealth,
             cost: 0,
+            culture: 0,
         });
         options
     }

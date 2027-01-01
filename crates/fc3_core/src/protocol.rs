@@ -386,6 +386,8 @@ pub struct ProductionOption {
     pub name: String,
     pub item: crate::city::ProductionItem,
     pub cost: i32,
+    /// The culture it would add to the city each turn, if it is a building
+    pub culture: i32,
 }
 
 /// What it costs a player to keep units, as the rules worked it out: how many
