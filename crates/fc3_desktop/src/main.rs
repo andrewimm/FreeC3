@@ -894,22 +894,18 @@ fn render_overworld(game: &mut GameState, rs: &mut RenderState) {
     let minimap_rect = rs.minimap_rect();
     rs.upload_minimap(&view, game.state_version, &game.camera, minimap_rect);
 
-    let hud_text = if game_over {
+    // The one thing written over the map: how the game ended
+    let mut labels = Vec::new();
+    if game_over {
         let w = winner.map(|p| p.0).unwrap_or(0);
-        format!("GAME OVER — Player {} wins!", w)
-    } else if auto_play {
-        format!("Turn {} — Player {}", turn, viewing_player.0)
-    } else {
-        format!("Turn {}", turn)
-    };
-
-    let mut labels = vec![Label::new(
-        hud_text,
-        (18.0, 22.0),
-        [vw, 30.0],
-        [10.0, 5.0],
-        [240, 240, 240],
-    )];
+        labels.push(Label::new(
+            format!("GAME OVER — Player {} wins!", w),
+            (18.0, 22.0),
+            [vw, 30.0],
+            [10.0, 5.0],
+            [240, 240, 240],
+        ));
+    }
 
     // Right box: unit info at the top right, civ/gold/research centered at the bottom
     let [box_w, box_h] = rs.renderer.box_right_size;
