@@ -6,7 +6,9 @@ edition = "2021"
 [lib]
 
 [dependencies]
-mlua = { version = "0.10", features = ["lua54", "serialize"] }
+# Lua is built from source with the engine, so that a build needs no Lua on
+# the machine and every build runs the rules on the same one
+mlua = { version = "0.10", features = ["lua54", "serialize", "vendored"] }
 serde = { version = "1", features = ["derive", "rc"] }
 serde_json = "1"
 rand = "0.8"
