@@ -28,8 +28,11 @@ fn vs_main(
     @builtin(vertex_index) vertex_index: u32,
     instance: PathLineInstance,
 ) -> VertexOutput {
+    // The end is placed by how far the step goes from its start, not by its own
+    // tile: where the map wraps, the two may lie in different copies of it.
     let iso_start = tile_to_iso(instance.start_pos);
-    let iso_end = tile_to_iso(instance.end_pos);
+    let step = instance.end_pos - instance.start_pos;
+    let iso_end = iso_start + vec2<f32>(step.x - step.y, (step.x + step.y) * 0.5);
 
     let dir = iso_end - iso_start;
     let len = length(dir);

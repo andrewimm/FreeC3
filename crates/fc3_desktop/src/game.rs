@@ -302,16 +302,8 @@ impl GameState {
 
         match path_result {
             Some(path) if path.tiles.len() >= 2 => {
-                let mut lines = Vec::with_capacity(path.tiles.len() - 1);
-                for i in 0..path.tiles.len() - 1 {
-                    let from = path.tiles[i];
-                    let to = path.tiles[i + 1];
-                    lines.push(PathLineInstance {
-                        start_pos: [from.x as f32, from.y as f32],
-                        end_pos: [to.x as f32, to.y as f32],
-                        color: [0.9, 0.05, 0.05, 1.0],
-                    });
-                }
+                let size = (view.map_width, view.map_height);
+                let lines = path_lines(&path.tiles, size, (view.wrap_x, view.wrap_y));
 
                 // Simulate movement turn-by-turn to compute actual turns needed.
                 // Rule: a unit with any movement > 0 can always move one tile,
@@ -1380,6 +1372,40 @@ pub fn needs_research(view: &PlayerView) -> bool {
     view.researching.is_none() && !view.own_cities.is_empty()
 }
 
+/// The color of the line that shows where a unit would go
+const PATH_COLOR: [f32; 4] = [0.9, 0.05, 0.05, 1.0];
+
+/// How far it is from a place to another along one axis of a map of `size`, the
+/// short way round where the map wraps.
+fn wrapped_step(from: u32, to: u32, size: u32, wraps: bool) -> i32 {
+    let (step, size) = (to as i32 - from as i32, size as i32);
+    if !wraps || step.abs() * 2 <= size {
+        step
+    } else if step > 0 {
+        step - size
+    } else {
+        step + size
+    }
+}
+
+/// The line along a path, a piece for each step. A piece starts on its tile and
+/// ends as far from it as the step goes, which is one tile whichever way: where
+/// a step leaves the map by one edge to come back in by the other, its piece
+/// runs off the edge, and is drawn on the next copy of the map like the rest.
+fn path_lines(tiles: &[TileCoord], size: (u32, u32), wraps: (bool, bool)) -> Vec<PathLineInstance> {
+    let steps = tiles.windows(2).map(|step| {
+        let (from, to) = (step[0], step[1]);
+        let dx = wrapped_step(from.x, to.x, size.0, wraps.0);
+        let dy = wrapped_step(from.y, to.y, size.1, wraps.1);
+        PathLineInstance {
+            start_pos: [from.x as f32, from.y as f32],
+            end_pos: [(from.x as i32 + dx) as f32, (from.y as i32 + dy) as f32],
+            color: PATH_COLOR,
+        }
+    });
+    steps.collect()
+}
+
 /// Check if two tiles are adjacent (including diagonal), handling wrapping.
 fn is_adjacent(
     a: TileCoord,
@@ -1411,6 +1437,54 @@ fn is_adjacent(
 mod tests {
     use super::*;
     use crate::tech_dialog::TechDialog;
+
+    fn at(x: u32, y: u32) -> TileCoord {
+        TileCoord { x, y }
+    }
+
+    /// Where each piece of the line along a path starts and ends.
+    fn pieces(tiles: &[TileCoord], wraps: (bool, bool)) -> Vec<([f32; 2], [f32; 2])> {
+        let lines = path_lines(tiles, (10, 8), wraps);
+        lines
+            .iter()
+            .map(|line| (line.start_pos, line.end_pos))
+            .collect()
+    }
+
+    #[test]
+    fn test_path_line_has_a_piece_for_each_step() {
+        let path = [at(2, 2), at(3, 3), at(3, 4)];
+        assert_eq!(
+            pieces(&path, (true, true)),
+            [([2.0, 2.0], [3.0, 3.0]), ([3.0, 3.0], [3.0, 4.0])]
+        );
+        assert!(pieces(&path[..1], (true, true)).is_empty());
+    }
+
+    #[test]
+    fn test_path_line_runs_off_the_edge_where_a_step_wraps() {
+        // Off the right edge and on from the left one: no piece crosses the map
+        let east = [at(8, 2), at(9, 3), at(0, 3), at(1, 3)];
+        assert_eq!(
+            pieces(&east, (true, false)),
+            [
+                ([8.0, 2.0], [9.0, 3.0]),
+                ([9.0, 3.0], [10.0, 3.0]),
+                ([0.0, 3.0], [1.0, 3.0]),
+            ]
+        );
+        // And off the left edge, and off the top
+        let west = [at(0, 3), at(9, 2)];
+        assert_eq!(pieces(&west, (true, false)), [([0.0, 3.0], [-1.0, 2.0])]);
+        let north = [at(4, 0), at(5, 7)];
+        assert_eq!(pieces(&north, (true, true)), [([4.0, 0.0], [5.0, -1.0])]);
+    }
+
+    #[test]
+    fn test_path_line_keeps_to_the_map_where_it_does_not_wrap() {
+        let across = [at(9, 3), at(0, 3)];
+        assert_eq!(pieces(&across, (false, false)), [([9.0, 3.0], [0.0, 3.0])]);
+    }
     use crate::ui_component::{flatten, BuildCtx, FlattenedUI, NineSliceRegistry};
 
     /// The tile in the middle of the main view.

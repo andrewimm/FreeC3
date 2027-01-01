@@ -800,14 +800,21 @@ fn render_overworld(game: &mut GameState, rs: &mut RenderState) {
     }
     let turn_prompt = turn_prompt_due && turn_prompt_lit(game.turn_prompt_clock);
 
-    // Compute screen position for path turns label
-    let path_turns_screen: Option<(f32, f32, String)> = path_turns_info.map(|(coord, turns)| {
-        let lx = coord.x as f32 + 0.5;
-        let ly = coord.y as f32 + 0.5;
-        let display_y = camera::adjust_y_for_wrap(lx, ly, map_height_f, view.wrap_y);
-        let (ix, iy) = logical_to_iso(lx, display_y);
-        (ix, iy, turns.to_string())
-    });
+    // Where the count of turns stands at the end of the path: on every copy of
+    // the map that shows the tile, as the line is
+    let wrap_y = view.wrap_y;
+    let path_turns_screen: Vec<(f32, f32, String)> = path_turns_info
+        .iter()
+        .flat_map(|&(coord, turns)| {
+            let ly = coord.y as f32 + 0.5;
+            wrap_offsets.iter().map(move |off| {
+                let lx = coord.x as f32 + 0.5 + off;
+                let display_y = camera::adjust_y_for_wrap(lx, ly, map_height_f, wrap_y);
+                let (ix, iy) = logical_to_iso(lx, display_y);
+                (ix, iy, turns.to_string())
+            })
+        })
+        .collect();
 
     let (mut layer_rects, mut layer_texts) = build_layer_visuals(&game.ui_layers);
 
@@ -1017,9 +1024,12 @@ fn render_overworld(game: &mut GameState, rs: &mut RenderState) {
     }
 
     // Path turns label on hovered destination tile
-    if let Some((ix, iy, turns)) = path_turns_screen {
+    for (ix, iy, turns) in path_turns_screen {
         let sx = (ix - camera_center_x) * camera_zoom + vw / 2.0;
         let sy = (iy - camera_center_y) * camera_zoom + vh / 2.0;
+        if !(0.0..=vw).contains(&sx) || !(0.0..=vh).contains(&sy) {
+            continue;
+        }
         let label_width = turns.len() as f32 * 10.0 + 8.0;
         labels.push(Label::new(
             turns,

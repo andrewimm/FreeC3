@@ -146,7 +146,7 @@ impl CityInstance {
 #[derive(Debug, Copy, Clone, bytemuck::Pod, bytemuck::Zeroable)]
 pub struct PathLineInstance {
     pub start_pos: [f32; 2], // logical tile coords of start tile
-    pub end_pos: [f32; 2],   // logical tile coords of end tile
+    pub end_pos: [f32; 2],   // the start and the step from it: off the map where the step wraps
     pub color: [f32; 4],     // RGBA
 }
 
