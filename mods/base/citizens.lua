@@ -36,8 +36,13 @@ end, 50)
 -- on_can_work_tile: whether a city may put a citizen on a tile of its radius.
 -- Context: city_id, player_id, x, y, owner (the player whose land the tile is, if
 --          anyone's), blocked, reason
+-- A city works its owner's land and no other. So a new city has the eight tiles
+-- around it, and the rest of its radius once its border has grown over it.
 register_hook("on_can_work_tile", function(ctx)
-    if ctx.owner and ctx.owner ~= ctx.player_id then
+    if not ctx.owner then
+        ctx.blocked = true
+        ctx.reason = "the tile is outside your borders"
+    elseif ctx.owner ~= ctx.player_id then
         ctx.blocked = true
         ctx.reason = "the tile belongs to another civilization"
     end

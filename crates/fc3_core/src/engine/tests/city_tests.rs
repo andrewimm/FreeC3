@@ -2536,10 +2536,16 @@ fn test_buildable_options_filters_by_can_produce() {
 
 // ── Putting citizens to work ───────────────────────────────────
 
-/// A city of player 0 at (5, 5) on a map of nothing but grassland.
+/// A city of player 0 at (5, 5) on a map of nothing but grassland, with culture
+/// enough for a border around its whole radius.
 fn grassland_city() -> (Engine, crate::id::CityId) {
     let mut engine = wrapping_grassland_engine();
     let city_id = found_city(&mut engine, PlayerId(0), TileCoord { x: 5, y: 5 }, "");
+    let cid = crate::scripting::api_city::city_id_to_lua(city_id);
+    let code = format!(r#"City.set({cid}, "culture", 10)"#);
+    engine.scripts.lua.load(code).exec().unwrap();
+    engine.settle_changes();
+    engine.arrange_citizens(city_id);
     (engine, city_id)
 }
 
@@ -2787,7 +2793,7 @@ fn test_citizen_orders_that_cannot_be_carried_out_are_refused() {
     let (mut engine, city_id) = grassland_city();
     let second = found_city(&mut engine, PlayerId(0), TileCoord { x: 8, y: 5 }, "");
     // The second city works a tile that the first can reach too
-    leave(&mut engine, second, 7, 3).unwrap();
+    leave(&mut engine, second, 6, 4).unwrap();
     work(&mut engine, second, 7, 4).unwrap();
     assert_eq!(citizen_tiles_of(&engine, second), [(7, 4)]);
 

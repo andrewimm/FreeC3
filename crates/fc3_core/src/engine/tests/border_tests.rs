@@ -379,20 +379,91 @@ fn test_a_captured_city_takes_its_land_to_the_new_owner_and_loses_its_culture() 
 
 // ── What the borders mean to a city's citizens ──────────────────────────────
 
-#[test]
-fn test_a_city_works_tiles_of_its_radius_that_are_nobodys() {
-    let ur = r#"{"name": "Ur", "owner": 0, "at": [12, 12], "population": 2, "worked_tiles": [[14, 12], [12, 10]]}"#;
-    let engine = game_with_cities(ur);
-    assert_eq!(owner_at(&engine, 14, 12), None);
+/// The tiles that the citizens of the first city work, without its center.
+fn citizen_tiles(engine: &Engine) -> Vec<(u32, u32)> {
     let world = engine.world.borrow();
-    let worked = &world.cities.worked_tiles[0];
-    assert!(worked.contains(&TileCoord { x: 14, y: 12 }), "{worked:?}");
-    assert!(worked.contains(&TileCoord { x: 12, y: 10 }), "{worked:?}");
+    let worked = world.cities.worked_tiles[0].iter().skip(1);
+    worked.map(|tile| (tile.x, tile.y)).collect()
+}
+
+fn first_city(engine: &Engine) -> crate::id::CityId {
+    engine.world.borrow().cities.iter_alive().next().unwrap().0
+}
+
+#[test]
+fn test_a_new_city_works_a_tile_that_touches_it() {
+    let mut engine = game_with("", r#"{"type": "settler", "owner": 0, "at": [12, 12]}"#);
+    let settler = engine.world.borrow().units.iter_alive().next().unwrap().0;
+    let found = Command::PerformAction {
+        unit_id: settler,
+        action_id: "build_city".to_string(),
+    };
+    let result = engine.submit_command(PlayerId(0), found);
+    assert!(result.is_ok(), "{:?}", result.errors);
+
+    let worked = citizen_tiles(&engine);
+    assert_eq!(worked.len(), 1);
+    let (x, y) = worked[0];
+    assert!(x.abs_diff(12) <= 1 && y.abs_diff(12) <= 1, "{worked:?}");
+    assert_eq!(owner_at(&engine, x, y), Some(0));
+}
+
+#[test]
+fn test_a_city_works_no_tile_of_its_radius_that_is_nobodys() {
+    // The scenario has citizens two tiles from a city whose border is one away
+    let ur = r#"{"name": "Ur", "owner": 0, "at": [12, 12], "population": 2, "worked_tiles": [[14, 12], [12, 10]]}"#;
+    let mut engine = game_with_cities(ur);
+    assert_eq!(owner_at(&engine, 14, 12), None);
+    let worked = citizen_tiles(&engine);
+    assert_eq!(worked.len(), 2);
+    for &(x, y) in &worked {
+        assert_eq!(owner_at(&engine, x, y), Some(0), "{worked:?}");
+    }
+
+    // And the owner cannot send one there
+    let city_id = first_city(&engine);
+    let (x, y) = worked[0];
+    let tile = TileCoord { x, y };
+    let leave = Command::LeaveTile { city_id, tile };
+    assert!(engine.submit_command(PlayerId(0), leave).is_ok());
+    let tile = TileCoord { x: 14, y: 12 };
+    let work = Command::WorkTile { city_id, tile };
+    let result = engine.submit_command(PlayerId(0), work);
+    assert!(!result.is_ok());
+    let reason = format!("{:?}", result.errors);
+    assert!(reason.contains("outside your borders"), "{reason}");
+}
+
+#[test]
+fn test_a_city_works_the_tiles_of_its_radius_that_its_border_has_reached() {
+    let ur = r#"{"name": "Ur", "owner": 0, "at": [12, 12], "culture": 10, "population": 2, "worked_tiles": [[14, 12], [12, 10]]}"#;
+    let engine = game_with_cities(ur);
+    assert_eq!(owner_at(&engine, 14, 12), Some(0));
+    assert_eq!(citizen_tiles(&engine), [(14, 12), (12, 10)]);
+}
+
+#[test]
+fn test_citizens_with_no_land_to_work_take_the_land_a_growing_border_brings() {
+    // Ten citizens and the eight tiles around the city
+    let ur = r#"{"name": "Ur", "owner": 0, "at": [12, 12], "population": 10}"#;
+    let engine = game_with_cities(ur);
+    let idle = |engine: &Engine| engine.world.borrow().cities.idle_citizens[0];
+    assert_eq!((citizen_tiles(&engine).len(), idle(&engine)), (8, 2));
+    let before = citizen_tiles(&engine);
+
+    lua::<()>(&engine, "City.set(City.all()[1], 'culture', 10)");
+    engine.settle_changes();
+
+    // The two that were idle have a tile, and the others the tile they had
+    let after = citizen_tiles(&engine);
+    assert_eq!((after.len(), idle(&engine)), (10, 0));
+    assert!(before.iter().all(|tile| after.contains(tile)), "{after:?}");
 }
 
 #[test]
 fn test_a_citizen_leaves_a_tile_that_has_become_another_players() {
-    let ur = r#"{"name": "Ur", "owner": 0, "at": [8, 12], "worked_tiles": [[10, 12]]}"#;
+    let ur =
+        r#"{"name": "Ur", "owner": 0, "at": [8, 12], "culture": 10, "worked_tiles": [[10, 12]]}"#;
     let mut engine = game_with(ur, r#"{"type": "settler", "owner": 1, "at": [11, 12]}"#);
     let works = |engine: &Engine| {
         let world = engine.world.borrow();

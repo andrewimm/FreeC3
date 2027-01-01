@@ -1154,8 +1154,14 @@ fn render_city_screen(game: &mut GameState, rs: &mut RenderState) {
     camera.center_x = city_iso_x - (layout.center[0] - width / 2.0) / layout.scale;
     camera.center_y = city_iso_y - (layout.center[1] - height / 2.0) / layout.scale;
     let wrap_offsets = camera.wrap_offsets();
-    // The tiles the city cannot reach are in shade
-    let reach: Vec<TileCoord> = cvd.tile_snapshots.iter().map(|tile| tile.coord).collect();
+    // The tiles the city cannot work are in shade: those out of its reach, and
+    // those in it that its owner's border has not grown over
+    let owner = game.viewing_player;
+    let within = cvd.tile_snapshots.iter();
+    let reach: Vec<TileCoord> = within
+        .filter(|tile| tile.owner == Some(owner))
+        .map(|tile| tile.coord)
+        .collect();
     rs.upload_map(&view, game.state_version, &wrap_offsets, Some(&reach));
     rs.renderer.update_camera(&camera.to_uniform());
 
@@ -1246,6 +1252,10 @@ fn render_city_view(game: &mut GameState, rs: &mut RenderState) {
         // Worked tiles get brighter tint
         if worked_set.contains(&ts.coord) {
             color = color.brighten(0.15);
+        }
+        // And land that is not the owner's, which the city cannot work, is dim
+        if ts.owner != Some(game.viewing_player) {
+            color = color.darken(1.0 - SHADE);
         }
         // City center gets special highlight
         if ts.coord == city_pos {

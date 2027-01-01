@@ -135,6 +135,9 @@ pub struct Engine {
     /// The revision of the unit store that the players' unit support was last
     /// worked out for
     units_supported: Cell<Option<u64>>,
+    /// The tiles that the borders gave a player since the cities around them
+    /// were last brought up to date, each with the player
+    land_gained: RefCell<Vec<(TileCoord, PlayerId)>>,
     /// The mods of the game, as the game was given them
     mod_paths: Vec<String>,
 }
@@ -172,6 +175,7 @@ impl Engine {
             event_log: Vec::new(),
             max_turns,
             movement_cache: RefCell::default(),
+            land_gained: RefCell::default(),
             units_supported: Cell::new(None),
             mod_paths: mod_paths.to_vec(),
         })

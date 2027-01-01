@@ -62,6 +62,8 @@ impl Engine {
             // Worked out again when they are asked for
             movement_cache: _,
             units_supported: _,
+            // Empty between commands: each ends with the cities brought up to date
+            land_gained: _,
         } = self;
         let world = world.borrow();
         let World {

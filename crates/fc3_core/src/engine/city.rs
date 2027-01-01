@@ -28,6 +28,9 @@ pub(super) enum CitizenOrder {
 enum Arrange {
     /// Those that have no place: the others stay where they are
     Unplaced,
+    /// Those that have no place and those that are idle: the city has new land,
+    /// which a citizen who found no tile before may work
+    Idle,
     /// All of them
     Everyone,
 }
@@ -320,6 +323,8 @@ impl Engine {
     }
 
     fn update_city_with(&self, city_id: CityId, arrange: Arrange) {
+        // Whose the land is decides what may be worked
+        self.settle_borders();
         let state = {
             let world = self.world.borrow();
             world.cities.get(city_id).map(|idx| {
@@ -343,7 +348,7 @@ impl Engine {
         };
         // And that the rules still let it work
         worked.retain(|&tile| self.check_can_work_tile(city_id, player, tile).is_none());
-        if arrange == Arrange::Everyone {
+        if arrange != Arrange::Unplaced {
             idle = 0;
         }
 
@@ -355,7 +360,7 @@ impl Engine {
         if worked.len() != working || arrange == Arrange::Everyone {
             let candidates = self.workable_tiles(city_id, player, city_pos);
             let keep: &[TileCoord] = match arrange {
-                Arrange::Unplaced => &worked,
+                Arrange::Unplaced | Arrange::Idle => &worked,
                 Arrange::Everyone => &[],
             };
             worked = self.ask_who_works(city_id, population, working, &candidates, keep);
@@ -453,7 +458,10 @@ impl Engine {
     pub(super) fn settle_changes(&self) {
         // The borders first: a tile that has changed hands is a changed tile
         self.settle_borders();
+        let gained = std::mem::take(&mut *self.land_gained.borrow_mut());
         let sight_stale;
+        // The cities with new land of their owner's in their radius
+        let mut grown = Vec::new();
         let (tiles, mut cities) = {
             let mut world = self.world.borrow_mut();
             let tiles = std::mem::take(&mut world.changed_tiles);
@@ -463,6 +471,13 @@ impl Engine {
                 let radius = Self::city_radius_static(&world.tiles, world.cities.position[idx]);
                 if tiles.iter().any(|tile| radius.contains(tile)) {
                     cities.push(city_id);
+                }
+                let owner = world.cities.owner[idx];
+                let theirs = |(tile, player): &(TileCoord, PlayerId)| {
+                    *player == owner && radius.contains(tile)
+                };
+                if gained.iter().any(theirs) {
+                    grown.push(city_id);
                 }
             }
             (tiles, cities)
@@ -475,7 +490,11 @@ impl Engine {
         cities.dedup();
         let changed = !tiles.is_empty() || !cities.is_empty();
         for city_id in cities {
-            self.update_city(city_id);
+            let arrange = match grown.contains(&city_id) {
+                true => Arrange::Idle,
+                false => Arrange::Unplaced,
+            };
+            self.update_city_with(city_id, arrange);
         }
         // How far units and cities see may hang on the same things, and a unit
         // that the rules have made sees from where it is
@@ -491,7 +510,8 @@ impl Engine {
     /// Asks the rules whose land each tile is, if something has changed that the
     /// borders may hang on. The `on_claim_territory` hook fills `ctx.owners`: the
     /// owner of a tile under the tile's place in the map (y * width + x). A tile
-    /// that it leaves out is nobody's.
+    /// that it leaves out is nobody's. The tiles that a player gains are kept for
+    /// `settle_changes`, which lets the cities around them put them to use.
     fn settle_borders(&self) {
         if !std::mem::take(&mut self.world.borrow_mut().borders_stale) {
             return;
@@ -507,8 +527,9 @@ impl Engine {
         let Ok(owners) = ask() else {
             return;
         };
-        let mut world = self.world.borrow_mut();
-        let world = &mut *world;
+        let mut gained = Vec::new();
+        let mut world_guard = self.world.borrow_mut();
+        let world = &mut *world_guard;
         let players = world.players.len() as i64;
         for idx in 0..world.tiles.owner.len() {
             let named: Option<i64> = owners.get(idx).unwrap_or(None);
@@ -517,9 +538,15 @@ impl Engine {
                 .map(|player| PlayerId(player as u8));
             if world.tiles.owner[idx] != owner {
                 world.tiles.owner[idx] = owner;
-                world.changed_tiles.push(world.tiles.coords(idx));
+                let tile = world.tiles.coords(idx);
+                world.changed_tiles.push(tile);
+                if let Some(owner) = owner {
+                    gained.push((tile, owner));
+                }
             }
         }
+        drop(world_guard);
+        self.land_gained.borrow_mut().extend(gained);
     }
 
     /// Builds the fields common to every `can_produce` context.

@@ -75,6 +75,8 @@ A city claims the tiles around it ring by ring (`border_ring`): one ring at firs
 
 The engine does not know any of that. When a city is founded or taken, when its culture is set, or when a handler of `on_city_process_culture` sets `ctx.border_expanded`, it marks the borders stale (`World.borders_stale`) and, before the players next see the world, asks the rules whose every tile is: `on_claim_territory` fills `ctx.owners` with a player under each tile's place in the map, and a tile left out is nobody's. So a rule that changes who owns land changes that table in a later handler, never a tile's owner directly. `Tile.around` lists the tiles within reach of a tile with their offsets and places.
 
+A city works its owner's land and no other (`on_can_work_tile`): a new city has the eight tiles around it, and the rest of its radius once a border has grown over it. When a border gives a player land in a city's radius, the city's idle citizens are put to work on it.
+
 A player sees their land and as far past its border as `on_calculate_territory_sight` says, one tile in the base rules; a city has no sight of its own. So the fog lifts as a border grows and falls on land that is lost.
 
 ## Calendar
