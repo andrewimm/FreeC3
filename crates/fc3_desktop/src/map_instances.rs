@@ -13,6 +13,7 @@ use crate::colors::{
     improvement_tint, ownership_tint, player_color, road_tint, terrain_color, vegetation_tint, Srgb,
 };
 use crate::features::{build_feature_instances, screen_row};
+use crate::health_bar::UnitCondition;
 use crate::instances::{
     CityInstance, JunctionInstance, PathLineInstance, SpriteInstance, TileInstance, UnitInstance,
 };
@@ -184,7 +185,7 @@ pub fn build_unit_instances(
     tile_stack_index: &HashMap<TileCoord, usize>,
     viewing_player: PlayerId,
     wrap_offsets: &[f32],
-) -> (Vec<UnitInstance>, Vec<UnitDrawBatch>) {
+) -> UnitDrawing {
     // Group units by tile position
     let mut units_by_tile: HashMap<TileCoord, Vec<usize>> = HashMap::new();
     for (i, unit) in view.known_units.iter().enumerate() {
@@ -229,6 +230,7 @@ pub fn build_unit_instances(
     });
 
     let mut sprites: Vec<UnitSprite> = Vec::with_capacity(chosen_units.len());
+    let mut bars: Vec<SpriteInstance> = Vec::new();
 
     for &(unit_idx, stack_count) in &chosen_units {
         let unit = &view.known_units[unit_idx];
@@ -240,11 +242,8 @@ pub fn build_unit_instances(
         } else {
             0.0
         };
-        let hp_frac = if unit.max_hp > 0 {
-            unit.hp as f32 / unit.max_hp as f32
-        } else {
-            1.0
-        };
+        // The bar that tells how it is goes where the unit is drawn
+        UnitCondition::of(unit, stack_count).instances([visual_pos.x, visual_pos.y], &mut bars);
 
         // Choose animation priority: RUN > named transition > looping action > FORTIFY idle > DEFAULT
         let is_moving = animations.is_moving(unit.id);
@@ -318,8 +317,6 @@ pub fn build_unit_instances(
             position: [visual_pos.x, visual_pos.y],
             color,
             shape,
-            hp_frac,
-            stack_count: stack_count as f32,
             offset: [0.0, 0.0],
             atlas_rect: sprite.atlas_rect,
             sprite_size: sprite.sprite_size,
@@ -333,7 +330,28 @@ pub fn build_unit_instances(
         });
     }
 
-    batch_back_to_front(&sprites, wrap_offsets, view.map_height, view.wrap_y)
+    let (instances, batches) =
+        batch_back_to_front(&sprites, wrap_offsets, view.map_height, view.wrap_y);
+    let mut wrapped = Vec::with_capacity(bars.len() * wrap_offsets.len());
+    for offset in wrap_offsets {
+        wrapped.extend(bars.iter().map(|bar| SpriteInstance {
+            position: [bar.position[0] + offset, bar.position[1]],
+            ..*bar
+        }));
+    }
+    UnitDrawing {
+        instances,
+        batches,
+        bars: wrapped,
+    }
+}
+
+/// The units of a view as they are drawn: their sprites back to front, in batches by
+/// sprite sheet, and over all of them the bars that tell how each unit is.
+pub struct UnitDrawing {
+    pub instances: Vec<UnitInstance>,
+    pub batches: Vec<UnitDrawBatch>,
+    pub bars: Vec<SpriteInstance>,
 }
 
 /// A unit to draw, with the names of the sprite sheet it is on.
@@ -469,8 +487,6 @@ mod tests {
                 position: [x, y],
                 color: [0.0; 3],
                 shape: 0.0,
-                hp_frac: 1.0,
-                stack_count: 1.0,
                 offset: [0.0; 2],
                 atlas_rect: [0.0; 4],
                 sprite_size: [0.0; 2],

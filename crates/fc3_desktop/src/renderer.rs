@@ -8,6 +8,7 @@ use winit::window::Window;
 use crate::camera::CameraUniform;
 use crate::city_atlas::CityAtlas;
 use crate::city_screen::{Sheet, Sprite};
+use crate::health_bar::HealthBarAtlas;
 use crate::instances::{
     CityInstance, JunctionInstance, PathLineInstance, SelectionCircleInstance, SpriteInstance,
     TileInstance, UIRectInstance, UITexturedRectInstance, UnitInstance,
@@ -181,6 +182,9 @@ pub struct Renderer {
     /// The selection reticle of the Civ3 install, when there is one
     reticle: Option<ReticleAtlas>,
     reticles: InstanceBuffer,
+    /// The bars that tell how the units are, drawn over them
+    health_bar_atlas: HealthBarAtlas,
+    health_bars: InstanceBuffer,
     ui_rects: InstanceBuffer,
     modal_rects: InstanceBuffer,
     ui_textured_rects: InstanceBuffer,
@@ -308,6 +312,7 @@ impl Renderer {
         };
         let reticle = resource_dir
             .and_then(|dir| ReticleAtlas::from_resource_dir(&device, &queue, &atlas_layout, dir));
+        let health_bar_atlas = HealthBarAtlas::new(&device, &queue, &atlas_layout, resource_dir);
         // Filled in by `load_unit_art` once the mods have said which units exist
         let unit_atlas = UnitAtlasSet::fallback(&device, &queue, &atlas_layout);
         // The colors of each player's units, when the install has them
@@ -540,6 +545,8 @@ impl Renderer {
             selection_circles: InstanceBuffer::default(),
             reticle,
             reticles: InstanceBuffer::default(),
+            health_bar_atlas,
+            health_bars: InstanceBuffer::default(),
             ui_rects: InstanceBuffer::default(),
             modal_rects: InstanceBuffer::default(),
             ui_textured_rects: InstanceBuffer::default(),
@@ -616,10 +623,18 @@ impl Renderer {
             .upload(&self.device, &self.queue, "highlight_instances", instances);
     }
 
-    pub fn upload_units(&mut self, instances: &[UnitInstance], batches: Vec<UnitDrawBatch>) {
+    /// The units, in batches by sprite sheet, and the bars that go over them.
+    pub fn upload_units(
+        &mut self,
+        instances: &[UnitInstance],
+        batches: Vec<UnitDrawBatch>,
+        bars: &[SpriteInstance],
+    ) {
         self.unit_batches = batches;
         self.units
             .upload(&self.device, &self.queue, "unit_instances", instances);
+        self.health_bars
+            .upload(&self.device, &self.queue, "health_bar_instances", bars);
     }
 
     pub fn update_minimap_camera(&self, uniform: &CameraUniform) {
@@ -918,6 +933,13 @@ impl Renderer {
                     render_pass.draw(0..6, batch.start..batch.start + batch.count);
                 }
             }
+
+            // Pass 3.1: The bars of the units, over all of them
+            self.health_bars.draw(
+                &mut render_pass,
+                &self.sprite_pipeline,
+                &[&self.camera_bind_group, &self.health_bar_atlas.bind_group],
+            );
 
             // Pass 3.4: The city screen, through whose background the map shows
             if let (Some(sheets), Some(buffer)) =

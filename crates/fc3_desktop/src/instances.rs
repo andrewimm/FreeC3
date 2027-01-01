@@ -95,8 +95,6 @@ pub struct UnitInstance {
     pub position: [f32; 2],
     pub color: [f32; 3],
     pub shape: f32, // 0=circle (military), 1=diamond (civilian)
-    pub hp_frac: f32,
-    pub stack_count: f32, // 1.0 = single unit, 2.0-5.0 = stacked (draws indicator lines)
     pub offset: [f32; 2],
     pub atlas_rect: [f32; 4], // [u, v, w, h] in atlas UV space; [0,0,0,0] = SDF fallback
     pub sprite_size: [f32; 2], // iso-space [width, height] for pixel-perfect sizing
@@ -104,16 +102,14 @@ pub struct UnitInstance {
 }
 
 impl UnitInstance {
-    pub const ATTRIBS: [wgpu::VertexAttribute; 9] = wgpu::vertex_attr_array![
+    pub const ATTRIBS: [wgpu::VertexAttribute; 7] = wgpu::vertex_attr_array![
         0 => Float32x2,  // position
         1 => Float32x3,  // color
         2 => Float32,    // shape
-        3 => Float32,    // hp_frac
-        4 => Float32,    // stack_count
-        5 => Float32x2,  // offset
-        6 => Float32x4,  // atlas_rect
-        7 => Float32x2,  // sprite_size
-        8 => Float32,    // palette
+        3 => Float32x2,  // offset
+        4 => Float32x4,  // atlas_rect
+        5 => Float32x2,  // sprite_size
+        6 => Float32,    // palette
     ];
 
     pub fn desc() -> wgpu::VertexBufferLayout<'static> {

@@ -1,5 +1,6 @@
 // Unit instanced rendering shader — isometric projection
-// Renders textured unit sprites from a FLIC atlas, with SDF fallback
+// Renders textured unit sprites from a FLIC atlas, with SDF fallback. The bar that
+// tells how a unit is belongs to neither: it is made of map sprites (health_bar.rs).
 
 // The atlas is not an sRGB texture: its bytes come as they are stored, because not
 // all of them are colors. A pixel whose alpha is TEAM_ALPHA is drawn in a color of
@@ -21,12 +22,10 @@ struct UnitInstance {
     @location(0) position: vec2<f32>,  // tile center
     @location(1) color: vec3<f32>,     // player color
     @location(2) shape: f32,           // 0=circle, 1=diamond
-    @location(3) hp_frac: f32,         // 0.0-1.0 HP fraction
-    @location(4) stack_count: f32,     // 1.0=single, 2.0-5.0=stacked
-    @location(5) offset: vec2<f32>,    // stacking offset
-    @location(6) atlas_rect: vec4<f32>, // [u, v, w, h]; z==0 means SDF fallback
-    @location(7) sprite_size: vec2<f32>, // iso-space [width, height]
-    @location(8) palette: f32,         // the owner's row in the team palettes
+    @location(3) offset: vec2<f32>,    // stacking offset
+    @location(4) atlas_rect: vec4<f32>, // [u, v, w, h]; z==0 means SDF fallback
+    @location(5) sprite_size: vec2<f32>, // iso-space [width, height]
+    @location(6) palette: f32,         // the owner's row in the team palettes
 };
 
 struct VertexOutput {
@@ -34,11 +33,8 @@ struct VertexOutput {
     @location(0) color: vec3<f32>,
     @location(1) local_uv: vec2<f32>,
     @location(2) shape: f32,
-    @location(3) hp_frac: f32,
-    @location(4) atlas_rect: vec4<f32>,
-    @location(5) stack_count: f32,
-    @location(6) sprite_size: vec2<f32>,
-    @location(7) @interpolate(flat) palette: f32,
+    @location(3) atlas_rect: vec4<f32>,
+    @location(4) @interpolate(flat) palette: f32,
 };
 
 var<private> QUAD_VERTICES: array<vec2<f32>, 6> = array<vec2<f32>, 6>(
@@ -97,65 +93,15 @@ fn vs_main(
     out.color = instance.color;
     out.local_uv = local;
     out.shape = instance.shape;
-    out.hp_frac = instance.hp_frac;
     out.atlas_rect = instance.atlas_rect;
-    out.stack_count = instance.stack_count;
-    out.sprite_size = instance.sprite_size;
     out.palette = instance.palette;
     return out;
 }
-
-// Fixed iso-space dimensions for HP bar and stack indicator
-const BAR_W: f32 = 0.06;       // bar width in iso units
-const BAR_H: f32 = 0.5;        // bar height in iso units
-const BAR_MARGIN: f32 = 0.02;  // gap from right edge of sprite
-const BAR_BOTTOM: f32 = 0.08;  // gap from bottom (feet) of sprite
-const STACK_H: f32 = 0.12;     // stack indicator region height
-const STACK_GAP: f32 = 0.02;   // gap between HP bar bottom and stack indicator top
 
 @fragment
 fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     // Textured path: sample from atlas
     if in.atlas_rect.z > 0.0 {
-        // Convert UV to iso-space coordinates measured from sprite edges
-        let iso_x = in.local_uv.x * in.sprite_size.x;
-        let iso_y = in.local_uv.y * in.sprite_size.y;
-        let dist_from_right = in.sprite_size.x - iso_x;
-        let dist_from_bottom = in.sprite_size.y - iso_y;
-
-        // HP bar: fixed-size, anchored to right edge near bottom
-        let bar_right = BAR_MARGIN;
-        let bar_left = BAR_MARGIN + BAR_W;
-        let bar_bot = BAR_BOTTOM;
-        let bar_top = BAR_BOTTOM + BAR_H;
-
-        if dist_from_right >= bar_right && dist_from_right < bar_left
-           && dist_from_bottom >= bar_bot && dist_from_bottom < bar_top {
-            // Bar fills from bottom to top
-            let bar_frac = (dist_from_bottom - bar_bot) / BAR_H;
-            if bar_frac <= in.hp_frac {
-                let hp_color = mix(vec3<f32>(1.0, 0.0, 0.0), vec3<f32>(0.0, 1.0, 0.0), in.hp_frac);
-                return vec4<f32>(hp_color, 1.0);
-            } else {
-                return vec4<f32>(0.2, 0.2, 0.2, 1.0);
-            }
-        }
-
-        // Stack indicator lines: same column, just below HP bar
-        if in.stack_count > 1.5
-           && dist_from_right >= bar_right && dist_from_right < bar_left
-           && dist_from_bottom >= (bar_bot - STACK_GAP - STACK_H)
-           && dist_from_bottom < (bar_bot - STACK_GAP) {
-            let n = i32(in.stack_count);
-            let region_bot = bar_bot - STACK_GAP - STACK_H;
-            let local_y = dist_from_bottom - region_bot;
-            let line_h = STACK_H / f32(n * 2 - 1);
-            let slot = i32(local_y / line_h);
-            if slot % 2 == 0 && slot / 2 < n {
-                return vec4<f32>(1.0, 1.0, 1.0, 1.0);
-            }
-        }
-
         let atlas_uv = in.atlas_rect.xy + in.local_uv * in.atlas_rect.zw;
         let texel = textureSample(unit_texture, unit_sampler, atlas_uv);
 
@@ -196,33 +142,5 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
         return vec4<f32>(0.0, 0.0, 0.0, 1.0);
     }
 
-    var color = in.color;
-
-    // HP bar at bottom (below the main shape)
-    let bar_y = in.local_uv.y;
-    if bar_y > 0.85 && in.local_uv.x > 0.15 && in.local_uv.x < 0.85 {
-        let bar_frac = (in.local_uv.x - 0.15) / 0.7;
-        if bar_frac <= in.hp_frac {
-            let hp_color = mix(vec3<f32>(1.0, 0.0, 0.0), vec3<f32>(0.0, 1.0, 0.0), in.hp_frac);
-            return vec4<f32>(hp_color, 1.0);
-        } else {
-            return vec4<f32>(0.2, 0.2, 0.2, 1.0);
-        }
-    }
-
-    // Stack indicator lines for SDF path (below HP bar, right side)
-    if in.stack_count > 1.5 && in.local_uv.y > 0.92 && in.local_uv.x > 0.6 && in.local_uv.x < 0.85 {
-        let n = i32(in.stack_count);
-        let region_top = 0.92;
-        let region_bot = 0.99;
-        let region_h = region_bot - region_top;
-        let line_h = region_h / f32(n * 2 - 1);
-        let local_y = in.local_uv.y - region_top;
-        let slot = i32(local_y / line_h);
-        if slot % 2 == 0 && slot / 2 < n {
-            return vec4<f32>(1.0, 1.0, 1.0, 1.0);
-        }
-    }
-
-    return vec4<f32>(color, 1.0);
+    return vec4<f32>(in.color, 1.0);
 }

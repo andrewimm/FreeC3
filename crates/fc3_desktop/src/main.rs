@@ -26,6 +26,7 @@ mod city_view;
 mod colors;
 mod features;
 mod game;
+mod health_bar;
 mod ini;
 mod input;
 mod instances;
@@ -566,7 +567,7 @@ fn render_overworld(game: &mut GameState, rs: &mut RenderState) {
         }
     }
 
-    let (unit_instances, unit_batches) = build_unit_instances(
+    let units = build_unit_instances(
         &view,
         &game.animations,
         &rs.renderer.unit_atlas,
@@ -845,7 +846,8 @@ fn render_overworld(game: &mut GameState, rs: &mut RenderState) {
     rs.renderer
         .upload_selection_circles(&selection_circle_instances);
     rs.renderer.upload_reticles(&reticle_instances);
-    rs.renderer.upload_units(&unit_instances, unit_batches);
+    rs.renderer
+        .upload_units(&units.instances, units.batches, &units.bars);
 
     // Upload dialog 9-slice quads and advisor portrait
     rs.renderer.upload_dialog_nine_slices(&dialog_nine_slices);
@@ -978,7 +980,7 @@ fn render_overworld_and_menu(game: &mut GameState, rs: &mut RenderState, selecte
 
     rs.upload_map(&view, game.state_version, &wrap_offsets, None);
     rs.renderer.upload_highlights(&[]);
-    let (unit_instances, unit_batches) = build_unit_instances(
+    let units = build_unit_instances(
         &view,
         &game.animations,
         &rs.renderer.unit_atlas,
@@ -1000,7 +1002,8 @@ fn render_overworld_and_menu(game: &mut GameState, rs: &mut RenderState, selecte
     rs.renderer.upload_path_lines(&[]);
     rs.renderer.upload_selection_circles(&[]);
     rs.renderer.upload_reticles(&[]);
-    rs.renderer.upload_units(&unit_instances, unit_batches);
+    rs.renderer
+        .upload_units(&units.instances, units.batches, &units.bars);
 
     rs.renderer.upload_ui_rects(&[]);
     let (layer_rects, layer_texts) = build_layer_visuals(&game.ui_layers);
@@ -1103,7 +1106,7 @@ fn render_city_screen(game: &mut GameState, rs: &mut RenderState) {
     rs.renderer.upload_path_lines(&[]);
     rs.renderer.upload_selection_circles(&[]);
     rs.renderer.upload_reticles(&[]);
-    rs.renderer.upload_units(&[], Vec::new());
+    rs.renderer.upload_units(&[], Vec::new(), &[]);
 
     // Nothing of the overworld's interface
     rs.uploaded_minimap = None;
@@ -1243,7 +1246,7 @@ fn render_city_view(game: &mut GameState, rs: &mut RenderState) {
     rs.renderer.upload_path_lines(&[]);
     rs.renderer.upload_selection_circles(&[]);
     rs.renderer.upload_reticles(&[]);
-    rs.renderer.upload_units(&[], Vec::new());
+    rs.renderer.upload_units(&[], Vec::new(), &[]);
     rs.renderer.upload_cities(&[]);
 
     // Upload UI layer rects

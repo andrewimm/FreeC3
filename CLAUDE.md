@@ -104,6 +104,8 @@ The reticle under the selected unit is not on a sheet: it is the animation `Art/
 
 A unit's animation is drawn for a stand-in owner: the first 64 entries of its palette are that owner's colors, 16 shades and then 24 pairs of a color mixed with the owner's and the same color plain. `read_flic_team` marks those pixels instead of coloring them, and `unit.wgsl` looks them up in the owner's row of the team palettes (`team_colors.rs`), which come from `Art/Units/Palettes/ntpNN.pcx`. The unit atlases are therefore raw textures, not sRGB ones: the shader converts their colors itself.
 
+The bar beside a unit (`health_bar.rs`) is not on a sheet either, and not in any file: it is drawn as map sprites of one color, a block for each hit point the unit can have, so that its length tells the unit's experience. Only the light on top of it is art, `Art/interface/MovementLED.pcx`, and it tells how much movement the unit has left, not its health.
+
 The city screen (`city_screen.rs`) is `Art/city screen/background.pcx` stretched over the window, with the map around the city showing through the hole in it and the tiles out of the city's reach in shade. The icons of `CityIcons.pcx`, the heads of `Art/SmallHeads/popHeads.pcx` and the close button stand on it at their own size. Without art the screen is flat tiles and lines of text. Both find the tile under a click with `CityMapLayout`.
 
 Check rendering changes by looking at the running client. The default map (`SEED` in `main.rs`) has no mountains near the start; seed 56 starts beside a large range of them, and seed 544 beside snow-capped ones. On Wayland it runs inside a headless compositor (`WLR_BACKENDS=headless sway`) and can be captured there with `grim`; `tools/wlinput.py` sends it keyboard and mouse input.
