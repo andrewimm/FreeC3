@@ -53,6 +53,7 @@ fn terrain_char(terrain: Terrain, vegetation: Vegetation) -> char {
         Terrain::Tundra => 't',
         Terrain::Ocean => '~',
         Terrain::Coast => ',',
+        Terrain::Sea => '-',
         Terrain::Mountain => 'M',
         Terrain::Hill => 'H',
         Terrain::Ice => '#',

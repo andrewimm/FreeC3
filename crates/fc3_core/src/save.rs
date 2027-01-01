@@ -387,7 +387,7 @@ fn write_json(value: &Value, indent: usize, width: usize, out: &mut String) {
 pub(crate) mod grid {
     use super::*;
 
-    const TERRAIN: [(Terrain, char); 9] = [
+    const TERRAIN: [(Terrain, char); 10] = [
         (Terrain::Grassland, 'g'),
         (Terrain::Plains, 'p'),
         (Terrain::Desert, 'd'),
@@ -395,6 +395,7 @@ pub(crate) mod grid {
         (Terrain::Hill, 'h'),
         (Terrain::Mountain, 'm'),
         (Terrain::Coast, 'c'),
+        (Terrain::Sea, 's'),
         (Terrain::Ocean, 'o'),
         (Terrain::Ice, 'i'),
     ];
@@ -600,10 +601,10 @@ mod tests {
             Terrain::Ocean,
             Terrain::Ice,
             Terrain::Coast,
-            Terrain::Desert,
+            Terrain::Sea,
         ];
         let rows = grid::rows(&terrain, 3, grid::terrain_letter);
-        assert_eq!(rows, ["gho", "icd"]);
+        assert_eq!(rows, ["gho", "ics"]);
         let back = grid::cells("terrain", &rows, (3, 2), grid::terrain).unwrap();
         assert_eq!(back.as_deref(), Some(&terrain[..]));
 

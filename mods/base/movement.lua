@@ -23,23 +23,23 @@ register_hook("on_calculate_movement_cost", function(ctx)
     local terrain = ctx.terrain
     local road_level = ctx.road_level or 0
     local class = ctx.unit_class or "land"
-    local is_water = terrain == "ocean" or terrain == "coast"
+    local on_water = is_water(terrain)
 
     -- Ice is impassable for all unit types
     if terrain == "ice" then
         return block(ctx)
     end
 
-    -- Ships: can only move on ocean/coast
+    -- Ships: can only move on water
     if class == "sea" then
-        if not is_water then
+        if not on_water then
             return block(ctx)
         end
         return allow(ctx, road_level > 0 and 1 or 3)
     end
 
-    -- Land units: cannot enter ocean or coast
-    if is_water then
+    -- Land units: cannot enter water
+    if on_water then
         return block(ctx)
     end
 

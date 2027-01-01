@@ -11,8 +11,12 @@ pub enum Terrain {
     Plains,
     Desert,
     Tundra,
+    /// Deep water, far from any land
     Ocean,
+    /// Water that touches land
     Coast,
+    /// The water between the coast and the ocean
+    Sea,
     Mountain,
     Hill,
     Ice,

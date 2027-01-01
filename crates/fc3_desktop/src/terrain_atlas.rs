@@ -12,8 +12,8 @@ use crate::renderer::{create_atlas_bind_group, load_pcx};
 /// arrangement of three terrains around a junction. A terrain listed twice fills two
 /// slots; lookups use the first.
 ///
-/// The land sheets know only one kind of water. The water sheet has three depths, of
-/// which the game has two: coast and, in the deepest slot, ocean.
+/// The land sheets know only one kind of water. The water sheet has the three
+/// depths: coast, sea and ocean.
 const BASE_SHEETS: [(&str, [Terrain; 3]); 7] = [
     (
         "xggc.pcx",
@@ -39,7 +39,7 @@ const BASE_SHEETS: [(&str, [Terrain; 3]); 7] = [
         "xpgc.pcx",
         [Terrain::Plains, Terrain::Grassland, Terrain::Coast],
     ),
-    ("wCSO.pcx", [Terrain::Coast, Terrain::Coast, Terrain::Ocean]),
+    ("wCSO.pcx", [Terrain::Coast, Terrain::Sea, Terrain::Ocean]),
 ];
 
 /// Every other sheet the map is drawn from.
@@ -338,19 +338,13 @@ fn relief_sheets(relief: Relief, cover: Vegetation) -> [Option<Sheet>; 3] {
 /// tiles are `terrains`, ordered [N, W, E, S]. `loaded` says which of `BASE_SHEETS`
 /// are available.
 fn junction_sprite(terrains: [Terrain; 4], loaded: impl Fn(usize) -> bool) -> Option<(usize, u32)> {
-    // Where land is involved the sprite comes from a land sheet, on which ocean can
-    // only be drawn as coast
-    let is_water = |t: &Terrain| matches!(t, Terrain::Coast | Terrain::Ocean);
+    // Where land is involved the sprite comes from a land sheet, on which sea and
+    // ocean can only be drawn as coast
+    let is_water = |t: &Terrain| matches!(t, Terrain::Coast | Terrain::Sea | Terrain::Ocean);
     let terrains = if terrains.iter().all(is_water) {
         terrains
     } else {
-        terrains.map(|t| {
-            if t == Terrain::Ocean {
-                Terrain::Coast
-            } else {
-                t
-            }
-        })
+        terrains.map(|t| if is_water(&t) { Terrain::Coast } else { t })
     };
 
     // The sheet covering the most corners wins; among equals, one that has the N
@@ -783,7 +777,7 @@ mod tests {
 
     #[test]
     fn test_open_water_junctions_use_the_water_sheet() {
-        // wCSO slots: Coast = 0, Ocean = 2
+        // wCSO slots: Coast = 0, Sea = 1, Ocean = 2
         let water = sheet_named("wCSO.pcx");
         assert_eq!(
             junction_sprite([Ocean; 4], ALL_LOADED),
@@ -794,11 +788,19 @@ mod tests {
             Some((water, 2 * 3 + 2 * 27))
         );
         assert_eq!(junction_sprite([Coast; 4], ALL_LOADED), Some((water, 0)));
+        assert_eq!(
+            junction_sprite([Sea; 4], ALL_LOADED),
+            Some((water, 1 + 3 + 9 + 27))
+        );
+        assert_eq!(
+            junction_sprite([Coast, Sea, Ocean, Sea], ALL_LOADED),
+            junction_sprite([Coast, Sea, Ocean, Sea], |index| index == water)
+        );
     }
 
     #[test]
     fn test_ocean_touching_land_is_drawn_as_coast() {
-        let with_ocean = junction_sprite([Grassland, Ocean, Coast, Ocean], ALL_LOADED);
+        let with_ocean = junction_sprite([Grassland, Ocean, Sea, Ocean], ALL_LOADED);
         let with_coast = junction_sprite([Grassland, Coast, Coast, Coast], ALL_LOADED);
         assert_eq!(with_ocean, with_coast);
         let (sheet, _) = with_ocean.unwrap();

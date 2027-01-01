@@ -2856,3 +2856,16 @@ fn test_city_cannot_work_the_land_of_another_civilization() {
     work(&mut engine, city_id, 6, 6).unwrap();
     assert_eq!(citizen_tiles(&engine, city_id), [(6, 6)]);
 }
+
+#[test]
+fn test_water_yields_less_the_deeper_it_is() {
+    let engine = Engine::new_game(&test_config()).unwrap();
+    let yield_of = |terrain: crate::tile::Terrain| {
+        let idx = engine.world.borrow().tiles.idx(2, 2);
+        engine.world.borrow_mut().tiles.terrain[idx] = terrain;
+        engine.calculate_tile_yield(2, 2)
+    };
+    assert_eq!(yield_of(crate::tile::Terrain::Coast), (1, 0, 2));
+    assert_eq!(yield_of(crate::tile::Terrain::Sea), (1, 0, 1));
+    assert_eq!(yield_of(crate::tile::Terrain::Ocean), (0, 0, 0));
+}

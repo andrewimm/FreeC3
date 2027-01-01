@@ -13,6 +13,7 @@ fn str_to_terrain(s: &str) -> Option<Terrain> {
         "tundra" => Some(Terrain::Tundra),
         "ocean" => Some(Terrain::Ocean),
         "coast" => Some(Terrain::Coast),
+        "sea" => Some(Terrain::Sea),
         "mountain" => Some(Terrain::Mountain),
         "hill" => Some(Terrain::Hill),
         "ice" => Some(Terrain::Ice),

@@ -158,7 +158,7 @@ pub fn tile_feature(
     let by_water = || {
         edge_neighbors(shape, known, coord)
             .iter()
-            .any(|t| matches!(t, Some((_, Terrain::Coast | Terrain::Ocean))))
+            .any(|t| matches!(t, Some((_, Terrain::Coast | Terrain::Sea | Terrain::Ocean))))
     };
     let kind = match vegetation {
         Vegetation::None => return None,
@@ -239,7 +239,7 @@ fn river_at_junction(
     let mouth = junction
         .terrains
         .iter()
-        .any(|t| matches!(t, Terrain::Coast | Terrain::Ocean));
+        .any(|t| matches!(t, Terrain::Coast | Terrain::Sea | Terrain::Ocean));
     let sprite = terrain_atlas.river_sprite(junction.rivers, mouth)?;
     let front = |v: i32, size: u32, wrap: bool| match wrap {
         true => (v + 1).rem_euclid(size as i32),

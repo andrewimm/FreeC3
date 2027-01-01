@@ -13,7 +13,7 @@ end
 
 -- Terrain that neither cities nor roads can be built on
 local function is_unbuildable(terrain)
-    return terrain == "ocean" or terrain == "coast" or terrain == "mountain"
+    return is_water(terrain) or terrain == "mountain"
 end
 
 Action.define({

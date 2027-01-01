@@ -7,7 +7,8 @@ TILE_YIELDS = {
     tundra    = {food = 1, shields = 0, commerce = 0},
     hill      = {food = 1, shields = 2, commerce = 0},
     coast     = {food = 1, shields = 0, commerce = 2},
-    ocean     = {food = 1, shields = 0, commerce = 2},
+    sea       = {food = 1, shields = 0, commerce = 1},
+    ocean     = {food = 0, shields = 0, commerce = 0},
     mountain  = {food = 0, shields = 1, commerce = 0},
     ice       = {food = 0, shields = 0, commerce = 0},
 }

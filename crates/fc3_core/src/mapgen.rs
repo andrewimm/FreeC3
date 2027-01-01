@@ -108,6 +108,7 @@ pub fn generate_map(
     }
 
     settle_terrain_borders(&mut tiles);
+    grade_water(&mut tiles);
     add_rivers(&mut tiles, &elevations, &mut layer_seeds);
 
     tiles
@@ -115,7 +116,10 @@ pub fn generate_map(
 
 /// Whether a river can run along the edge of a tile of this terrain.
 fn takes_rivers(terrain: Terrain) -> bool {
-    !matches!(terrain, Terrain::Coast | Terrain::Ocean | Terrain::Ice)
+    !matches!(
+        terrain,
+        Terrain::Coast | Terrain::Sea | Terrain::Ocean | Terrain::Ice
+    )
 }
 
 /// The four tiles that meet at a corner of the map, as indices into the tile store.
@@ -187,9 +191,7 @@ fn add_rivers(tiles: &mut TileStore, elevation: &[f64], rng: &mut impl Rng) {
     let mut shore = BinaryHeap::new();
     for (corner, around) in around.iter().enumerate() {
         let Some(around) = around else { continue };
-        let by_water = around
-            .iter()
-            .any(|&tile| matches!(tiles.terrain[tile], Terrain::Coast | Terrain::Ocean));
+        let by_water = around.iter().any(|&tile| is_water(tiles.terrain[tile]));
         if by_water {
             reached[corner] = true;
             shore.push(Reverse((height(around), corner)));
@@ -285,7 +287,8 @@ fn ground_of(terrain: Terrain) -> Ground {
         Terrain::Desert => Ground::Desert,
         Terrain::Tundra | Terrain::Ice => Ground::Cold,
         Terrain::Coast => Ground::Coast,
-        Terrain::Ocean => Ground::Ocean,
+        // Sea is as shy of land as the ocean is
+        Terrain::Sea | Terrain::Ocean => Ground::Ocean,
     }
 }
 
@@ -325,7 +328,7 @@ fn corners(tiles: &TileStore) -> Vec<[usize; 4]> {
 /// Whether the four tiles around a corner are a combination that Civ3's terrain
 /// allows. The four blend into each other there, and the terrain set has a blend
 /// only for these:
-/// - ocean meets only water, so coast always lies between it and land;
+/// - sea and ocean meet only water, so coast always lies between them and land;
 /// - tundra and ice meet only grassland and coast;
 /// - grassland, plains, desert and coast can meet three at a time, not all four.
 fn corner_is_valid(grounds: [Ground; 4]) -> bool {
@@ -360,7 +363,7 @@ fn settle_terrain_borders(tiles: &mut TileStore) {
             continue;
         }
         for &i in corner {
-            if tiles.terrain[i] == Terrain::Ocean {
+            if matches!(tiles.terrain[i], Terrain::Sea | Terrain::Ocean) {
                 tiles.terrain[i] = Terrain::Coast;
             }
         }
@@ -398,6 +401,40 @@ fn settle_terrain_borders(tiles: &mut TileStore) {
             break;
         }
     }
+}
+
+fn is_water(terrain: Terrain) -> bool {
+    matches!(terrain, Terrain::Coast | Terrain::Sea | Terrain::Ocean)
+}
+
+/// Sorts the water by how far it lies from land, once the coast is settled. Coast
+/// is the water that touches land, so shallow water that touches none becomes
+/// sea, and so does the ocean where it touches coast: the ocean begins at least
+/// two tiles from any land.
+fn grade_water(tiles: &mut TileStore) {
+    let around = |tiles: &TileStore, idx: usize| -> Vec<Terrain> {
+        let at = tiles.coords(idx);
+        let steps = (-1..=1).flat_map(|dy| (-1..=1).map(move |dx| (dx, dy)));
+        steps
+            .filter(|&step| step != (0, 0))
+            .filter_map(|(dx, dy)| tiles.offset(at.x, at.y, dx, dy))
+            .map(|tile| tiles.terrain[tiles.idx(tile.x, tile.y)])
+            .collect()
+    };
+    let turn_to_sea = |tiles: &mut TileStore, from: Terrain, when: &dyn Fn(&[Terrain]) -> bool| {
+        let found: Vec<usize> = (0..tiles.terrain.len())
+            .filter(|&idx| tiles.terrain[idx] == from && when(&around(tiles, idx)))
+            .collect();
+        for idx in found {
+            tiles.terrain[idx] = Terrain::Sea;
+        }
+    };
+    turn_to_sea(tiles, Terrain::Coast, &|around| {
+        around.iter().all(|&terrain| is_water(terrain))
+    });
+    turn_to_sea(tiles, Terrain::Ocean, &|around| {
+        around.contains(&Terrain::Coast)
+    });
 }
 
 /// Assigns terrain and vegetation based on elevation, moisture, vegetation noise, and latitude.
@@ -494,7 +531,11 @@ pub fn compute_starting_positions(
                 Terrain::Desert | Terrain::Tundra | Terrain::Hill => {
                     acceptable.push(TileCoord { x, y })
                 }
-                Terrain::Ocean | Terrain::Coast | Terrain::Mountain | Terrain::Ice => {}
+                Terrain::Ocean
+                | Terrain::Sea
+                | Terrain::Coast
+                | Terrain::Mountain
+                | Terrain::Ice => {}
             }
         }
     }
@@ -584,10 +625,6 @@ mod tests {
                     .map(move |(to, _, _)| (corner, to))
             })
             .collect()
-    }
-
-    fn is_water(terrain: Terrain) -> bool {
-        matches!(terrain, Terrain::Coast | Terrain::Ocean)
     }
 
     #[test]
@@ -703,7 +740,7 @@ mod tests {
         let ocean_count = tiles
             .terrain
             .iter()
-            .filter(|t| matches!(t, Terrain::Ocean | Terrain::Coast))
+            .filter(|t| matches!(t, Terrain::Ocean | Terrain::Sea | Terrain::Coast))
             .count();
         let land_count = total - ocean_count;
 
@@ -766,7 +803,8 @@ mod tests {
     fn test_neighbouring_small_seeds_do_not_share_continents() {
         let water = |seed| -> Vec<bool> {
             let tiles = generate_map(60, 60, true, false, 2, seed);
-            let is_water = |t: &Terrain| matches!(t, Terrain::Ocean | Terrain::Coast);
+            let is_water =
+                |t: &Terrain| matches!(t, Terrain::Ocean | Terrain::Sea | Terrain::Coast);
             tiles.terrain.iter().map(is_water).collect()
         };
         // Unrelated maps that are about half water differ on about half their tiles
@@ -812,6 +850,68 @@ mod tests {
             .iter()
             .filter(|corner| !corner_is_valid(corner.map(|i| ground_of(tiles.terrain[i]))))
             .count()
+    }
+
+    #[test]
+    fn test_water_is_coast_beside_land_then_sea_and_ocean_beyond() {
+        let mut tiles = small_map(Terrain::Ocean, &[((0, 0), Terrain::Grassland)]);
+        settle_terrain_borders(&mut tiles);
+        grade_water(&mut tiles);
+        assert_eq!(terrain_at(&tiles, 1, 0), Terrain::Coast);
+        assert_eq!(terrain_at(&tiles, 1, 1), Terrain::Coast);
+        // The tiles that touch the coast, over an edge or a corner
+        assert_eq!(terrain_at(&tiles, 2, 0), Terrain::Sea);
+        assert_eq!(terrain_at(&tiles, 2, 2), Terrain::Sea);
+        assert_eq!(terrain_at(&tiles, 0, 2), Terrain::Sea);
+        assert_eq!(terrain_at(&tiles, 3, 0), Terrain::Ocean);
+        assert_eq!(terrain_at(&tiles, 3, 3), Terrain::Ocean);
+    }
+
+    #[test]
+    fn test_shallow_water_that_touches_no_land_is_sea() {
+        let mut tiles = small_map(Terrain::Ocean, &[((2, 2), Terrain::Coast)]);
+        settle_terrain_borders(&mut tiles);
+        grade_water(&mut tiles);
+        assert_eq!(terrain_at(&tiles, 2, 2), Terrain::Sea);
+        // It was not coast when the ocean around it was looked at
+        assert_eq!(terrain_at(&tiles, 1, 2), Terrain::Ocean);
+        assert_eq!(terrain_at(&tiles, 3, 3), Terrain::Ocean);
+    }
+
+    #[test]
+    fn test_generated_maps_have_coast_only_beside_land_and_ocean_only_far_from_it() {
+        for seed in [1, 42, 56, 544] {
+            let tiles = generate_map(60, 40, true, false, 2, seed);
+            let around = |idx: usize| -> Vec<Terrain> {
+                let at = tiles.coords(idx);
+                let steps = (-1..=1).flat_map(|dy| (-1..=1).map(move |dx| (dx, dy)));
+                steps
+                    .filter_map(|(dx, dy)| tiles.offset(at.x, at.y, dx, dy))
+                    .map(|tile| terrain_at(&tiles, tile.x, tile.y))
+                    .collect()
+            };
+            for idx in 0..tiles.terrain.len() {
+                let by_land = around(idx).iter().any(|&terrain| !is_water(terrain));
+                let at = tiles.coords(idx);
+                match tiles.terrain[idx] {
+                    Terrain::Coast => assert!(by_land, "seed {seed}: coast at {at:?}"),
+                    Terrain::Sea => assert!(!by_land, "seed {seed}: sea at {at:?}"),
+                    Terrain::Ocean => assert!(
+                        around(idx)
+                            .iter()
+                            .all(|t| matches!(t, Terrain::Sea | Terrain::Ocean)),
+                        "seed {seed}: ocean at {at:?}"
+                    ),
+                    _ => {}
+                }
+            }
+            for depth in [Terrain::Coast, Terrain::Sea, Terrain::Ocean] {
+                assert!(
+                    tiles.terrain.contains(&depth),
+                    "seed {seed} has no {depth:?}"
+                );
+            }
+        }
     }
 
     #[test]
@@ -932,7 +1032,7 @@ mod tests {
             assert!(
                 !matches!(
                     tiles.terrain[idx],
-                    Terrain::Ocean | Terrain::Coast | Terrain::Mountain
+                    Terrain::Ocean | Terrain::Sea | Terrain::Coast | Terrain::Mountain
                 ),
                 "starting position ({},{}) should be on land, got {:?}",
                 pos.x,
@@ -1002,7 +1102,7 @@ mod tests {
             assert!(
                 !matches!(
                     tiles.terrain[idx],
-                    Terrain::Ocean | Terrain::Coast | Terrain::Mountain
+                    Terrain::Ocean | Terrain::Sea | Terrain::Coast | Terrain::Mountain
                 ),
                 "start at ({},{}) should be on land",
                 pos.x,

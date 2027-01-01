@@ -11,17 +11,18 @@ function river_between(ax, ay, bx, by)
     return false
 end
 
--- Whether a terrain is water, where ships sail and nothing walks
+-- Whether a terrain is water, where ships sail and nothing walks. Water has
+-- three depths: coast touches land, the ocean lies far from it, and sea is
+-- between them.
 function is_water(terrain)
-    return terrain == "ocean" or terrain == "coast"
+    return terrain == "coast" or terrain == "sea" or terrain == "ocean"
 end
 
--- Whether a tile is beside the sea: one of the eight tiles around it is coast
--- or ocean. Ships are built and harbors make sense only in cities on such a tile.
+-- Whether a tile is beside the water: one of the eight tiles around it is.
+-- Ships are built and harbors make sense only in cities on such a tile.
 function is_coastal(x, y)
     for _, neighbor in ipairs(Tile.neighbors(x, y)) do
-        local terrain = Tile.get(neighbor.x, neighbor.y, "terrain")
-        if terrain == "coast" or terrain == "ocean" then
+        if is_water(Tile.get(neighbor.x, neighbor.y, "terrain")) then
             return true
         end
     end

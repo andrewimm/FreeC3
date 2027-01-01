@@ -50,6 +50,7 @@ pub fn terrain_color(terrain: Terrain) -> Srgb {
         Terrain::Hill => [0.55, 0.50, 0.30],
         Terrain::Mountain => [0.50, 0.48, 0.45],
         Terrain::Coast => [0.35, 0.55, 0.80],
+        Terrain::Sea => [0.25, 0.42, 0.70],
         Terrain::Ocean => [0.15, 0.30, 0.60],
         Terrain::Ice => [0.85, 0.90, 0.95],
     })

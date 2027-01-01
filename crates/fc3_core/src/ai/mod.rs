@@ -102,7 +102,7 @@ impl SimpleAgent {
     fn is_passable_land(terrain: Terrain) -> bool {
         !matches!(
             terrain,
-            Terrain::Ocean | Terrain::Coast | Terrain::Mountain | Terrain::Ice
+            Terrain::Ocean | Terrain::Sea | Terrain::Coast | Terrain::Mountain | Terrain::Ice
         )
     }
 
@@ -184,7 +184,7 @@ impl SimpleAgent {
         let terrain = match tile.terrain {
             Terrain::Grassland => 2,
             Terrain::Plains => 1,
-            Terrain::Coast => 1,
+            Terrain::Coast | Terrain::Sea => 1,
             _ => 0,
         };
         // Forest and jungle yield less food than the ground under them

@@ -59,6 +59,7 @@ pub fn terrain_to_str(terrain: Terrain) -> &'static str {
         Terrain::Tundra => "tundra",
         Terrain::Ocean => "ocean",
         Terrain::Coast => "coast",
+        Terrain::Sea => "sea",
         Terrain::Mountain => "mountain",
         Terrain::Hill => "hill",
         Terrain::Ice => "ice",
