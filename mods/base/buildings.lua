@@ -30,6 +30,15 @@ Building.define({
     requires = {"masonry"},
 })
 
+-- Barracks train the units of the land: see experience.lua
+Building.define({
+    id = "barracks",
+    name = "Barracks",
+    cost = 40,
+    maintenance = 1,
+    requires = {},
+})
+
 -- Auto-add Palace when founding the player's first city
 register_hook("on_city_founded", function(ctx)
     local cities = City.cities_for_player(ctx.player_id)

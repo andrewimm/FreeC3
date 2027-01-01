@@ -107,3 +107,25 @@ register_hook("on_combat_experience", function(ctx)
     end
     return ctx
 end, PROMOTION_DECIDED)
+
+-- The building that trains the units of a class. A city that has it builds them
+-- with the experience of training, and the wounded among them are whole again
+-- after a turn of rest there (turn.lua).
+TRAINING_BUILDING = { land = "barracks" }
+TRAINED_EXPERIENCE = "veteran"
+
+function trains_units(city_id, class)
+    local building = TRAINING_BUILDING[class]
+    return building ~= nil and City.has_building(city_id, building)
+end
+
+-- Training is for fighting: a unit that neither attacks nor defends has
+-- nothing to learn from it
+register_hook("on_unit_produced", function(ctx)
+    local unit_type = ctx.unit_type
+    local fights = UnitType.get(unit_type, "attack") > 0 or UnitType.get(unit_type, "defense") > 0
+    if fights and trains_units(ctx.city_id, UnitType.get(unit_type, "class")) then
+        set_unit_experience(ctx.unit_id, TRAINED_EXPERIENCE)
+    end
+    return ctx
+end)

@@ -639,3 +639,120 @@ fn test_a_win_that_is_owed_a_promotion_survives_saving_and_loading() {
     );
     assert_eq!(owed, turn);
 }
+
+// ── Barracks ────────────────────────────────────────────────────────────────
+
+/// A game of one city of the first player's, at (2, 2) with the given
+/// buildings, that is about to finish a unit. Plays until it has, and returns
+/// the unit.
+fn unit_built(buildings: &str, unit: &str) -> (Engine, UnitId) {
+    let scenario = format!(
+        r#"{{
+            "map": {{"width": 8, "height": 6}},
+            "players": [{{}}, {{}}],
+            "cities": [
+                {{"name": "Rome", "owner": 0, "at": [2, 2], "population": 3, "shields": 100,
+                 "producing": {{"unit": "{unit}"}}, "buildings": [{buildings}]}},
+                {{"name": "Athens", "owner": 1, "at": [6, 4]}}
+            ]
+        }}"#
+    );
+    let mut engine = Engine::load_json(&scenario).unwrap();
+    for _ in 0..4 {
+        let player = engine.turn_state.current_player();
+        let result = engine.submit_command(player, Command::EndTurn);
+        assert!(result.is_ok(), "{:?}", result.errors);
+        let built = result.events.iter().find_map(|event| match event {
+            Event::UnitProduced { unit_id, .. } => Some(*unit_id),
+            _ => None,
+        });
+        if let Some(built) = built {
+            return (engine, built);
+        }
+    }
+    panic!("the city has built nothing");
+}
+
+#[test]
+fn test_barracks_cost_forty_shields_and_a_gold_a_turn() {
+    let engine = Engine::new_game(&test_config()).unwrap();
+    let world = engine.world.borrow();
+    let barracks = world.building_registry.get("barracks").unwrap();
+    assert_eq!((barracks.cost, barracks.maintenance), (40, 1));
+    assert!(barracks.requires.is_empty());
+}
+
+#[test]
+fn test_a_city_builds_regulars() {
+    let (engine, warrior) = unit_built("", "warrior");
+    standing_is(&engine, warrior, "regular", 3, 3);
+}
+
+#[test]
+fn test_a_city_with_barracks_builds_veterans() {
+    let (engine, warrior) = unit_built(r#""barracks""#, "warrior");
+    standing_is(&engine, warrior, "veteran", 4, 4);
+}
+
+#[test]
+fn test_barracks_train_only_units_that_fight() {
+    let (engine, worker) = unit_built(r#""barracks""#, "worker");
+    standing_is(&engine, worker, "regular", 3, 3);
+    let (engine, scout) = unit_built(r#""barracks""#, "scout");
+    standing_is(&engine, scout, "regular", 3, 3);
+}
+
+#[test]
+fn test_barracks_do_not_train_ships() {
+    let (engine, unit) = unit_built(r#""barracks""#, "warrior");
+    let trained: (bool, bool) = with_unit(
+        &engine,
+        unit,
+        r#"local city = City.at(2, 2)
+        return trains_units(city, "land"), trains_units(city, "sea")"#,
+    );
+    assert_eq!(trained, (true, false));
+}
+
+/// The hit points of a warrior that begins a turn on its last one, in a city
+/// of the given owner with the given buildings, having rested.
+fn hp_after_resting_in_a_city(city_owner: u8, buildings: &str) -> i32 {
+    let scenario = format!(
+        r#"{{
+            "map": {{"width": 8, "height": 6}},
+            "players": [{{}}, {{}}],
+            "units": [{{"type": "warrior", "owner": 0, "at": [2, 2], "experience": "elite", "hp": 1}}],
+            "cities": [{{"name": "Rome", "owner": {city_owner}, "at": [2, 2], "buildings": [{buildings}]}}]
+        }}"#
+    );
+    let engine = Engine::load_json(&scenario).unwrap();
+    let warrior = engine.world.borrow().units.iter_alive().next().unwrap().0;
+    with_unit::<()>(
+        &engine,
+        warrior,
+        "fire_hook('on_turn_start_unit', { unit_id = unit, player_id = 0 })",
+    );
+    standing(&engine, warrior).1
+}
+
+#[test]
+fn test_a_wounded_unit_is_whole_after_a_turn_of_rest_in_a_city_with_barracks() {
+    assert_eq!(hp_after_resting_in_a_city(0, r#""barracks""#), 5);
+}
+
+#[test]
+fn test_a_wounded_unit_recovers_a_hit_point_in_a_city_without_barracks() {
+    assert_eq!(hp_after_resting_in_a_city(0, ""), 2);
+    assert_eq!(hp_after_resting_in_a_city(0, r#""walls""#), 2);
+}
+
+#[test]
+fn test_city_at_finds_the_city_on_a_tile() {
+    let (engine, unit) = unit_built("", "warrior");
+    let found: (bool, bool, bool) = with_unit(
+        &engine,
+        unit,
+        r#"return City.get(City.at(2, 2), "name") == "Rome", City.at(3, 2) == nil, City.at(-1, 99) == nil"#,
+    );
+    assert_eq!(found, (true, true, true));
+}

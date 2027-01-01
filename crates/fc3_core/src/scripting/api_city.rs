@@ -196,6 +196,21 @@ pub fn register(lua: &Lua) -> LuaResult<()> {
         })?,
     )?;
 
+    // City.at(x, y) -> city_id integer | nil: the city that stands on a tile
+    city_table.set(
+        "at",
+        lua.create_function(|lua, (x, y): (i64, i64)| {
+            let world = shared_world(lua)?;
+            let world = world.borrow();
+            let mut cities = world.cities.iter_alive();
+            let city = cities.find(|&(_, idx)| {
+                let at = world.cities.position[idx];
+                (i64::from(at.x), i64::from(at.y)) == (x, y)
+            });
+            Ok(city.map(|(city_id, _)| city_id_to_lua(city_id)))
+        })?,
+    )?;
+
     // City.has_building(city_id_int, building_id) -> bool
     city_table.set(
         "has_building",
