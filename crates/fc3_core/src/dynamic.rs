@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
@@ -32,7 +32,7 @@ struct ColumnDef {
 /// as a typed Vec, with a schema mapping names to column metadata.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DynamicColumns {
-    schema: HashMap<String, ColumnDef>,
+    schema: BTreeMap<String, ColumnDef>,
     int_cols: Vec<Vec<i32>>,
     float_cols: Vec<Vec<f32>>,
     bool_cols: Vec<Vec<bool>>,
@@ -58,7 +58,7 @@ impl DynamicColumns {
     /// Creates a new empty dynamic column store.
     pub fn new() -> Self {
         DynamicColumns {
-            schema: HashMap::new(),
+            schema: BTreeMap::new(),
             int_cols: Vec::new(),
             float_cols: Vec::new(),
             bool_cols: Vec::new(),
@@ -171,14 +171,9 @@ impl DynamicColumns {
     }
 
     /// The columns by name, in the order of their names, each with its default.
-    pub fn columns(&self) -> Vec<(&str, &AttrValue)> {
-        let mut columns: Vec<(&str, &AttrValue)> = self
-            .schema
-            .iter()
-            .map(|(name, def)| (name.as_str(), &def.default))
-            .collect();
-        columns.sort_unstable_by_key(|&(name, _)| name);
-        columns
+    pub fn columns<'a>(&'a self) -> Vec<(&'a str, &'a AttrValue)> {
+        let column = |(name, def): (&'a String, &'a ColumnDef)| (name.as_str(), &def.default);
+        self.schema.iter().map(column).collect()
     }
 
     /// Extends all columns to `new_len` entries, filling with defaults.
