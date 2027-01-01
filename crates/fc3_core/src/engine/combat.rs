@@ -26,8 +26,10 @@ enum Fight {
 
 impl Engine {
     /// A unit attacks a tile beside it. The rules say whether it may
-    /// (`on_can_attack`) and which of the units there answers
-    /// (`on_choose_defender`), and then fight it out.
+    /// (`on_can_attack`), which of the enemy units there can defend themselves
+    /// (`on_can_defend`) and which of those answers (`on_choose_defender`), and
+    /// then fight it out. Where none can defend, there is no fight: the unit walks
+    /// in and captures them. So it does when it has destroyed the last that could.
     pub(super) fn handle_attack(
         &mut self,
         player: PlayerId,
@@ -57,15 +59,24 @@ impl Engine {
             position
         };
 
-        let candidates = self.enemies_at(player, target);
-        if candidates.is_empty() {
+        if self.enemies_at(player, target).is_empty() {
             return CommandResult::err(GameError::InvalidTarget);
         }
         if let Some(reason) = self.attack_refusal(attacker_id, target) {
             return CommandResult::err(GameError::Custom(reason));
         }
-        let Some(defender_id) = self.choose_defender(attacker_id, target, &candidates) else {
-            return CommandResult::err(GameError::InvalidTarget);
+        let defenders = self.defenders_at(player, target);
+        let Some(defender_id) = self.choose_defender(attacker_id, target, &defenders) else {
+            // Nobody to fight: the step onto the tile is all it takes
+            let mut events = Vec::new();
+            self.spend_step(attacker_id, attacker_pos, target);
+            let losers = self.take_tile(player, attacker_id, attacker_pos, target, &mut events);
+            self.update_visibility(player);
+            for loser in losers {
+                self.update_visibility(loser);
+                self.check_elimination(loser, &mut events);
+            }
+            return CommandResult::with_events(events);
         };
         let (defender_owner, defender_hp) = {
             let world = self.world.borrow();
@@ -159,38 +170,166 @@ impl Engine {
         });
 
         // The attacker takes the tile once nobody is left to hold it, and with it
-        // a city that stands there
-        if attacker_won && self.enemies_at(player, target).is_empty() {
-            {
-                let mut world = self.world.borrow_mut();
-                if let Some(idx) = world.units.get(attacker_id) {
-                    world.units.position[idx] = target;
-                }
+        // the units there that cannot defend themselves and a city that stands
+        // there
+        let mut losers = vec![defender_owner];
+        if attacker_won && self.defenders_at(player, target).is_empty() {
+            losers.extend(self.take_tile(player, attacker_id, attacker_pos, target, &mut events));
+        }
+        if !attacker_won {
+            losers.push(player);
+        }
+        losers.sort_unstable();
+        losers.dedup();
+
+        self.update_visibility(player);
+        for loser in losers {
+            if loser != player {
+                self.update_visibility(loser);
             }
-            let city = {
-                let world = self.world.borrow();
-                let mut cities = world.cities.iter_alive();
-                cities
-                    .find(|&(_, idx)| {
-                        world.cities.position[idx] == target
-                            && world.cities.owner[idx] == defender_owner
-                    })
-                    .map(|(city_id, _)| city_id)
-            };
-            if let Some(city_id) = city {
-                self.capture_city(city_id, defender_owner, player, &mut events);
-            }
+            self.check_elimination(loser, &mut events);
         }
 
-        // Update fog of war for both players
-        self.update_visibility(player);
-        self.update_visibility(defender_owner);
-
-        // Check if the loser's owner has been eliminated
-        let loser_owner = if attacker_won { defender_owner } else { player };
-        self.check_elimination(loser_owner, &mut events);
-
         CommandResult::with_events(events)
+    }
+
+    /// A unit walks onto a tile beside it that no enemy holds against it any
+    /// more. The enemy units still there are captured, and so is a city. Returns
+    /// the players who lost something by it.
+    fn take_tile(
+        &mut self,
+        player: PlayerId,
+        unit_id: UnitId,
+        from: TileCoord,
+        target: TileCoord,
+        events: &mut Vec<Event>,
+    ) -> Vec<PlayerId> {
+        let mut losers = Vec::new();
+        for captive in self.enemies_at(player, target) {
+            losers.extend(self.capture_unit(captive, unit_id, player, events));
+        }
+
+        let movement_left = {
+            let mut world = self.world.borrow_mut();
+            let Some(idx) = world.units.get(unit_id) else {
+                return losers;
+            };
+            world.units.position[idx] = target;
+            world.units.movement[idx]
+        };
+        events.push(Event::UnitMoved {
+            unit_id,
+            from,
+            to: target,
+            movement_left,
+        });
+
+        let city = {
+            let world = self.world.borrow();
+            let mut cities = world.cities.iter_alive();
+            cities
+                .find(|&(_, idx)| {
+                    world.cities.position[idx] == target && world.cities.owner[idx] != player
+                })
+                .map(|(city_id, idx)| (city_id, world.cities.owner[idx]))
+        };
+        if let Some((city_id, old_owner)) = city {
+            self.capture_city(city_id, old_owner, player, events);
+            losers.push(old_owner);
+        }
+        losers
+    }
+
+    /// A unit that cannot defend itself falls to the player whose unit has
+    /// reached it. It changes hands, unless the rules make something else of it
+    /// (`on_capture_unit`, which clears `kept`): then it is gone. Returns the
+    /// player who lost it.
+    fn capture_unit(
+        &mut self,
+        unit_id: UnitId,
+        captor_id: UnitId,
+        new_owner: PlayerId,
+        events: &mut Vec<Event>,
+    ) -> Option<PlayerId> {
+        let (old_owner, at, type_name) = {
+            let world = self.world.borrow();
+            let idx = world.units.get(unit_id)?;
+            let unit_type = world.unit_types.get(world.units.unit_type[idx]);
+            (
+                world.units.owner[idx],
+                world.units.position[idx],
+                unit_type.map(|unit_type| unit_type.name.clone()),
+            )
+        };
+        let ask = || -> mlua::Result<bool> {
+            let ctx = self.scripts.lua.create_table()?;
+            ctx.set("unit_id", unit_id_to_lua(unit_id))?;
+            ctx.set("unit_type", type_name)?;
+            ctx.set("captor_id", unit_id_to_lua(captor_id))?;
+            ctx.set("old_owner", old_owner.0)?;
+            ctx.set("new_owner", new_owner.0)?;
+            ctx.set("x", at.x)?;
+            ctx.set("y", at.y)?;
+            ctx.set("kept", true)?;
+            self.scripts.fire_hook("on_capture_unit", ctx)?.get("kept")
+        };
+        let kept = ask().unwrap_or(true);
+
+        {
+            let mut world = self.world.borrow_mut();
+            let world = &mut *world;
+            if !kept {
+                world.units.destroy(unit_id);
+            } else if let Some(idx) = world.units.get(unit_id) {
+                // It is its new owner's from the next turn on, and drops what it
+                // was doing
+                world.units.owner[idx] = new_owner;
+                world.units.movement[idx] = 0;
+                world.units.fortified[idx] = false;
+                world.units.skipped[idx] = false;
+                world.units.current_action[idx] = None;
+                world.units.action_turns_left[idx] = 0;
+                world.units.destination[idx] = None;
+            }
+            world.unit_support_stale = true;
+            world.sight_stale = true;
+        }
+        events.push(Event::UnitCaptured {
+            unit_id,
+            old_owner,
+            new_owner,
+            at,
+            kept,
+        });
+        Some(old_owner)
+    }
+
+    /// Takes from a unit what a step onto a tile beside it costs, or what it has
+    /// left.
+    fn spend_step(&mut self, unit_id: UnitId, from: TileCoord, to: TileCoord) {
+        let unit_type = {
+            let world = self.world.borrow();
+            let Some(idx) = world.units.get(unit_id) else {
+                return;
+            };
+            world.units.unit_type[idx]
+        };
+        let cost = self.calculate_tile_cost(unit_id, unit_type, from, to);
+        let mut world = self.world.borrow_mut();
+        if let Some(idx) = world.units.get(unit_id) {
+            let left = world.units.movement[idx].saturating_sub(cost.max(0));
+            world.units.movement[idx] = left.max(0);
+            world.units.has_moved[idx] = true;
+            world.units.destination[idx] = None;
+        }
+    }
+
+    /// The enemy units on a tile that can defend themselves: the `on_can_defend`
+    /// hook. Without a rule all of them can.
+    fn defenders_at(&self, player: PlayerId, tile: TileCoord) -> Vec<UnitId> {
+        let mut enemies = self.enemies_at(player, tile);
+        enemies.retain(|&unit_id| self.unit_rule("on_can_defend", "can_defend", unit_id));
+        enemies
     }
 
     /// The units on a tile that a unit of `player` would have to fight there.
@@ -206,14 +345,16 @@ impl Engine {
     }
 
     /// Why the rules will not have a unit attack a tile, if they will not: the
-    /// `on_can_attack` hook, which sets `blocked` and a `reason`. Without a rule
-    /// any unit may attack any tile beside it.
+    /// `on_can_attack` hook, which sets `blocked` and a `reason`. It is told
+    /// whether there is anybody on the tile to fight (`target_defended`). Without
+    /// a rule any unit may attack any tile beside it.
     pub(super) fn attack_refusal(&self, attacker_id: UnitId, target: TileCoord) -> Option<String> {
-        let (position, type_name, class, strength, terrain) = {
+        let (owner, position, type_name, class, strength, terrain) = {
             let world = self.world.borrow();
             let idx = world.units.get(attacker_id)?;
             let unit_type = world.unit_types.get(world.units.unit_type[idx])?;
             (
+                world.units.owner[idx],
                 world.units.position[idx],
                 unit_type.name.clone(),
                 unit_type.class.clone(),
@@ -221,6 +362,7 @@ impl Engine {
                 world.tiles.terrain[world.tiles.idx(target.x, target.y)],
             )
         };
+        let defended = !self.defenders_at(owner, target).is_empty();
         let ask = || -> mlua::Result<Option<String>> {
             let ctx = self.scripts.lua.create_table()?;
             ctx.set("attacker_id", unit_id_to_lua(attacker_id))?;
@@ -232,6 +374,7 @@ impl Engine {
             ctx.set("target_x", target.x)?;
             ctx.set("target_y", target.y)?;
             ctx.set("target_terrain", terrain_to_str(terrain))?;
+            ctx.set("target_defended", defended)?;
             ctx.set("blocked", false)?;
             let ctx = self.scripts.fire_hook("on_can_attack", ctx)?;
             if !ctx.get::<bool>("blocked")? {

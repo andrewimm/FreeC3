@@ -41,13 +41,15 @@ UnitType.define({
     -- TODO: requires Iron Working tech + iron strategic resource
 })
 
+-- A scout neither attacks nor defends, and is not captured either: a unit that
+-- attacks it destroys it
 UnitType.define({
     name = "scout",
-    attack = 1,
-    defense = 1,
+    attack = 0,
+    defense = 0,
     movement = 2,
     max_hp = 2,
-    cost = 15,
+    cost = 10,
     class = "land",
     traits = {"ignore_terrain_cost"},
     art_ini = "Art/Units/Scout/Scout.INI",
@@ -83,6 +85,7 @@ UnitType.define({
     max_hp = 1,
     cost = 30,
     class = "land",
+    traits = {"capturable"},
     actions = {"build_city"},
     art_ini = "Art/Units/Settler/settler.INI",
     can_produce = function(ctx)
@@ -110,6 +113,7 @@ UnitType.define({
     max_hp = 1,
     cost = 15,
     class = "land",
+    traits = {"capturable"},
     actions = {"build_road", "build_mine", "build_irrigation"},
     art_ini = "Art/Units/Worker/Worker.INI",
 })

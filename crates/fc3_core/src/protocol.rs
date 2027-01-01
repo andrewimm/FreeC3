@@ -135,6 +135,16 @@ pub enum Event {
         unit_id: UnitId,
         at: TileCoord,
     },
+    /// A unit that could not defend itself fell to the player whose unit reached
+    /// it. Where it is not `kept`, the rules made something else of it and the
+    /// unit is gone.
+    UnitCaptured {
+        unit_id: UnitId,
+        old_owner: PlayerId,
+        new_owner: PlayerId,
+        at: TileCoord,
+        kept: bool,
+    },
     /// A fight ended with both units standing: this one broke it off, with so
     /// many hit points left. It comes in place of `CombatResolved`.
     UnitRetreated {
@@ -670,6 +680,13 @@ mod tests {
             Event::UnitRetreated {
                 unit_id: id0,
                 hp: 1,
+            },
+            Event::UnitCaptured {
+                unit_id: id1,
+                old_owner: PlayerId(1),
+                new_owner: PlayerId(0),
+                at: TileCoord { x: 3, y: 3 },
+                kept: true,
             },
             Event::CityGrew {
                 city_id: id0,

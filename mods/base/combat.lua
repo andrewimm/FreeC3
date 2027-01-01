@@ -17,13 +17,15 @@ end
 -- A unit attacks where it lives: one of the land a tile of land, a ship a tile
 -- of water. A unit without strength in attack attacks nothing, and the others
 -- once a turn, but for those with the trait "blitz", which attack for as long
--- as they can move.
+-- as they can move. Walking in on units that are only there to be captured is
+-- no attack, and a unit that has attacked may still do it.
 register_hook("on_can_attack", function(ctx)
     local at_sea = is_water(ctx.target_terrain)
     if ctx.attacker_strength <= 0 then
         ctx.blocked = true
         ctx.reason = "this unit cannot attack"
-    elseif (Unit.get(ctx.attacker_id, "attacks") or 0) > 0
+    elseif ctx.target_defended ~= false
+        and (Unit.get(ctx.attacker_id, "attacks") or 0) > 0
         and not unit_has_trait(ctx.attacker_id, "blitz") then
         ctx.blocked = true
         ctx.reason = "this unit has attacked this turn"
@@ -33,6 +35,27 @@ register_hook("on_can_attack", function(ctx)
     elseif ctx.attacker_class == "sea" and not at_sea then
         ctx.blocked = true
         ctx.reason = "ships cannot attack a unit on land"
+    end
+    return ctx
+end)
+
+-- A unit whose type has the trait "capturable" does not fight. It answers no
+-- attack, and is captured by the unit that reaches it. Every other unit answers,
+-- with whatever strength it has: one without any is destroyed.
+register_hook("on_can_defend", function(ctx)
+    ctx.can_defend = not unit_has_trait(ctx.unit_id, "capturable")
+    return ctx
+end)
+
+-- What becomes of a captured unit: it serves its captor. A settler does not
+-- found cities for another people, though: the citizens it carries are put to
+-- work, a worker for each.
+register_hook("on_capture_unit", function(ctx)
+    if ctx.unit_type == "settler" then
+        ctx.kept = false
+        for _ = 1, SETTLER_POPULATION_COST do
+            Unit.create("worker", ctx.new_owner, ctx.x, ctx.y)
+        end
     end
     return ctx
 end)
@@ -163,10 +186,11 @@ register_hook("on_resolve_combat", function(ctx)
 
     local attacker_fast, defender_fast = is_fast(ctx.attacker_type), is_fast(ctx.defender_type)
     -- Who may still try to get away. A unit that comes to the fight on its last
-    -- hit point has nothing to break it off with.
+    -- hit point has nothing to break it off with, and neither has one without
+    -- strength, which cannot hold the other off while it goes.
     local may_retreat = {
-        attacker = attacker_fast and not defender_fast and hp.attacker > 1,
-        defender = defender_fast and not attacker_fast and hp.defender > 1,
+        attacker = atk_str > 0 and attacker_fast and not defender_fast and hp.attacker > 1,
+        defender = def_str > 0 and defender_fast and not attacker_fast and hp.defender > 1,
     }
 
     while hp.attacker > 0 and hp.defender > 0 do

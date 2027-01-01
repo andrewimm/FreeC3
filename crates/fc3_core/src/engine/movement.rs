@@ -318,7 +318,7 @@ impl Engine {
 
     /// Asks the Lua hook what it costs a unit to enter `to`.
     /// Returns IMPASSABLE if the hook blocks the move.
-    fn calculate_tile_cost(
+    pub(super) fn calculate_tile_cost(
         &self,
         unit_id: UnitId,
         unit_type_id: UnitTypeId,
@@ -580,17 +580,17 @@ impl Engine {
     }
 
     /// Asks the rules a yes-or-no question about a unit: fires `hook` with the
-    /// unit, the class of its type and the type's strength in attack, and reads
-    /// `answer` from the context afterwards. The answer is yes unless a rule says
+    /// unit, the class of its type and the type's strengths, and reads `answer`
+    /// from the context afterwards. The answer is yes unless a rule says
     /// otherwise.
-    fn unit_rule(&self, hook: &str, answer: &str, unit_id: UnitId) -> bool {
-        let (class, attack) = {
+    pub(super) fn unit_rule(&self, hook: &str, answer: &str, unit_id: UnitId) -> bool {
+        let (class, attack, defense) = {
             let world = self.world.borrow();
             world
                 .units
                 .get(unit_id)
                 .and_then(|idx| world.unit_types.get(world.units.unit_type[idx]))
-                .map(|unit_type| (unit_type.class.clone(), unit_type.attack))
+                .map(|unit_type| (unit_type.class.clone(), unit_type.attack, unit_type.defense))
                 .unwrap_or_default()
         };
         let ask = || -> mlua::Result<bool> {
@@ -598,6 +598,7 @@ impl Engine {
             ctx.set("unit_id", unit_id_to_lua(unit_id))?;
             ctx.set("unit_class", class)?;
             ctx.set("unit_attack", attack)?;
+            ctx.set("unit_defense", defense)?;
             ctx.set(answer, true)?;
             self.scripts.fire_hook(hook, ctx)?.get(answer)
         };

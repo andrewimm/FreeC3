@@ -270,6 +270,18 @@ pub fn format_event(event: &Event) -> String {
         Event::UnitDestroyed { unit_id: _, at } => {
             format!("Unit destroyed at ({},{})", at.x, at.y)
         }
+        Event::UnitCaptured {
+            unit_id: _,
+            old_owner,
+            new_owner,
+            at,
+            kept: _,
+        } => {
+            format!(
+                "Player {} captures a unit of player {} at ({},{})",
+                new_owner.0, old_owner.0, at.x, at.y
+            )
+        }
         Event::UnitRetreated { unit_id: _, hp } => {
             format!("  A unit breaks off the fight with {hp} HP remaining")
         }
@@ -806,6 +818,13 @@ mod tests {
             Event::UnitRetreated {
                 unit_id: id0,
                 hp: 1,
+            },
+            Event::UnitCaptured {
+                unit_id: id1,
+                old_owner: PlayerId(1),
+                new_owner: PlayerId(0),
+                at: TileCoord { x: 0, y: 0 },
+                kept: true,
             },
             Event::CombatResolved {
                 winner: id0,

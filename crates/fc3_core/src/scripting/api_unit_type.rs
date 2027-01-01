@@ -352,9 +352,10 @@ mod tests {
             settler.actions.contains(&"build_city".to_string()),
             "settler should have build_city in actions"
         );
-        assert!(
-            settler.traits.is_empty(),
-            "settler should have no traits (build_city moved to actions)"
+        assert_eq!(
+            settler.traits,
+            vec!["capturable"],
+            "founding a city is an action, not a trait"
         );
     }
 
@@ -411,9 +412,10 @@ mod tests {
         let settler = world.unit_types.get_by_name("settler").unwrap();
         assert_eq!(settler.attack, 0);
         assert_eq!(settler.cost, 30);
-        assert!(
-            settler.traits.is_empty(),
-            "settler traits should be empty (build_city moved to actions)"
+        assert_eq!(
+            settler.traits,
+            vec!["capturable"],
+            "founding a city is an action, not a trait"
         );
         assert_eq!(settler.actions, vec!["build_city"]);
     }

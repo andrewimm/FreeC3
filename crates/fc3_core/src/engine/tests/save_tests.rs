@@ -728,23 +728,26 @@ fn test_a_unit_that_has_attacked_has_attacked_in_the_loaded_game_too() {
             "map": {"width": 8, "height": 6},
             "players": [{}, {}],
             "units": [
-                {"type": "scout", "owner": 0, "at": [2, 2], "hp": 50, "max_hp": 50},
+                {"type": "warrior", "owner": 0, "at": [2, 2], "hp": 50, "max_hp": 50},
                 {"type": "warrior", "owner": 1, "at": [3, 2]},
                 {"type": "warrior", "owner": 1, "at": [3, 2]}
             ]
         }"#,
     )
     .unwrap();
-    let scout = engine.world.borrow().units.iter_alive().next().unwrap().0;
+    let warrior = engine.world.borrow().units.iter_alive().next().unwrap().0;
     let attack = Command::Attack {
-        unit_id: scout,
+        unit_id: warrior,
         target: TileCoord { x: 3, y: 2 },
     };
-    let result = engine.submit_command(PlayerId(0), attack.clone());
+    let result = engine.submit_command(PlayerId(0), attack);
     assert!(result.is_ok(), "{:?}", result.errors);
 
-    let mut loaded = Engine::load_game(&engine.save_game().unwrap()).unwrap();
-    let result = loaded.submit_command(PlayerId(0), attack);
-    let said = result.errors.first().map(|error| error.to_string());
-    assert_eq!(said.as_deref(), Some("this unit has attacked this turn"));
+    let loaded = Engine::load_game(&engine.save_game().unwrap()).unwrap();
+    let attacks = format!(
+        "return Unit.get({}, 'attacks')",
+        crate::scripting::api_unit::unit_id_to_lua(warrior)
+    );
+    let attacks: i64 = loaded.scripts.lua.load(attacks).eval().unwrap();
+    assert_eq!(attacks, 1);
 }

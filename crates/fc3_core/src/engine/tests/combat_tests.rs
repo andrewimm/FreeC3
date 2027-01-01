@@ -1448,6 +1448,24 @@ fn movement_of(engine: &Engine, unit: GenId) -> i32 {
     world.units.movement[world.units.get(unit).unwrap()]
 }
 
+/// A unit that moves two tiles a turn and fights, which the base rules have
+/// none of yet.
+fn spawn_rider(engine: &Engine, owner: PlayerId, pos: TileCoord) -> GenId {
+    engine
+        .scripts
+        .lua
+        .load(
+            r#"if not UnitType.get("rider", "name") then
+                UnitType.define({
+                    name = "rider", attack = 1, defense = 1, movement = 2, max_hp = 2,
+                })
+            end"#,
+        )
+        .exec()
+        .unwrap();
+    spawn_unit_by_name(engine, "rider", owner, pos)
+}
+
 fn attack_target(unit_id: GenId) -> Command {
     let target = TARGET;
     Command::Attack { unit_id, target }
@@ -1456,7 +1474,7 @@ fn attack_target(unit_id: GenId) -> Command {
 #[test]
 fn test_an_attack_costs_one_movement_point() {
     let mut engine = open_field();
-    let scout = spawn_unit_by_name(&engine, "scout", PlayerId(0), ATTACKER_AT);
+    let scout = spawn_rider(&engine, PlayerId(0), ATTACKER_AT);
     make_unbeatable(&engine, scout);
     spawn_warrior(&engine, PlayerId(1), TARGET);
     // Two movement points, in thirds
@@ -1489,7 +1507,7 @@ fn test_an_attack_takes_what_is_left_of_a_movement_point() {
 #[test]
 fn test_a_unit_attacks_once_a_turn() {
     let mut engine = open_field();
-    let scout = spawn_unit_by_name(&engine, "scout", PlayerId(0), ATTACKER_AT);
+    let scout = spawn_rider(&engine, PlayerId(0), ATTACKER_AT);
     make_unbeatable(&engine, scout);
     // Two to fight: the scout stays where it is while one of them stands
     spawn_warrior(&engine, PlayerId(1), TARGET);
@@ -1547,18 +1565,23 @@ fn test_a_unit_with_blitz_attacks_for_as_long_as_it_can_move() {
     assert_eq!(result.errors, vec![GameError::NotEnoughMovement]);
 }
 
-/// Fights so many fights between units of two types by the rules, the attacker
-/// with `attack` against a defense of 1000 - `attack`, each with `hp` hit
+/// Strengths with which the attacker loses every round, and with which it wins
+/// them all but one in a thousand.
+const LOSING: (i64, i64) = (1, 1_000_000);
+const WINNING: (i64, i64) = (1_000_000, 1);
+
+/// Fights so many fights between units of two types by the rules, with the
+/// given strengths of the attacker and the defender, each with `hp` hit
 /// points. Returns how often the attacker died, the defender died, the attacker
 /// broke it off and the defender did.
-fn fights(attacker: &str, defender: &str, attack: i32, hp: (i32, i32)) -> [u32; 4] {
+fn fights(attacker: &str, defender: &str, strengths: (i64, i64), hp: (i32, i32)) -> [u32; 4] {
     let engine = Engine::new_game(&test_config()).unwrap();
     let fight = format!(
         r#"local counts = {{ 0, 0, 0, 0 }}
         for _ = 1, 400 do
             local ctx = fire_hook("on_resolve_combat", {{
                 attacker_type = "{attacker}", defender_type = "{defender}",
-                attacker_strength = {attack}, defender_strength = 1000 - {attack},
+                attacker_strength = {}, defender_strength = {},
                 attacker_hp = {}, defender_hp = {},
             }})
             local outcome
@@ -1579,7 +1602,7 @@ fn fights(attacker: &str, defender: &str, attack: i32, hp: (i32, i32)) -> [u32; 
             counts[outcome] = counts[outcome] + 1
         end
         return counts"#,
-        hp.0, hp.1
+        strengths.0, strengths.1, hp.0, hp.1
     );
     let counts: Vec<u32> = engine.scripts.lua.load(fight).eval().unwrap();
     [counts[0], counts[1], counts[2], counts[3]]
@@ -1587,8 +1610,8 @@ fn fights(attacker: &str, defender: &str, attack: i32, hp: (i32, i32)) -> [u32; 
 
 #[test]
 fn test_a_fast_attacker_breaks_off_half_the_fights_it_is_losing_to_a_slower_unit() {
-    // The scout hits nothing: it is down to its last hit point after two rounds
-    let [died, won, broke_off, defender_broke_off] = fights("scout", "warrior", 0, (3, 3));
+    // The attacker hits nothing: it is down to its last hit point after two rounds
+    let [died, won, broke_off, defender_broke_off] = fights("scout", "warrior", LOSING, (3, 3));
     assert_eq!((won, defender_broke_off), (0, 0));
     assert_eq!(died + broke_off, 400);
     assert!((150..=250).contains(&broke_off), "{broke_off} of 400");
@@ -1596,7 +1619,7 @@ fn test_a_fast_attacker_breaks_off_half_the_fights_it_is_losing_to_a_slower_unit
 
 #[test]
 fn test_a_fast_defender_breaks_off_half_the_fights_it_is_losing_to_a_slower_unit() {
-    let [died, won, broke_off, defender_broke_off] = fights("warrior", "scout", 1000, (3, 3));
+    let [died, won, broke_off, defender_broke_off] = fights("warrior", "scout", WINNING, (3, 3));
     assert_eq!((died, broke_off), (0, 0));
     assert_eq!(won + defender_broke_off, 400);
     assert!(
@@ -1607,21 +1630,27 @@ fn test_a_fast_defender_breaks_off_half_the_fights_it_is_losing_to_a_slower_unit
 
 #[test]
 fn test_nobody_breaks_off_a_fight_between_units_of_the_same_pace() {
-    assert_eq!(fights("warrior", "warrior", 0, (3, 3)), [400, 0, 0, 0]);
-    assert_eq!(fights("scout", "scout", 0, (3, 3)), [400, 0, 0, 0]);
-    assert_eq!(fights("galley", "scout", 1000, (3, 3)), [0, 400, 0, 0]);
+    assert_eq!(fights("warrior", "warrior", LOSING, (3, 3)), [400, 0, 0, 0]);
+    assert_eq!(fights("scout", "scout", LOSING, (3, 3)), [400, 0, 0, 0]);
+    assert_eq!(fights("galley", "scout", WINNING, (3, 3)), [0, 400, 0, 0]);
 }
 
 #[test]
 fn test_a_slow_unit_never_breaks_off_a_fight() {
-    assert_eq!(fights("warrior", "scout", 0, (3, 3)), [400, 0, 0, 0]);
-    assert_eq!(fights("scout", "warrior", 1000, (3, 3)), [0, 400, 0, 0]);
+    assert_eq!(fights("warrior", "scout", LOSING, (3, 3)), [400, 0, 0, 0]);
+    assert_eq!(fights("scout", "warrior", WINNING, (3, 3)), [0, 400, 0, 0]);
+}
+
+#[test]
+fn test_a_unit_without_strength_does_not_break_off_a_fight() {
+    assert_eq!(fights("scout", "warrior", (0, 1), (3, 3)), [400, 0, 0, 0]);
+    assert_eq!(fights("warrior", "scout", (1, 0), (3, 3)), [0, 400, 0, 0]);
 }
 
 #[test]
 fn test_a_unit_on_its_last_hit_point_has_nothing_to_break_off_a_fight_with() {
-    assert_eq!(fights("scout", "warrior", 0, (1, 3)), [400, 0, 0, 0]);
-    assert_eq!(fights("warrior", "scout", 1000, (3, 1)), [0, 400, 0, 0]);
+    assert_eq!(fights("scout", "warrior", LOSING, (1, 3)), [400, 0, 0, 0]);
+    assert_eq!(fights("warrior", "scout", WINNING, (3, 1)), [0, 400, 0, 0]);
 }
 
 /// A fight on open ground that the rules of a mod end as `ending` says, which
@@ -1792,4 +1821,386 @@ fn test_a_unit_recovers_no_more_than_it_can_have() {
     );
     engine.scripts.lua.load(begin_turn).exec().unwrap();
     assert_eq!(hp_and_place(&engine, warrior).0, 3);
+}
+
+// ── Capturing units ─────────────────────────────────────────────────────────────
+
+fn owner_of(engine: &Engine, unit: GenId) -> PlayerId {
+    let world = engine.world.borrow();
+    world.units.owner[world.units.get(unit).expect("the unit is alive")]
+}
+
+/// The units that an attack captured, with whether each was kept.
+fn captured(events: &[Event]) -> Vec<(GenId, bool)> {
+    let capture = |event: &Event| match event {
+        Event::UnitCaptured { unit_id, kept, .. } => Some((*unit_id, *kept)),
+        _ => None,
+    };
+    events.iter().filter_map(capture).collect()
+}
+
+fn fought(events: &[Event]) -> bool {
+    let fight = |event: &Event| matches!(event, Event::CombatStarted { .. });
+    events.iter().any(fight)
+}
+
+/// The units of a player on a tile, by the name of their type.
+fn units_at(engine: &Engine, owner: PlayerId, tile: TileCoord) -> Vec<String> {
+    let world = engine.world.borrow();
+    let units = world.units.iter_alive();
+    let mut names: Vec<String> = units
+        .filter(|&(_, idx)| world.units.owner[idx] == owner && world.units.position[idx] == tile)
+        .map(|(_, idx)| {
+            let unit_type = world.unit_types.get(world.units.unit_type[idx]).unwrap();
+            unit_type.name.clone()
+        })
+        .collect();
+    names.sort();
+    names
+}
+
+#[test]
+fn test_a_unit_left_without_a_defender_is_captured_and_the_attacker_moves_in() {
+    let mut engine = open_field();
+    let attacker = spawn_warrior(&engine, PlayerId(0), ATTACKER_AT);
+    make_unbeatable(&engine, attacker);
+    let worker = spawn_unit_by_name(&engine, "worker", PlayerId(1), TARGET);
+    let guard = spawn_warrior(&engine, PlayerId(1), TARGET);
+
+    let result = engine.submit_command(PlayerId(0), attack_target(attacker));
+    assert!(result.is_ok(), "{:?}", result.errors);
+
+    assert!(!engine.world.borrow().units.is_alive(guard));
+    assert_eq!(captured(&result.events), vec![(worker, true)]);
+    assert_eq!(owner_of(&engine, worker), PlayerId(0));
+    assert_eq!(hp_and_place(&engine, worker).1, TARGET);
+    assert_eq!(hp_and_place(&engine, attacker).1, TARGET);
+    let moved_in = |event: &Event| {
+        matches!(event, Event::UnitMoved { unit_id, from, to, .. }
+            if *unit_id == attacker && *from == ATTACKER_AT && *to == TARGET)
+    };
+    assert!(result.events.iter().any(moved_in), "{:?}", result.events);
+}
+
+#[test]
+fn test_nothing_is_captured_while_a_defender_stands() {
+    let mut engine = open_field();
+    let attacker = spawn_warrior(&engine, PlayerId(0), ATTACKER_AT);
+    make_unbeatable(&engine, attacker);
+    let worker = spawn_unit_by_name(&engine, "worker", PlayerId(1), TARGET);
+    spawn_warrior(&engine, PlayerId(1), TARGET);
+    spawn_warrior(&engine, PlayerId(1), TARGET);
+
+    let result = engine.submit_command(PlayerId(0), attack_target(attacker));
+    assert!(result.is_ok(), "{:?}", result.errors);
+
+    assert_eq!(captured(&result.events), vec![]);
+    assert_eq!(owner_of(&engine, worker), PlayerId(1));
+    assert_eq!(hp_and_place(&engine, attacker).1, ATTACKER_AT);
+}
+
+#[test]
+fn test_capturable_units_are_captured_without_a_fight() {
+    let mut engine = open_field();
+    let scout = spawn_rider(&engine, PlayerId(0), ATTACKER_AT);
+    let workers = [
+        spawn_unit_by_name(&engine, "worker", PlayerId(1), TARGET),
+        spawn_unit_by_name(&engine, "worker", PlayerId(1), TARGET),
+    ];
+    assert_eq!(attack_targets(&engine, scout), vec![TARGET]);
+
+    let result = engine.submit_command(PlayerId(0), attack_target(scout));
+    assert!(result.is_ok(), "{:?}", result.errors);
+
+    assert!(!fought(&result.events), "{:?}", result.events);
+    assert_eq!(
+        captured(&result.events),
+        vec![(workers[0], true), (workers[1], true)]
+    );
+    assert_eq!(
+        units_at(&engine, PlayerId(0), TARGET),
+        ["rider", "worker", "worker"]
+    );
+    assert_eq!(units_at(&engine, PlayerId(1), TARGET), Vec::<String>::new());
+    // It cost the step onto the tile, and was no attack
+    assert_eq!(movement_of(&engine, scout), 3);
+    let attacks: i64 = engine
+        .scripts
+        .lua
+        .load(format!(
+            "return Unit.get({}, 'attacks')",
+            crate::scripting::api_unit::unit_id_to_lua(scout)
+        ))
+        .eval()
+        .unwrap();
+    assert_eq!(attacks, 0);
+}
+
+#[test]
+fn test_a_unit_that_has_attacked_may_still_capture() {
+    let mut engine = open_field();
+    let scout = spawn_rider(&engine, PlayerId(0), ATTACKER_AT);
+    make_unbeatable(&engine, scout);
+    spawn_warrior(&engine, PlayerId(1), TARGET);
+    spawn_warrior(&engine, PlayerId(1), TARGET);
+    let elsewhere = TileCoord { x: 4, y: 5 };
+    let worker = spawn_unit_by_name(&engine, "worker", PlayerId(1), elsewhere);
+
+    assert!(engine
+        .submit_command(PlayerId(0), attack_target(scout))
+        .is_ok());
+    // Not the warrior that is left, but the worker
+    assert_eq!(attack_targets(&engine, scout), vec![elsewhere]);
+    let capture = Command::Attack {
+        unit_id: scout,
+        target: elsewhere,
+    };
+    let result = engine.submit_command(PlayerId(0), capture);
+    assert!(result.is_ok(), "{:?}", result.errors);
+    assert_eq!(owner_of(&engine, worker), PlayerId(0));
+}
+
+#[test]
+fn test_a_unit_that_cannot_attack_captures_nothing() {
+    let mut engine = open_field();
+    let ours = spawn_unit_by_name(&engine, "worker", PlayerId(0), ATTACKER_AT);
+    let theirs = spawn_unit_by_name(&engine, "worker", PlayerId(1), TARGET);
+
+    assert_eq!(attack_targets(&engine, ours), vec![]);
+    let said = refusal(&mut engine, ours);
+    assert_eq!(said.as_deref(), Some("this unit cannot attack"));
+    assert_eq!(owner_of(&engine, theirs), PlayerId(1));
+}
+
+#[test]
+fn test_a_captured_settler_becomes_a_worker_for_each_citizen_it_carries() {
+    let mut engine = open_field();
+    let warrior = spawn_warrior(&engine, PlayerId(0), ATTACKER_AT);
+    let settler = spawn_settler(&engine, PlayerId(1), TARGET);
+
+    let result = engine.submit_command(PlayerId(0), attack_target(warrior));
+    assert!(result.is_ok(), "{:?}", result.errors);
+
+    assert_eq!(captured(&result.events), vec![(settler, false)]);
+    assert!(!engine.world.borrow().units.is_alive(settler));
+    assert_eq!(
+        units_at(&engine, PlayerId(0), TARGET),
+        ["warrior", "worker", "worker"]
+    );
+    assert_eq!(units_at(&engine, PlayerId(1), TARGET), Vec::<String>::new());
+}
+
+#[test]
+fn test_a_captured_unit_drops_what_it_was_doing_and_waits_for_its_new_owners_turn() {
+    let mut engine = open_field();
+    let warrior = spawn_warrior(&engine, PlayerId(0), ATTACKER_AT);
+    let worker = spawn_unit_by_name(&engine, "worker", PlayerId(1), TARGET);
+    {
+        let mut world = engine.world.borrow_mut();
+        let idx = world.units.get(worker).unwrap();
+        world.units.current_action[idx] = Some("build_road".to_string());
+        world.units.action_turns_left[idx] = 2;
+        world.units.fortified[idx] = true;
+        world.units.destination[idx] = Some(TileCoord { x: 1, y: 1 });
+    }
+
+    assert!(engine
+        .submit_command(PlayerId(0), attack_target(warrior))
+        .is_ok());
+
+    let world = engine.world.borrow();
+    let idx = world.units.get(worker).unwrap();
+    assert_eq!(world.units.owner[idx], PlayerId(0));
+    assert_eq!(world.units.current_action[idx], None);
+    assert_eq!(world.units.action_turns_left[idx], 0);
+    assert_eq!(world.units.destination[idx], None);
+    assert!(!world.units.fortified[idx]);
+    assert_eq!(world.units.movement[idx], 0);
+}
+
+#[test]
+fn test_the_captor_pays_for_the_unit_and_sees_with_it() {
+    let mut engine = open_field();
+    let warrior = spawn_warrior(&engine, PlayerId(0), ATTACKER_AT);
+    spawn_unit_by_name(&engine, "worker", PlayerId(1), TARGET);
+    engine.update_visibility(PlayerId(0));
+    engine.update_visibility(PlayerId(1));
+    engine.settle_changes();
+    let supported =
+        |engine: &Engine, player: usize| engine.world.borrow().players[player].unit_support.units;
+    let before = (supported(&engine, 0), supported(&engine, 1));
+
+    assert!(engine
+        .submit_command(PlayerId(0), attack_target(warrior))
+        .is_ok());
+    engine.settle_changes();
+
+    assert_eq!(supported(&engine, 0), before.0 + 1);
+    assert_eq!(supported(&engine, 1), before.1 - 1);
+    // The player that lost its only unit there sees the tile no longer
+    let world = engine.world.borrow();
+    let seen = world.tiles.get_visibility(PlayerId(1), TARGET.x, TARGET.y);
+    assert_ne!(seen, crate::tile::Visibility::Visible);
+}
+
+#[test]
+fn test_a_player_whose_last_unit_is_captured_is_out_of_the_game() {
+    let mut engine = open_field();
+    let warrior = spawn_warrior(&engine, PlayerId(0), ATTACKER_AT);
+    spawn_unit_by_name(&engine, "worker", PlayerId(1), TARGET);
+
+    let result = engine.submit_command(PlayerId(0), attack_target(warrior));
+    assert!(result.is_ok(), "{:?}", result.errors);
+
+    let eliminated = |event: &Event| matches!(event, Event::PlayerEliminated { player } if *player == PlayerId(1));
+    assert!(result.events.iter().any(eliminated), "{:?}", result.events);
+    assert_eq!(engine.is_game_over(), Some(PlayerId(0)));
+}
+
+/// A game with a city of the second player beside a warrior of the first, and
+/// the units named in the city.
+fn beside_a_city(garrison: &str) -> (Engine, GenId) {
+    let scenario = format!(
+        r#"{{
+            "map": {{"width": 8, "height": 6}},
+            "players": [{{}}, {{}}],
+            "units": [
+                {{"type": "warrior", "owner": 0, "at": [2, 2], "hp": 1000, "max_hp": 1000}},
+                {garrison}
+            ],
+            "cities": [{{"name": "Athens", "owner": 1, "at": [3, 2], "population": 3}}]
+        }}"#
+    );
+    let engine = Engine::load_json(&scenario).unwrap();
+    let warrior = engine.world.borrow().units.iter_alive().next().unwrap().0;
+    (engine, warrior)
+}
+
+fn city_owner(engine: &Engine) -> PlayerId {
+    let world = engine.world.borrow();
+    let (_, idx) = world.cities.iter_alive().next().unwrap();
+    world.cities.owner[idx]
+}
+
+#[test]
+fn test_a_city_falls_with_its_last_defender_and_the_units_in_it_are_captured() {
+    let (mut engine, warrior) = beside_a_city(
+        r#"{"type": "warrior", "owner": 1, "at": [3, 2]},
+           {"type": "worker", "owner": 1, "at": [3, 2]}"#,
+    );
+    let city = TileCoord { x: 3, y: 2 };
+    let attack = Command::Attack {
+        unit_id: warrior,
+        target: city,
+    };
+    let result = engine.submit_command(PlayerId(0), attack);
+    assert!(result.is_ok(), "{:?}", result.errors);
+
+    assert_eq!(city_owner(&engine), PlayerId(0));
+    assert_eq!(units_at(&engine, PlayerId(0), city), ["warrior", "worker"]);
+    let fell = |event: &Event| matches!(event, Event::CityCaptured { .. });
+    assert!(result.events.iter().any(fell), "{:?}", result.events);
+}
+
+#[test]
+fn test_a_city_held_by_nobody_that_can_defend_falls_without_a_fight() {
+    let (mut engine, warrior) = beside_a_city(r#"{"type": "worker", "owner": 1, "at": [3, 2]}"#);
+    let city = TileCoord { x: 3, y: 2 };
+    let attack = Command::Attack {
+        unit_id: warrior,
+        target: city,
+    };
+    let result = engine.submit_command(PlayerId(0), attack);
+    assert!(result.is_ok(), "{:?}", result.errors);
+
+    assert!(!fought(&result.events), "{:?}", result.events);
+    assert_eq!(city_owner(&engine), PlayerId(0));
+    assert_eq!(units_at(&engine, PlayerId(0), city), ["warrior", "worker"]);
+}
+
+#[test]
+fn test_the_rules_of_a_mod_say_who_can_defend_and_what_becomes_of_a_captive() {
+    // Workers that fight back
+    let mut engine = open_field();
+    let warrior = spawn_warrior(&engine, PlayerId(0), ATTACKER_AT);
+    make_unbeatable(&engine, warrior);
+    let worker = spawn_unit_by_name(&engine, "worker", PlayerId(1), TARGET);
+    let rule = r#"register_hook("on_can_defend", function(ctx)
+        ctx.can_defend = true
+        return ctx
+    end, 200)"#;
+    engine.scripts.lua.load(rule).exec().unwrap();
+    let result = engine.submit_command(PlayerId(0), attack_target(warrior));
+    assert!(fought(&result.events), "{:?}", result.events);
+    assert!(!engine.world.borrow().units.is_alive(worker));
+
+    // Captives that are not kept
+    let mut engine = open_field();
+    let warrior = spawn_warrior(&engine, PlayerId(0), ATTACKER_AT);
+    let worker = spawn_unit_by_name(&engine, "worker", PlayerId(1), TARGET);
+    let rule = r#"register_hook("on_capture_unit", function(ctx)
+        ctx.kept = false
+        return ctx
+    end, 200)"#;
+    engine.scripts.lua.load(rule).exec().unwrap();
+    let result = engine.submit_command(PlayerId(0), attack_target(warrior));
+    assert_eq!(captured(&result.events), vec![(worker, false)]);
+    assert!(!engine.world.borrow().units.is_alive(worker));
+    assert_eq!(hp_and_place(&engine, warrior).1, TARGET);
+}
+
+#[test]
+fn test_a_scout_cannot_defend_itself_and_is_destroyed_all_the_same() {
+    // Only a unit whose type is capturable is captured
+    let mut engine = open_field();
+    let warrior = spawn_warrior(&engine, PlayerId(0), ATTACKER_AT);
+    let scout = spawn_unit_by_name(&engine, "scout", PlayerId(1), TARGET);
+
+    let result = engine.submit_command(PlayerId(0), attack_target(warrior));
+    assert!(result.is_ok(), "{:?}", result.errors);
+
+    assert!(fought(&result.events), "{:?}", result.events);
+    assert_eq!(captured(&result.events), vec![]);
+    assert!(!engine.world.borrow().units.is_alive(scout));
+    assert_eq!(hp_and_place(&engine, warrior), (3, TARGET));
+}
+
+#[test]
+fn test_a_scout_answers_for_the_worker_beside_it_which_is_then_captured() {
+    let mut engine = open_field();
+    let warrior = spawn_warrior(&engine, PlayerId(0), ATTACKER_AT);
+    let worker = spawn_unit_by_name(&engine, "worker", PlayerId(1), TARGET);
+    let scout = spawn_unit_by_name(&engine, "scout", PlayerId(1), TARGET);
+
+    let result = engine.submit_command(PlayerId(0), attack_target(warrior));
+    assert!(result.is_ok(), "{:?}", result.errors);
+
+    assert!(!engine.world.borrow().units.is_alive(scout));
+    assert_eq!(captured(&result.events), vec![(worker, true)]);
+    assert_eq!(hp_and_place(&engine, warrior).1, TARGET);
+}
+
+#[test]
+fn test_whether_a_unit_is_captured_is_a_trait_of_its_type_whatever_its_strength() {
+    let mut engine = open_field();
+    engine
+        .scripts
+        .lua
+        .load(
+            r#"UnitType.define({
+                name = "wagon", attack = 0, defense = 3, movement = 1, max_hp = 3,
+                traits = { "capturable" },
+            })"#,
+        )
+        .exec()
+        .unwrap();
+    let warrior = spawn_warrior(&engine, PlayerId(0), ATTACKER_AT);
+    let wagon = spawn_unit_by_name(&engine, "wagon", PlayerId(1), TARGET);
+
+    let result = engine.submit_command(PlayerId(0), attack_target(warrior));
+    assert!(result.is_ok(), "{:?}", result.errors);
+
+    assert!(!fought(&result.events), "{:?}", result.events);
+    assert_eq!(captured(&result.events), vec![(wagon, true)]);
+    assert_eq!(owner_of(&engine, wagon), PlayerId(0));
 }
