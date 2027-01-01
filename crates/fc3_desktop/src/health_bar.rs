@@ -36,13 +36,14 @@ const ATLAS_WIDTH: u32 = CELLS * LIGHT;
 
 /// The bar, in sprite pixels: a block for a hit point, a line between two blocks and
 /// around them all.
-const BLOCK_WIDTH: f32 = 4.0;
-const BLOCK_HEIGHT: f32 = 3.0;
+const BLOCK_WIDTH: f32 = 2.0;
+const BLOCK_HEIGHT: f32 = 4.0;
 const LINE: f32 = 1.0;
 const BAR_WIDTH: f32 = BLOCK_WIDTH + 2.0 * LINE;
-/// Where it stands: its left edge and its foot, from the center of the unit's tile
-const BAR_LEFT: f32 = -25.0;
-const BAR_FOOT: f32 = 10.0;
+/// Where it stands: its left edge and its foot, from the center of the unit's tile.
+/// It is beside the unit's head and shoulders.
+const BAR_LEFT: f32 = -27.0;
+const BAR_FOOT: f32 = -8.0;
 /// A bar has no more blocks than this. A unit with more hit points has each block
 /// stand for several.
 const MOST_BLOCKS: i32 = 10;
@@ -56,7 +57,7 @@ const POOR: Srgb = Srgb([0.85, 0.0, 0.0]);
 const LOST: Srgb = Srgb([0.26, 0.26, 0.26]);
 const GROUND: Srgb = Srgb([0.0, 0.0, 0.0]);
 const FRAME: Srgb = Srgb([0.0, 0.0, 0.0]);
-const FORTIFIED_FRAME: Srgb = Srgb([0.93, 0.93, 0.86]);
+const FORTIFIED_FRAME: Srgb = Srgb::WHITE;
 
 /// What the bar tells of a unit.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -166,8 +167,10 @@ impl UnitCondition {
             }
         }
 
+        // The light is wider than the bar, and sits on the middle of it
         let light = LIGHT as f32;
-        let quad = [BAR_LEFT, top - light, light, light];
+        let light_left = BAR_LEFT - (light - BAR_WIDTH) / 2.0;
+        let quad = [light_left, top - light, light, light];
         out.push(sprite(
             position,
             quad,
@@ -326,14 +329,14 @@ mod tests {
     fn test_the_bar_is_as_long_as_the_unit_has_hit_points_to_lose() {
         // A conscript, a regular, a veteran and an elite unit
         let heights = [2, 3, 4, 5].map(|max_hp| pixels(&bar(unit(max_hp, max_hp))[0])[3]);
-        assert_eq!(heights, [9.0, 13.0, 17.0, 21.0]);
+        assert_eq!(heights, [11.0, 16.0, 21.0, 26.0]);
     }
 
     #[test]
     fn test_the_bar_stands_on_the_same_foot_whatever_its_length() {
         for max_hp in [2, 5] {
             let [left, top, width, height] = pixels(&bar(unit(max_hp, max_hp))[0]);
-            assert_eq!((left, width), (BAR_LEFT, 6.0));
+            assert_eq!((left, width), (BAR_LEFT, 4.0));
             assert_eq!(top + height, BAR_FOOT);
         }
     }
@@ -386,8 +389,7 @@ mod tests {
             };
             bar(condition)[0].tint
         };
-        let [red, green, blue] = FORTIFIED_FRAME.to_linear();
-        assert_eq!(frame_of(true), [red, green, blue, 1.0]);
+        assert_eq!(frame_of(true), [1.0; 4]);
         assert_eq!(frame_of(false), [0.0, 0.0, 0.0, 1.0]);
     }
 
@@ -399,7 +401,7 @@ mod tests {
             let light = instances.last().unwrap();
             assert_eq!(light.atlas_rect, light_rect(0));
             assert_eq!(light.tint, [1.0; 4]);
-            assert_eq!(pixels(light), [frame[0], frame[1] - 6.0, 6.0, 6.0]);
+            assert_eq!(pixels(light), [frame[0] - 1.0, frame[1] - 6.0, 6.0, 6.0]);
         }
     }
 
