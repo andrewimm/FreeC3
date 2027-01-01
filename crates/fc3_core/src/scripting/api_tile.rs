@@ -125,6 +125,8 @@ pub fn register(lua: &Lua) -> LuaResult<()> {
             };
             if stored {
                 world.changed_tiles.push(TileCoord { x, y });
+                // Whose a tile is may hang on what it is: a border stops at the ocean
+                world.borders_stale |= attr == "terrain";
             }
             Ok(stored)
         })?,

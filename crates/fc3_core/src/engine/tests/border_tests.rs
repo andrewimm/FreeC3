@@ -414,6 +414,61 @@ fn test_a_citizen_leaves_a_tile_that_has_become_another_players() {
     assert!(!works(&engine));
 }
 
+// ── Borders on the water ────────────────────────────────────────────────────
+
+/// Turns the map from the column `x` eastward into water of one depth, and has
+/// the borders drawn again.
+fn flood_east_of(engine: &Engine, x: u32, terrain: &str) {
+    let flood = format!(
+        r#"for y = 0, 23 do
+            for x = {x}, 23 do
+                Tile.set(x, y, "terrain", "{terrain}")
+            end
+        end"#
+    );
+    lua::<()>(engine, &flood);
+    engine.settle_changes();
+}
+
+#[test]
+fn test_a_border_reaches_two_rings_into_the_ocean_and_no_further() {
+    let engine = game_with_cities(&city("Ur", 0, (12, 12), 1000));
+    assert_eq!(row(&engine, 12, 7..=17), ".aaaaaaaaa.");
+    // The ocean begins in the city's second ring
+    flood_east_of(&engine, 14, "ocean");
+    assert_eq!(row(&engine, 12, 7..=17), ".aaaaaaa...");
+    // Two rows up the second ring ends a column sooner
+    assert_eq!(row(&engine, 10, 7..=17), "..aaaaa....");
+    assert_eq!(land_of(&engine, 0).len(), 47);
+}
+
+#[test]
+fn test_a_border_crosses_coast_and_sea_as_it_does_land() {
+    for shallow in ["coast", "sea"] {
+        let engine = game_with_cities(&city("Ur", 0, (12, 12), 1000));
+        flood_east_of(&engine, 14, shallow);
+        assert_eq!(row(&engine, 12, 7..=17), ".aaaaaaaaa.", "{shallow}");
+        assert_eq!(land_of(&engine, 0).len(), 61, "{shallow}");
+    }
+}
+
+#[test]
+fn test_ocean_in_the_first_rings_of_a_city_is_claimed_whatever_its_culture() {
+    let engine = game_with_cities(&city("Ur", 0, (12, 12), 0));
+    flood_east_of(&engine, 13, "ocean");
+    assert_eq!(row(&engine, 12, 9..=15), "..aaa..");
+}
+
+#[test]
+fn test_a_mod_says_how_far_a_border_reaches_into_a_terrain() {
+    let engine = game_with_cities(&city("Ur", 0, (12, 12), 1000));
+    lua::<()>(&engine, "BORDER_TERRAIN_REACH = { sea = 3 }");
+    flood_east_of(&engine, 14, "sea");
+    assert_eq!(row(&engine, 12, 7..=17), ".aaaaaaaa..");
+    flood_east_of(&engine, 14, "ocean");
+    assert_eq!(row(&engine, 12, 7..=17), ".aaaaaaaaa.");
+}
+
 // ── What a player sees of and from their land ───────────────────────────────
 
 /// What the first player sees along a row from `x` on: `#` for a tile in view,

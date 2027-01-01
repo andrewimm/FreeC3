@@ -36,6 +36,11 @@ function border_ring(dx, dy)
     return far + near // 2
 end
 
+-- The furthest ring in which a city claims a tile of a terrain, for the terrains
+-- that a border does not cross freely: it reaches two rings into the ocean and
+-- no further, however much culture the city has.
+BORDER_TERRAIN_REACH = { ocean = 2 }
+
 -- Whether a city's claim to a tile in the ring `ring` of it is better than the
 -- claim of `other` in `other_ring`: the nearer city has the tile, of two that
 -- are as near the one with more culture, and of two with as much the older.
@@ -64,7 +69,13 @@ local function claimed_tiles()
         for _, tile in ipairs(Tile.around(x, y, reach)) do
             local ring = border_ring(tile.dx, tile.dy)
             local other = holder[tile.index]
-            if ring <= reach and (other == nil or better_claim(city, ring, other, holder_ring[tile.index])) then
+            local claims = ring <= reach
+            if claims and ring > 2 then
+                -- Only tiles past the second ring are worth asking the terrain of
+                local limit = BORDER_TERRAIN_REACH[Tile.get(tile.x, tile.y, "terrain")]
+                claims = limit == nil or ring <= limit
+            end
+            if claims and (other == nil or better_claim(city, ring, other, holder_ring[tile.index])) then
                 holder[tile.index], holder_ring[tile.index] = city, ring
             end
         end
