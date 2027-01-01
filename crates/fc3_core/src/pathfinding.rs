@@ -807,13 +807,17 @@ mod tests {
             elapsed, median_us, paths_found
         );
 
-        // Target: median < 1ms in release (150us measured), < 5ms in debug
-        // Debug builds are ~10x slower; the real benchmark is in release mode.
-        assert!(
-            median_us < 5000,
-            "pathfinding too slow: avg {}us per call (target < 5000us in debug)",
-            median_us
-        );
+        // Target: under 1ms a call in a release build (150us measured). A debug
+        // build is some ten times slower and is run beside every other test, on
+        // machines of any speed, so there the time is printed and not held to a
+        // limit: `cargo test --release -p fc3_core benchmark` is the benchmark.
+        if !cfg!(debug_assertions) {
+            assert!(
+                median_us < 1000,
+                "pathfinding too slow: avg {}us per call (target < 1000us)",
+                median_us
+            );
+        }
     }
 
     // ── Stress / edge-case tests (Task 7.13) ──────────────────────
