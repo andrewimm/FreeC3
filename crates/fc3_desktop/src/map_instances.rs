@@ -243,7 +243,9 @@ pub fn build_unit_instances(
             0.0
         };
         // The bar that tells how it is goes where the unit is drawn
-        UnitCondition::of(unit, stack_count).instances([visual_pos.x, visual_pos.y], &mut bars);
+        if let Some(condition) = UnitCondition::of(unit, stack_count, viewing_player) {
+            condition.instances([visual_pos.x, visual_pos.y], &mut bars);
+        }
 
         // Choose animation priority: RUN > named transition > looping action > FORTIFY idle > DEFAULT
         let is_moving = animations.is_moving(unit.id);

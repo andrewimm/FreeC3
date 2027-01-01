@@ -2,14 +2,18 @@
 //!
 //! Civ3 has no picture of the bar. It is drawn block by block, one block for each hit
 //! point the unit can have, so its length tells the unit's experience and its colored
-//! blocks the unit's health. Only the light on top of it is art, and that one tells
-//! something else: how much of its movement the unit has left.
-//! `Art/interface/MovementLED.pcx` holds five of them in a row, from a unit that has
-//! not moved to one that can move no more. Without the art, plain lights stand in.
+//! blocks the unit's health. A unit that neither attacks nor defends has no bar.
+//!
+//! Only the light on top of it is art, and that one tells something else: how much of
+//! its movement the unit has left. `Art/interface/MovementLED.pcx` holds five of them in
+//! a row, from a unit that has not moved to one that can move no more. Without the art,
+//! plain lights stand in. The light is for the player whose unit it is, and not on a
+//! unit that is fortified.
 
 use std::path::Path;
 
 use fc3_core::protocol::UnitSnapshot;
+use fc3_core::types::PlayerId;
 use fc3_pcx::PcxImage;
 
 use crate::colors::Srgb;
@@ -67,20 +71,34 @@ pub struct UnitCondition {
     pub movement: i32,
     pub max_movement: i32,
     pub fortified: bool,
+    /// Whether it is a unit of the player who is looking
+    pub own: bool,
     /// How many units are on its tile, itself among them
     pub stack: usize,
 }
 
 impl UnitCondition {
-    pub fn of(unit: &UnitSnapshot, stack: usize) -> Self {
-        UnitCondition {
+    /// What the bar of a unit tells the player `viewer`, or `None` for a unit that has
+    /// no bar: one that neither attacks nor defends.
+    pub fn of(unit: &UnitSnapshot, stack: usize, viewer: PlayerId) -> Option<Self> {
+        if unit.unit_type.attack == 0 && unit.unit_type.defense == 0 {
+            return None;
+        }
+        Some(UnitCondition {
             hp: unit.hp,
             max_hp: unit.max_hp,
             movement: unit.movement,
             max_movement: unit.max_movement,
             fortified: unit.fortified,
+            own: unit.owner == viewer,
             stack,
-        }
+        })
+    }
+
+    /// Whether the bar has its light: on a unit of the player's own that may be sent
+    /// somewhere, which one that is fortified is not waiting for.
+    fn has_light(&self) -> bool {
+        self.own && !self.fortified
     }
 
     /// How many blocks the bar has, and how many of them the unit still has.
@@ -167,6 +185,9 @@ impl UnitCondition {
             }
         }
 
+        if !self.has_light() {
+            return;
+        }
         // The light is wider than the bar, and sits on the middle of it
         let light = LIGHT as f32;
         let light_left = BAR_LEFT - (light - BAR_WIDTH) / 2.0;
@@ -295,7 +316,7 @@ fn plain_lights() -> Vec<u8> {
 mod tests {
     use super::*;
 
-    /// A unit that has not moved, alone on its tile.
+    /// A unit of the player's own that has not moved, alone on its tile.
     fn unit(hp: i32, max_hp: i32) -> UnitCondition {
         UnitCondition {
             hp,
@@ -303,8 +324,95 @@ mod tests {
             movement: 3,
             max_movement: 3,
             fortified: false,
+            own: true,
             stack: 1,
         }
+    }
+
+    /// A unit as a player's view has it, with the strengths of its type.
+    fn snapshot(attack: i32, defense: i32, owner: u8) -> UnitSnapshot {
+        let unit_type = fc3_core::unit_type::UnitType {
+            attack,
+            defense,
+            ..Default::default()
+        };
+        UnitSnapshot {
+            id: fc3_core::id::GenId {
+                index: 0,
+                generation: 0,
+            },
+            unit_type: std::sync::Arc::new(unit_type),
+            owner: PlayerId(owner),
+            position: fc3_core::types::TileCoord { x: 1, y: 1 },
+            hp: 2,
+            max_hp: 3,
+            experience: Default::default(),
+            movement: 1,
+            max_movement: 3,
+            fortified: true,
+            skipped: false,
+            current_action: None,
+            current_action_animation: None,
+            destination: None,
+            direction: Default::default(),
+        }
+    }
+
+    fn lights(instances: &[SpriteInstance]) -> usize {
+        instances.iter().filter(|i| i.atlas_rect != PLAIN).count()
+    }
+
+    #[test]
+    fn test_a_unit_that_neither_attacks_nor_defends_has_no_bar() {
+        let viewer = PlayerId(0);
+        assert_eq!(UnitCondition::of(&snapshot(0, 0, 0), 1, viewer), None);
+        // One that only defends, or only attacks, fights
+        assert!(UnitCondition::of(&snapshot(0, 1, 0), 1, viewer).is_some());
+        assert!(UnitCondition::of(&snapshot(2, 0, 0), 1, viewer).is_some());
+    }
+
+    #[test]
+    fn test_the_bar_tells_what_the_view_has_of_the_unit() {
+        let condition = UnitCondition::of(&snapshot(1, 1, 0), 3, PlayerId(0)).unwrap();
+        let expected = UnitCondition {
+            hp: 2,
+            max_hp: 3,
+            movement: 1,
+            max_movement: 3,
+            fortified: true,
+            own: true,
+            stack: 3,
+        };
+        assert_eq!(condition, expected);
+        // To another player it is not a unit of their own
+        let foreign = UnitCondition::of(&snapshot(1, 1, 0), 3, PlayerId(1)).unwrap();
+        assert!(!foreign.own);
+    }
+
+    #[test]
+    fn test_only_an_unfortified_unit_of_the_players_own_has_the_light() {
+        let with = |own, fortified| {
+            let condition = UnitCondition {
+                own,
+                fortified,
+                ..unit(3, 3)
+            };
+            lights(&bar(condition))
+        };
+        assert_eq!(with(true, false), 1);
+        assert_eq!(with(true, true), 0);
+        assert_eq!(with(false, false), 0);
+        assert_eq!(with(false, true), 0);
+    }
+
+    #[test]
+    fn test_a_bar_without_its_light_is_otherwise_the_same() {
+        let own = bar(unit(2, 4));
+        let foreign = bar(UnitCondition {
+            own: false,
+            ..unit(2, 4)
+        });
+        assert_eq!(foreign[..], own[..own.len() - 1]);
     }
 
     fn bar(condition: UnitCondition) -> Vec<SpriteInstance> {
