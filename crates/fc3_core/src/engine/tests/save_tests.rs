@@ -718,3 +718,33 @@ fn test_attributes_that_mods_give_units_are_saved() {
     assert_eq!(attr(plain, "xp"), Some(AttrValue::Int(0)));
     assert_eq!(attr(plain, "morale"), Some(AttrValue::Float(1.0)));
 }
+
+#[test]
+fn test_a_unit_that_has_attacked_has_attacked_in_the_loaded_game_too() {
+    // The base rules count a unit's attacks in an attribute of their own, which
+    // is saved with the unit
+    let mut engine = Engine::load_json(
+        r#"{
+            "map": {"width": 8, "height": 6},
+            "players": [{}, {}],
+            "units": [
+                {"type": "scout", "owner": 0, "at": [2, 2], "hp": 50, "max_hp": 50},
+                {"type": "warrior", "owner": 1, "at": [3, 2]},
+                {"type": "warrior", "owner": 1, "at": [3, 2]}
+            ]
+        }"#,
+    )
+    .unwrap();
+    let scout = engine.world.borrow().units.iter_alive().next().unwrap().0;
+    let attack = Command::Attack {
+        unit_id: scout,
+        target: TileCoord { x: 3, y: 2 },
+    };
+    let result = engine.submit_command(PlayerId(0), attack.clone());
+    assert!(result.is_ok(), "{:?}", result.errors);
+
+    let mut loaded = Engine::load_game(&engine.save_game().unwrap()).unwrap();
+    let result = loaded.submit_command(PlayerId(0), attack);
+    let said = result.errors.first().map(|error| error.to_string());
+    assert_eq!(said.as_deref(), Some("this unit has attacked this turn"));
+}
