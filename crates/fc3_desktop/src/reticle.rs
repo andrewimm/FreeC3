@@ -4,6 +4,11 @@
 //! frames, each a little smaller than a tile, in which four markers travel around a
 //! ring. The frames go into a texture one below the other and are drawn with the map
 //! sprite pipeline, centered on the unit's tile.
+//!
+//! The animation is painted in greys, and its markers go from white to a dark grey
+//! and back as it plays. Here the reticle is light laid over the map: how bright a
+//! pixel is painted says how solid its white is, so the markers fade where they
+//! would turn dark.
 
 use std::path::Path;
 
@@ -72,6 +77,17 @@ impl ReticleFrames {
     }
 }
 
+/// Make light of the painted pixels of RGBA frames: each becomes white, as solid as
+/// it was bright. Haze is that already, and shadow and the clear background stay.
+fn paint_as_light(rgba: &mut [u8]) {
+    for pixel in rgba.chunks_exact_mut(4) {
+        if pixel[3] == u8::MAX {
+            let brightness = pixel[0].max(pixel[1]).max(pixel[2]);
+            pixel.copy_from_slice(&[u8::MAX, u8::MAX, u8::MAX, brightness]);
+        }
+    }
+}
+
 /// The reticle's frames as a texture, one frame below the other.
 pub struct ReticleAtlas {
     pub bind_group: wgpu::BindGroup,
@@ -91,10 +107,11 @@ impl ReticleAtlas {
         let data = std::fs::read(&path)
             .map_err(|e| log::warn!("Failed to read {}: {}", path.display(), e))
             .ok()?;
-        let animation = fc3_flic::read_flic(&data)
+        let mut animation = fc3_flic::read_flic(&data)
             .map_err(|e| log::warn!("Failed to decode {}: {:?}", path.display(), e))
             .ok()?;
         let frames = ReticleFrames::of(&animation)?;
+        paint_as_light(&mut animation.frame_data);
 
         // Frames follow one another in the decoded data, which is the texture's layout
         let atlas_height = frames.height * frames.count;
@@ -178,6 +195,32 @@ mod tests {
         assert_eq!((frames.width, frames.height), (4, 2));
         // A delay of zero would never advance
         assert_eq!(frames.frame_ms, 1);
+    }
+
+    #[test]
+    fn test_a_painted_pixel_of_the_reticle_is_white_as_solid_as_it_was_bright() {
+        let mut pixels = [
+            [255, 255, 255, 255], // white stays solid
+            [73, 73, 73, 255],    // a dark grey is a faint white
+            [0, 0, 0, 255],       // and black is nothing
+            [136, 136, 137, 255], // a tinted grey counts by its brightest part
+        ]
+        .concat();
+        paint_as_light(&mut pixels);
+
+        assert_eq!(pixels[0..4], [255, 255, 255, 255]);
+        assert_eq!(pixels[4..8], [255, 255, 255, 73]);
+        assert_eq!(pixels[8..12], [255, 255, 255, 0]);
+        assert_eq!(pixels[12..16], [255, 255, 255, 137]);
+    }
+
+    #[test]
+    fn test_haze_shadow_and_background_of_the_reticle_stay_as_they_are() {
+        let before = [[255, 255, 255, 79], [0, 0, 0, 51], [0, 0, 0, 0]].concat();
+        let mut pixels = before.clone();
+        paint_as_light(&mut pixels);
+
+        assert_eq!(pixels, before);
     }
 
     #[test]
