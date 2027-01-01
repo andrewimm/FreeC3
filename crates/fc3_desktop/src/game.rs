@@ -48,6 +48,9 @@ pub struct GameState {
     /// Changes whenever the view may have changed.
     pub state_version: u64,
     pub ai_timer: f32,
+    /// How long the player has had nothing left to do but end the turn, in
+    /// seconds: the clock that the prompt to do so blinks by
+    pub turn_prompt_clock: f32,
     pub last_frame: Instant,
     pub game_over: bool,
     pub frame_count: u64,
@@ -168,6 +171,7 @@ impl GameState {
             cached_commands: None,
             state_version: 0,
             ai_timer: 0.0,
+            turn_prompt_clock: 0.0,
             last_frame: Instant::now(),
             game_over: false,
             frame_count: 0,
@@ -883,8 +887,11 @@ impl GameState {
         self.pending_auto_cycle = true;
     }
 
+    /// Space key handler: the selected unit sits the turn out. With no unit
+    /// selected it does what Enter does, and so ends a turn that has nothing left.
     fn handle_skip(&mut self) {
         let Some(unit_id) = self.commandable_unit() else {
+            self.handle_enter();
             return;
         };
 
@@ -1204,6 +1211,7 @@ impl GameState {
         let now = Instant::now();
         let dt = now.duration_since(self.last_frame).as_secs_f32();
         self.last_frame = now;
+        self.turn_prompt_clock += dt;
 
         self.frame_count += 1;
         self.fps_timer += dt;
@@ -1337,6 +1345,31 @@ mod tests {
             _ => None,
         });
         settler.expect("players start with a settler")
+    }
+
+    #[test]
+    fn test_space_ends_a_turn_that_has_nothing_left_to_do() {
+        let mut game = GameState::new(false);
+        let player = game.viewing_player;
+        let view = game.view();
+        let own = view.known_units.iter().filter(|unit| unit.owner == player);
+        let units: Vec<UnitId> = own.map(|unit| unit.id).collect();
+
+        // With a unit selected, space has it sit the turn out
+        game.handle_key_overworld(KeyCode::Space);
+        assert_eq!(game.view().turn, view.turn);
+        // Its pause over, the keys are live again
+        for _ in 0..5 {
+            game.animations.update(1.0);
+        }
+        assert!(!game.animations.is_busy());
+
+        for unit_id in units {
+            game.submit(player, Command::SkipUnit { unit_id });
+        }
+        game.input.selected_unit = None;
+        game.handle_key_overworld(KeyCode::Space);
+        assert_eq!(game.view().turn, view.turn + 1);
     }
 
     fn found_first_city(game: &mut GameState) {

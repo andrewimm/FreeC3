@@ -87,6 +87,18 @@ const MIN_WINDOW_SIZE: (u32, u32) = (800, 480);
 /// How many frames the window insists on its size before it lets go of it.
 const FIXED_SIZE_FRAMES: u32 = 3;
 
+/// What the box at the lower right says, blinking, once the player has nothing
+/// left to do in a turn.
+const TURN_PROMPT: &str = "ENTER or SPACEBAR for next turn";
+/// How long the prompt is shown and how long it is hidden, in seconds.
+const TURN_PROMPT_BLINK: (f32, f32) = (0.6, 0.4);
+
+/// Whether the prompt to end the turn is lit, so long after it was first due.
+fn turn_prompt_lit(seconds: f32) -> bool {
+    let (lit, dark) = TURN_PROMPT_BLINK;
+    seconds.rem_euclid(lit + dark) < lit
+}
+
 /// Reads a window size written as `1280x720`.
 fn parse_window_size(text: &str) -> Option<(u32, u32)> {
     let (width, height) = text.split_once(['x', 'X'])?;
@@ -715,7 +727,7 @@ fn render_overworld(game: &mut GameState, rs: &mut RenderState) {
     }
 
     // Right box: top text (unit info) — 3 lines
-    let mut right_box_unit_lines: Vec<String> = game
+    let right_box_unit_lines: Vec<String> = game
         .input
         .selected_unit
         .and_then(|uid| {
@@ -782,9 +794,12 @@ fn render_overworld(game: &mut GameState, rs: &mut RenderState) {
         let needs_research = view.researching.is_none() && !view.own_cities.is_empty();
         !has_unhandled && !has_idle_city && !needs_research
     };
-    if can_end_turn && right_box_unit_lines.is_empty() {
-        right_box_unit_lines.push("ENTER for next turn".to_string());
+    // With nothing left to do, the box asks for the next turn, and blinks
+    let turn_prompt_due = can_end_turn && right_box_unit_lines.is_empty();
+    if !turn_prompt_due {
+        game.turn_prompt_clock = 0.0;
     }
+    let turn_prompt = turn_prompt_due && turn_prompt_lit(game.turn_prompt_clock);
 
     // Compute screen position for path turns label
     let path_turns_screen: Option<(f32, f32, String)> = path_turns_info.map(|(coord, turns)| {
@@ -982,6 +997,13 @@ fn render_overworld(game: &mut GameState, rs: &mut RenderState) {
     for (i, line) in right_box_unit_lines.into_iter().enumerate() {
         let top = box_y + 20.0 + i as f32 * line_height;
         labels.push(box_label(line, top, Align::Right));
+    }
+    if turn_prompt {
+        labels.push(box_label(
+            TURN_PROMPT.to_string(),
+            box_y + 20.0,
+            Align::Center,
+        ));
     }
     right_box_bottom_lines.retain(|line| !line.is_empty());
     let bottom_block_h = right_box_bottom_lines.len() as f32 * line_height;
@@ -1659,6 +1681,15 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_turn_prompt_is_lit_at_once_and_blinks_once_a_second() {
+        assert!(turn_prompt_lit(0.0));
+        assert!(turn_prompt_lit(0.5));
+        assert!(!turn_prompt_lit(0.7));
+        assert!(turn_prompt_lit(1.0));
+        assert!(!turn_prompt_lit(1.9));
+    }
 
     #[test]
     fn test_window_size_is_read_as_width_by_height() {
